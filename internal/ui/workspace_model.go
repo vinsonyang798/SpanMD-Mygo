@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,6 +167,43 @@ type WorkspaceModel struct {
 	watchStop   func()
 	watchCancel context.CancelFunc
 	watchGen    uint64
+
+	cachedContentSess   *doc.DocumentSession
+	cachedContentVer    uint64
+	cachedContentEnding string
+	cachedContentStr    string
+
+	cachedBlocksSess *doc.DocumentSession
+	cachedBlocksVer  uint64
+	cachedBlocksRaw  string
+	cachedBlocks     []previewBlockItem
+}
+
+// PreviewBlockItems returns block slices for virtualized Read/Split lists, memoized by session and AST version.
+func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent string) []previewBlockItem {
+	if sess == nil {
+		return nil
+	}
+	sess.SyncASTIfNeeded()
+	ver := sess.LastVer
+
+	m.mu.Lock()
+	if m.cachedBlocksSess == sess && m.cachedBlocksVer == ver && m.cachedBlocksRaw == rawContent {
+		items := m.cachedBlocks
+		m.mu.Unlock()
+		return items
+	}
+	m.mu.Unlock()
+
+	items := buildPreviewBlockItems(sess, rawContent)
+
+	m.mu.Lock()
+	m.cachedBlocksSess = sess
+	m.cachedBlocksVer = ver
+	m.cachedBlocksRaw = rawContent
+	m.cachedBlocks = items
+	m.mu.Unlock()
+	return items
 }
 
 // NewWorkspaceModel constructs a WorkspaceModel initialized with Welcome.md in Read mode.
@@ -1391,10 +1429,9 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 				repaintCb := m.repaintFn
 				m.mu.Unlock()
 
+				// Disk .svg image assets live in bridge.images; never wipe bridge.handles
+				// (which retains math/Mermaid *ui.SVG handles sharing mygo e.pictures).
 				if bridge != nil {
-					if ext == ".svg" {
-						bridge.ClearHandleCache()
-					}
 					bridge.ClearImageCache()
 				}
 				m.AssetRevSig.Update(func(n uint64) uint64 { return n + 1 })
@@ -2308,6 +2345,7 @@ func (m *WorkspaceModel) SyncSnapshot() automation.AppStateSnapshot {
 type signalSnapshot struct {
 	hasSess          bool
 	content          string
+	contentChanged   bool
 	mode             doc.EditorMode
 	docPath          string
 	status           string
@@ -2360,26 +2398,48 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 	}
 	if sess := m.activeSessionLocked(); sess != nil {
 		out.hasSess = true
-		out.content = sess.SerializedString()
+		var bufVer uint64
+		if sess.Buffer != nil {
+			bufVer = sess.Buffer.Version()
+		}
+		if sess != m.cachedContentSess || bufVer != m.cachedContentVer || sess.LineEnding != m.cachedContentEnding {
+			m.cachedContentStr = sess.SerializedString()
+			m.cachedContentSess = sess
+			m.cachedContentVer = bufVer
+			m.cachedContentEnding = sess.LineEnding
+			out.contentChanged = true
+		}
+		out.content = m.cachedContentStr
 		out.mode = sess.Mode
 		out.docPath = sess.FilePath
 		out.status = fmt.Sprintf("%s · %s · Ln %d, Col %d · %d blocks",
 			sess.Mode.String(), sess.LineEnding,
 			snap.CursorLine+1, snap.CursorCol+1, snap.BlockCount)
 		out.outline = slices.Clone(sess.Outline)
+	} else {
+		m.cachedContentSess = nil
+		m.cachedContentVer = 0
+		m.cachedContentEnding = ""
+		m.cachedContentStr = ""
 	}
 	return out, snap.WindowTitle, m.titleFn
 }
 
 func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 	if s.hasSess {
-		m.ContentSig.Set(s.content)
+		if s.contentChanged || m.ContentSig.Peek() != s.content {
+			m.ContentSig.Set(s.content)
+		}
 		m.ModeSig.Set(s.mode)
 		m.DocPathSig.Set(s.docPath)
 		m.StatusSig.Set(s.status)
-		m.OutlineSig.Set(s.outline)
+		if !slices.Equal(m.OutlineSig.Peek(), s.outline) {
+			m.OutlineSig.Set(s.outline)
+		}
 	} else {
-		m.OutlineSig.Set(nil)
+		if len(m.OutlineSig.Peek()) > 0 {
+			m.OutlineSig.Set(nil)
+		}
 	}
 	m.TitleSig.Set(s.title)
 	m.ErrorSig.Set(s.lastError)
@@ -2390,8 +2450,12 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 	m.SearchCountSig.Set(s.searchCount)
 	m.ActiveHeadingIdxSig.Set(s.activeHeadingIdx)
 	m.WorkspaceRootSig.Set(s.workspaceRoot)
-	m.TreeSig.Set(s.treeRows)
-	m.TabsSig.Set(s.tabs)
+	if !slices.Equal(m.TreeSig.Peek(), s.treeRows) {
+		m.TreeSig.Set(s.treeRows)
+	}
+	if !slices.Equal(m.TabsSig.Peek(), s.tabs) {
+		m.TabsSig.Set(s.tabs)
+	}
 	m.ActiveBlockSig.Set(s.activeBlockIdx)
 	m.PreviewSyncBlockSig.Set(s.previewSyncBlock)
 	m.IMEMarkedTextSig.Set(s.imeMarkedText)
@@ -2878,6 +2942,37 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			return nil, err
 		}
 		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
+
+	case trimmed == ActionRenderMetrics:
+		var rm render.MetricsSnapshot
+		var es render.EngineStats
+		if mp, ok := m.engine.(render.MetricsProvider); ok {
+			rm = mp.Metrics()
+			es = mp.Stats()
+		}
+		var bs HandleCacheStats
+		if m.Bridge != nil {
+			bs = m.Bridge.Stats()
+		}
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		var lastPauseNs uint64
+		if ms.NumGC > 0 {
+			lastPauseNs = ms.PauseNs[(ms.NumGC+255)%256]
+		}
+		return map[string]any{
+			"dispatched":     trimmed,
+			"render_metrics": rm,
+			"engine_stats":   es,
+			"bridge_stats":   bs,
+			"runtime": map[string]any{
+				"num_gc":            ms.NumGC,
+				"heap_alloc_bytes":  ms.HeapAlloc,
+				"heap_inuse_bytes":  ms.HeapInuse,
+				"sys_bytes":         ms.Sys,
+				"last_gc_pause_ns":  lastPauseNs,
+			},
+		}, nil
 
 	case trimmed == ActionQuit:
 		m.mu.Lock()

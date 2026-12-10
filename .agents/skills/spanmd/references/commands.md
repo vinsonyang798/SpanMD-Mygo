@@ -44,6 +44,13 @@ bash -n scripts/lib-hyprland-l3.sh scripts/verify-*.sh
 # Phase G3 Hyprland 实机 fcitx5 IME 候选框对齐与 1.0x/1.5x/2.0x 异构多屏 DPI 验证（无焦无扰隔离嵌套 Hyprland + 3 无头输出）
 SPANMD_SHOT_DIR=/tmp/spanmd-pr13-shots ./scripts/verify-ime-dpi-hyprland.sh
 
+# Phase G4 200 KB+ 密集公式/Mermaid 长稳压测（60s 快速门禁与 300s 完整长稳 + Plan B / HandleCache / VmRSS / GC 审计）
+./scripts/verify-soak-200kb.sh --quick --shot-dir /tmp/spanmd-pr15-shots
+./scripts/verify-soak-200kb.sh --shot-dir /tmp/spanmd-pr15-shots
+CGO_ENABLED=0 go test -run=^$ -bench='BenchmarkDocIncrementalEdit200KB|BenchmarkDocSyncASTViaBufferEdit200KB' -benchmem -count=5 ./internal/doc
+CGO_ENABLED=0 go test -run=^$ -bench='BenchmarkDense200KBIncrementalEdit|BenchmarkDense200KB_UIFrameProfile' -benchmem -count=5 ./internal/ui
+CGO_ENABLED=0 go test -run=^$ -bench='BenchmarkPrecheck|BenchmarkRender_CacheHit|BenchmarkSoak200KB' -benchmem -count=5 ./internal/render
+
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
 ```
@@ -117,6 +124,7 @@ hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', windo
 | `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏开关与多标签导航 |
 | `outline.jump_next` / `jump_prev` | `Alt+Down` / `Alt+Up` | `Alt+Down` / `Alt+Up` | 全局 | 标题大纲上下节跳转 |
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除 Hyprland 隐藏工作区 VSync `idle` 节流 |
+| `render.metrics` | （仅 `spmdctl action` / `Dispatch`） | 同左 | 全局（只读） | 返回 JSON：`bridge_stats`（LRU 水位/命中/淘汰）、`render_metrics`（Tier 0–3 统计与 Plan B 比率）、`engine_stats` 与 Go `runtime` 内存读数 |
 | `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 PNG 优先落盘 `./assets/` 并渲染（`SearchBar` 保留文本粘贴） |
 | `editor.paste_image_b64:<b64>` | （仅 `spmdctl action` / `Dispatch`） | 同左 | IPC | 免剪贴板注入 base64 PNG 落盘并插入段落隔离图片链接（L3 自动验证用） |
 

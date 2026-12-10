@@ -125,9 +125,15 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 						st := sess.State
 						// Clear any LivePreview decorations before mounting Split source editor.
 						st.LineBackgrounds = nil
-						st.SetLineStyles(nil)
-						st.SetReplacements(nil)
-						st.SetBlocks(nil)
+						if len(st.LineStyles()) > 0 {
+							st.SetLineStyles(nil)
+						}
+						if len(st.Replacements()) > 0 {
+							st.SetReplacements(nil)
+						}
+						if len(st.Blocks()) > 0 {
+							st.SetBlocks(nil)
+						}
 						m.ConfigureEditorState(sess, dispatch)
 
 						// Watch runs sync via ctx.Post (off the reactive flush stack) so st.Selection()->ensure()
@@ -229,7 +235,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 
 							listEl := ui.List(func() []previewBlockItem {
 								raw := m.ContentSig.Get()
-								return buildPreviewBlockItems(m.ActiveSession(), raw)
+								return m.PreviewBlockItems(m.ActiveSession(), raw)
 							}, func(it previewBlockItem) int {
 								return it.Index
 							}, func(it previewBlockItem, _ ui.ListRow) {
@@ -257,7 +263,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 									})
 							}).
 								EstimatedRowHeight(56).
-								Overscan(4).
+								Overscan(1).
 								RowStyle(style.Of(style.Padding(0), style.Background(style.Transparent))).
 								Style(
 									style.Grow(1),

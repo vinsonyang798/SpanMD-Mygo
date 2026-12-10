@@ -58,7 +58,7 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 
 				listEl := ui.List(func() []previewBlockItem {
 					raw := m.ContentSig.Get()
-					return buildPreviewBlockItems(m.ActiveSession(), raw)
+					return m.PreviewBlockItems(m.ActiveSession(), raw)
 				}, func(it previewBlockItem) int {
 					return it.Index
 				}, func(it previewBlockItem, _ ui.ListRow) {
@@ -81,7 +81,7 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 						})
 				}).
 					EstimatedRowHeight(56).
-					Overscan(4).
+					Overscan(1).
 					RowStyle(style.Of(style.Padding(0), style.Background(style.Transparent))).
 					Style(
 						style.Grow(1),
@@ -92,6 +92,11 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 				if m.ReadScroll != nil {
 					listEl.TrackScroll(m.ReadScroll)
 				}
+				ui.Effect(func() {
+					if idx := m.PreviewSyncBlockSig.Get(); idx >= 0 {
+						listEl.ScrollTo(idx, style.Center)
+					}
+				})
 				return
 			}
 

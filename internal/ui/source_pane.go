@@ -65,9 +65,15 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 
 				st := sess.State
 				st.LineBackgrounds = nil
-				st.SetLineStyles(nil)
-				st.SetReplacements(nil)
-				st.SetBlocks(nil)
+				if len(st.LineStyles()) > 0 {
+					st.SetLineStyles(nil)
+				}
+				if len(st.Replacements()) > 0 {
+					st.SetReplacements(nil)
+				}
+				if len(st.Blocks()) > 0 {
+					st.SetBlocks(nil)
+				}
 				m.ClearPreviewBlockBounds()
 				m.ConfigureEditorState(sess, dispatch)
 
