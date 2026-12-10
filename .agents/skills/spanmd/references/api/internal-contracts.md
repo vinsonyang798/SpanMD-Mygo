@@ -214,7 +214,7 @@ func WithExplicitColor(svgBytes []byte, fgHex string) []byte
   - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,mermaid,cache,engine,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`、`mermaid_test.go`、`engine_test.go`、`visual_baseline_test.go`。
   - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`、`NewMermaidRenderer()` / `(*MermaidRenderer).RenderUncached(ctx, src, dark)`、`NewEngineService(opts ...EngineOption)`（统一 `RenderEngine` 实现，内置 `byteLRU` 默认 512 公式 / 128 图表、`WithMathCacheCapacity`、`WithMermaidCacheCapacity`、`ClearCache()`、`Stats() EngineStats`、`Close()` 幂等并返回 `ErrEngineClosed`），以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
 
-## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（已落地 M1–M3：`PR-08`..`PR-10` 已合并；`PR-11` 待审）
+## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（Phase G2 已全部合入 `master`：`PR-08`..`PR-11`）
 
 - **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,clipboard,workspace_model,read_pane,source_pane,split_pane,live_preview_pane,sidebar,outline_panel,tabs_bar,search_bar,shell}.go` + `{ui_m1,clipboard,sidebar,outline_panel,tabs_bar,search_bar,source_pane,split_pane,live_preview_pane,ui_m2,ui_m3}_test.go`，以及 `cmd/spanmd/{main,main_test}.go`。
 - **静态红线（Gate 2/3）**：`internal/ui` 严禁直接导入 `gomathgo`/`go-mermaid`、`os.*` 读写或 `ui.Icon`/`p.Icon`；除 `editor_controller.go` 外严禁裸调 `.Select(`。
