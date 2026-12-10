@@ -233,14 +233,22 @@ func atomicWriteBytes(p string, data []byte) (string, error) {
 		return "", classifyIOErr("atomicWriteBytes", parent, err)
 	}
 
+	hasExisting := false
 	mode := iofs.FileMode(0o644)
 	if info, err := os.Stat(target); err == nil {
 		mode = info.Mode().Perm()
+		hasExisting = true
 	}
 
 	tmpPath, err := writeSyncedTempFile(parent, mode, data)
 	if err != nil {
 		return "", classifyIOErr("atomicWriteBytes", target, err)
+	}
+	if hasExisting {
+		if err := os.Chmod(tmpPath, mode); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", classifyIOErr("atomicWriteBytes", target, err)
+		}
 	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		_ = os.Remove(tmpPath)
@@ -269,7 +277,7 @@ func (l *LocalFs) ListDir(ctx context.Context, root string, opts ListDirOptions)
 		return nil, classifyIOErr("ListDir", normRoot, err)
 	}
 
-	matcher := (&gitignoreMatcher{}).cloneWithDir(normRoot, "")
+	matcher := newGitignoreMatcherForRoot(normRoot)
 	remaining := opts.MaxEntries
 	return l.walkDir(ctx, normRoot, "", 1, opts.MaxDepth, &remaining, matcher)
 }
@@ -387,20 +395,41 @@ func (l *LocalFs) ResolveAsset(ctx context.Context, docPath string, rawLink stri
 	}
 
 	logicalDoc := normalizeLexical(docPath)
+	isWSL := IsWslUncPath(docPath)
 	logicalDir := filepath.Dir(logicalDoc)
+	if isWSL {
+		logicalDir = wslUncDir(logicalDoc)
+	}
 	if logicalDir == "" {
 		logicalDir = "."
 	}
 	canonicalDoc := NormalizePathSync(docPath)
 	canonicalDir := filepath.Dir(canonicalDoc)
+	if isWSL {
+		canonicalDir = wslUncDir(canonicalDoc)
+	}
 	if canonicalDir == "" {
 		canonicalDir = logicalDir
 	}
 
-	isWSL := IsWslUncPath(docPath)
 	for _, cand := range candidates {
-		if isWSL && (strings.HasPrefix(cand, "/") || strings.HasPrefix(cand, `\`)) && !IsWslUncPath(cand) {
+		isRawUnencoded := cand != decoded
+		if IsWslUncPath(cand) {
+			normCand := NormalizePathSync(cand)
+			if isRawUnencoded {
+				if _, err := os.Stat(normCand); err != nil {
+					continue
+				}
+			}
+			return ResolvedAsset{Kind: AssetLocal, LocalPath: normCand}, nil
+		}
+		if isWSL && (strings.HasPrefix(cand, "/") || strings.HasPrefix(cand, `\`)) {
 			if wslPath, ok := ResolveWslRootRelativeAsset(docPath, cand); ok {
+				if isRawUnencoded {
+					if _, err := os.Stat(wslPath); err != nil {
+						continue
+					}
+				}
 				return ResolvedAsset{Kind: AssetLocal, LocalPath: wslPath}, nil
 			}
 		}
@@ -424,7 +453,13 @@ func (l *LocalFs) ResolveAsset(ctx context.Context, docPath string, rawLink stri
 			if isWSL {
 				uncRoot, _, _ := ParseWslUncRoot(logicalDoc)
 				combined := strings.TrimRight(logicalDir, `\`) + `\` + strings.ReplaceAll(cand, "/", `\`)
-				return ResolvedAsset{Kind: AssetLocal, LocalPath: normalizeWslUncPath(uncRoot, combined)}, nil
+				wslRel := normalizeWslUncPath(uncRoot, combined)
+				if isRawUnencoded {
+					if _, err := os.Stat(wslRel); err != nil {
+						continue
+					}
+				}
+				return ResolvedAsset{Kind: AssetLocal, LocalPath: wslRel}, nil
 			}
 			logicalCandidate := filepath.Join(logicalDir, filepath.FromSlash(cand))
 			if _, err := os.Stat(logicalCandidate); err == nil {
@@ -440,13 +475,18 @@ func (l *LocalFs) ResolveAsset(ctx context.Context, docPath string, rawLink stri
 	}
 
 	preferred := decoded
+	if IsWslUncPath(preferred) {
+		return ResolvedAsset{Kind: AssetLocal, LocalPath: NormalizePathSync(preferred)}, nil
+	}
 	if isWSL {
 		if strings.HasPrefix(preferred, "/") || strings.HasPrefix(preferred, `\`) {
 			if wslPath, ok := ResolveWslRootRelativeAsset(docPath, preferred); ok {
 				return ResolvedAsset{Kind: AssetLocal, LocalPath: wslPath}, nil
 			}
 		}
-		return ResolvedAsset{Kind: AssetLocal, LocalPath: NormalizePathSync(preferred)}, nil
+		uncRoot, _, _ := ParseWslUncRoot(logicalDoc)
+		combined := strings.TrimRight(logicalDir, `\`) + `\` + strings.ReplaceAll(preferred, "/", `\`)
+		return ResolvedAsset{Kind: AssetLocal, LocalPath: normalizeWslUncPath(uncRoot, combined)}, nil
 	}
 
 	var fallback string

@@ -17,7 +17,8 @@ type gitignoreRule struct {
 }
 
 type gitignoreMatcher struct {
-	rules []gitignoreRule
+	rules      []gitignoreRule
+	rootPrefix string // repo-root-relative slash prefix of the walked ListDir root
 }
 
 func isHardPrunedDir(name string) bool {
@@ -81,23 +82,74 @@ func loadGitignoreFile(dirAbs, baseRel string) []gitignoreRule {
 	return rules
 }
 
+func newGitignoreMatcherForRoot(normRoot string) *gitignoreMatcher {
+	repoRoot, ok := FindRepoRoot(normRoot)
+	if !ok {
+		return (&gitignoreMatcher{}).cloneWithDir(normRoot, "")
+	}
+	relFromRepo, err := filepath.Rel(repoRoot, normRoot)
+	if err != nil || relFromRepo == "" || relFromRepo == "." || relFromRepo == ".." || strings.HasPrefix(relFromRepo, ".."+string(filepath.Separator)) {
+		return (&gitignoreMatcher{}).cloneWithDir(normRoot, "")
+	}
+
+	m := (&gitignoreMatcher{}).cloneWithDir(repoRoot, "")
+	curDir := repoRoot
+	curRel := ""
+	relSlash := filepath.ToSlash(relFromRepo)
+	for _, seg := range strings.Split(relSlash, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		curDir = filepath.Join(curDir, seg)
+		if curRel == "" {
+			curRel = seg
+		} else {
+			curRel += "/" + seg
+		}
+		m = m.cloneWithDir(curDir, curRel)
+	}
+	return &gitignoreMatcher{
+		rules:      m.rules,
+		rootPrefix: relSlash,
+	}
+}
+
 func (m *gitignoreMatcher) cloneWithDir(dirAbs, baseRel string) *gitignoreMatcher {
-	extra := loadGitignoreFile(dirAbs, baseRel)
+	effectiveBase := baseRel
+	if m.rootPrefix != "" {
+		if baseRel != "" {
+			effectiveBase = m.rootPrefix + "/" + baseRel
+		} else {
+			effectiveBase = m.rootPrefix
+		}
+	}
+	extra := loadGitignoreFile(dirAbs, effectiveBase)
 	if len(extra) == 0 {
 		return m
 	}
 	nextRules := make([]gitignoreRule, 0, len(m.rules)+len(extra))
 	nextRules = append(nextRules, m.rules...)
 	nextRules = append(nextRules, extra...)
-	return &gitignoreMatcher{rules: nextRules}
+	return &gitignoreMatcher{
+		rules:      nextRules,
+		rootPrefix: m.rootPrefix,
+	}
 }
 
-func (m *gitignoreMatcher) isIgnored(relSlash, name string, isDir bool) bool {
+func (m *gitignoreMatcher) isIgnored(walkRel, name string, isDir bool) bool {
 	if isHiddenName(name) {
 		return true
 	}
 	if isDir && isHardPrunedDir(name) {
 		return true
+	}
+	relSlash := walkRel
+	if m.rootPrefix != "" {
+		if walkRel != "" {
+			relSlash = m.rootPrefix + "/" + walkRel
+		} else {
+			relSlash = m.rootPrefix
+		}
 	}
 	ignored := false
 	for _, r := range m.rules {
@@ -143,7 +195,8 @@ func matchSegments(pat, tgt []string) bool {
 				pat = pat[1:]
 			}
 			if len(pat) == 1 {
-				return true
+				// Trailing "/**" matches descendants inside the directory, not the parent directory itself.
+				return len(tgt) > 0
 			}
 			for i := 0; i <= len(tgt); i++ {
 				if matchSegments(pat[1:], tgt[i:]) {

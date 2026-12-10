@@ -926,3 +926,245 @@ func TestLiveFsExternalHarness(t *testing.T) {
 		_ = os.WriteFile(doneFile, []byte("done\n"), 0o644)
 	}
 }
+
+func TestBatch2_PR02_1_GitignoreTrailingDoubleStarNegation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(tmp, ".gitignore"), []byte("foo/**\n!foo/keep.md\nbar/**\n!bar/sub/\n!bar/sub/ok.md\nignored_dir/\na/**/b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		"foo/keep.md",
+		"foo/drop.md",
+		"foo/nested/drop2.md",
+		"bar/sub/ok.md",
+		"bar/sub/no.md",
+		"ignored_dir/secret.md",
+		"a/b",
+		"a/x/b",
+		"a/keep.md",
+	} {
+		full := filepath.Join(tmp, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var opened []string
+	fsys := &LocalFs{
+		PollInterval: DefaultPollInterval,
+		dirOpenHook:  func(dir string) { opened = append(opened, filepath.Base(dir)) },
+	}
+	entries, err := fsys.ListDir(ctx, tmp, ListDirOptions{})
+	if err != nil {
+		t.Fatalf("ListDir: %v", err)
+	}
+
+	collectRel := func(list []DirEntry) map[string]bool {
+		got := make(map[string]bool)
+		var walk func([]DirEntry)
+		walk = func(items []DirEntry) {
+			for _, it := range items {
+				rel, err := filepath.Rel(tmp, it.Path)
+				if err == nil {
+					got[filepath.ToSlash(rel)] = true
+				}
+				walk(it.Children)
+			}
+		}
+		walk(list)
+		return got
+	}
+	rels := collectRel(entries)
+
+	for _, want := range []string{"foo", "foo/keep.md", "bar", "bar/sub", "bar/sub/ok.md", "a", "a/keep.md"} {
+		if !rels[want] {
+			t.Fatalf("expected %q to be included, got rels=%v", want, rels)
+		}
+	}
+	for _, banned := range []string{"foo/drop.md", "foo/nested", "foo/nested/drop2.md", "bar/sub/no.md", "ignored_dir", "ignored_dir/secret.md", "a/b", "a/x/b"} {
+		if rels[banned] {
+			t.Fatalf("expected %q to remain ignored, got rels=%v", banned, rels)
+		}
+	}
+	for _, d := range opened {
+		if d == "ignored_dir" {
+			t.Fatalf("plain ignored_dir/ should remain pruned without opening directory")
+		}
+	}
+}
+
+func TestBatch2_PR02_2_ListDirSubdirRespectsAncestorGitignore(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(tmp, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".gitignore"), []byte("*.secret.md\nignored_sub/\n/docs/anchored_drop.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		"docs/public.md",
+		"docs/private.secret.md",
+		"docs/anchored_drop.md",
+		"docs/ignored_sub/hidden.md",
+	} {
+		full := filepath.Join(tmp, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("# doc\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var opened []string
+	fsys := &LocalFs{
+		PollInterval: DefaultPollInterval,
+		dirOpenHook:  func(dir string) { opened = append(opened, filepath.Base(dir)) },
+	}
+	entries, err := fsys.ListDir(ctx, filepath.Join(tmp, "docs"), ListDirOptions{})
+	if err != nil {
+		t.Fatalf("ListDir(docs): %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "public.md" {
+		t.Fatalf("subdir ListDir leaked ancestor-ignored entries: got=%+v, want [public.md]", entries)
+	}
+	for _, d := range opened {
+		if d == "ignored_sub" {
+			t.Fatalf("ListDir opened ancestor-ignored subdirectory ignored_sub")
+		}
+	}
+}
+
+func TestBatch2_PR02_3_ResolveAssetWslUncPaths(t *testing.T) {
+	ctx := context.Background()
+	fsys := NewDefaultFs()
+
+	for _, docPath := range []string{
+		`\\wsl.localhost\Ubuntu\home\yang\docs\note.md`,
+		`\\?\UNC\wsl.localhost\Ubuntu\home\yang\docs\note.md`,
+	} {
+		cases := []struct {
+			raw  string
+			want string
+		}{
+			{`./images/arch.png`, `\\wsl.localhost\Ubuntu\home\yang\docs\images\arch.png`},
+			{`fig.png`, `\\wsl.localhost\Ubuntu\home\yang\docs\fig.png`},
+			{`../shared/my%20pic.png`, `\\wsl.localhost\Ubuntu\home\yang\shared\my pic.png`},
+			{`/assets/my%20image.png`, `\\wsl.localhost\Ubuntu\assets\my image.png`},
+			{`\\wsl.localhost\Arch\assets\fig.png`, `\\wsl.localhost\Arch\assets\fig.png`},
+			{`file:////wsl.localhost/Ubuntu/assets/fig.png`, `\\wsl.localhost\Ubuntu\assets\fig.png`},
+			{`file://wsl.localhost/Arch/assets/my%20fig.png`, `\\wsl.localhost\Arch\assets\my fig.png`},
+		}
+		for _, tc := range cases {
+			got, err := fsys.ResolveAsset(ctx, docPath, tc.raw)
+			if err != nil {
+				t.Fatalf("ResolveAsset(%q, %q) err=%v", docPath, tc.raw, err)
+			}
+			if got.Kind != AssetLocal || got.LocalPath != tc.want {
+				t.Fatalf("ResolveAsset(%q, %q) = (%v, %q), want Local %q", docPath, tc.raw, got.Kind, got.LocalPath, tc.want)
+			}
+		}
+	}
+}
+
+func TestBatch2_PR02_4_WatchByPollTracksNestedSubdirsAndGitignore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	nestedDir := filepath.Join(tmp, "sub", "nested")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := NormalizePathSync(filepath.Join(nestedDir, "note.md"))
+	addedFile := NormalizePathSync(filepath.Join(nestedDir, "added.md"))
+	giFile := NormalizePathSync(filepath.Join(tmp, ".gitignore"))
+	if err := os.WriteFile(nestedFile, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(giFile, []byte("*.tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	events, stop, err := WatchByPoll(ctx, tmp, 25*time.Millisecond)
+	if err != nil {
+		t.Fatalf("WatchByPoll: %v", err)
+	}
+	defer stop()
+
+	time.Sleep(40 * time.Millisecond)
+	if err := os.WriteFile(nestedFile, []byte("v2 updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(addedFile, []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(giFile, []byte("*.tmp\n*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gotNestedMod, gotNestedCreate, gotGIMod := false, false, false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !(gotNestedMod && gotNestedCreate && gotGIMod) {
+		ev, ok := recvWatchEvent(t, events, 300*time.Millisecond)
+		if !ok {
+			continue
+		}
+		if ev.Path == nestedFile && ev.Op == WatchModified {
+			gotNestedMod = true
+		}
+		if ev.Path == addedFile && ev.Op == WatchCreated {
+			gotNestedCreate = true
+		}
+		if ev.Path == giFile && ev.Op == WatchModified {
+			gotGIMod = true
+		}
+	}
+	if !gotNestedMod || !gotNestedCreate || !gotGIMod {
+		t.Fatalf("WatchByPoll missed nested/gitignore events: nestedMod=%v nestedCreate=%v gitignoreMod=%v",
+			gotNestedMod, gotNestedCreate, gotGIMod)
+	}
+}
+
+func TestBatch2_PR02_5_AtomicWritePreservesExistingFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits checked on Unix")
+	}
+
+	ctx := context.Background()
+	tmp := t.TempDir()
+	fsys := NewDefaultFs()
+
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"group_writable_0664.md", 0o664},
+		{"executable_script_0755.sh", 0o755},
+	} {
+		p := filepath.Join(tmp, tc.name)
+		if err := os.WriteFile(p, []byte("before\n"), tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := fsys.WriteDocument(ctx, p, "after\n", LineEndingLF); err != nil {
+			t.Fatalf("WriteDocument(%s): %v", tc.name, err)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != tc.mode {
+			t.Fatalf("mode changed for %s: got %#o, want %#o", tc.name, got, tc.mode)
+		}
+	}
+}
