@@ -118,6 +118,16 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 					style.Width(style.Fill),
 					style.Height(style.Fill),
 				)
+				focusTok := m.SetFocusEditorCallback(func() bool {
+					if !edEl.Valid() {
+						return false
+					}
+					edEl.Focus()
+					return true
+				})
+				ui.OnCleanup(func() {
+					m.ClearFocusEditorCallback(focusTok)
+				})
 				edEl.AutoFocus()
 			})
 		})

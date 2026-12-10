@@ -310,60 +310,70 @@ Branch: `fix/batch-4-doc-session-livepreview` (after Batch 1 merged into `master
 Branch: `fix/batch-5-ui-actions-search-focus-nav` (after Batch 1 & Batch 2 merged into `master`)
 
 ### 5.1 `PR-08.1` `[P2]` — Unwired Open dialog (`Ctrl+O` / `file.open_dialog`) and `ActionEditorCut` (`editor.cut`)
-- **Location**: [`internal/ui/actions.go:46,68,87-195`](../../internal/ui/actions.go#L46), [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go)
-- **Pre-Check**: Inspect `mygo@v1.0.0-beta.10` native file-picker API (`ui/dialog` / `mygo.OpenFile` etc.) at Batch 5 start; if MyGo lacks an asynchronous file picker API, escalate before inventing non-spec UI.
+- **Location**: [`internal/ui/actions.go`](../../internal/ui/actions.go), [`internal/ui/clipboard.go`](../../internal/ui/clipboard.go), [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go), [`cmd/spanmd/main.go`](../../cmd/spanmd/main.go)
+- **Pre-Check**: Verified `mygo@v1.0.0-beta.10` (`dialog.go:143`) natively exposes `mygo.Dialog.Open(mygo.OpenDialogOptions) ([]string, error)` (blocks calling goroutine dispatching `ShowOpenDialog` to main thread; zero new dependencies).
 - **Fix Plan**: Wire `ActionEditorCut` (`editor.cut`) to cut active selection through `Controller`/`ClipboardProvider`, and wire `ActionFileOpenDialog` (`file.open_dialog`, menu item + `Cmd/Ctrl+O` shortcut).
 - **Acceptance**: `Ctrl+O`, File menu Open, and `editor.cut` all execute via canonical Actions cleanly.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut` red->green; added `ActionFileOpenDialog`, `BuildAppMenu` Open item + `CmdOrCtrl+O`, `ClipboardWriter`, `CutSelection`, `OpenFileDialogFunc`/`OpenFromDialog`, `Ctrl+O`/`Ctrl+X` shortcuts, and off-main-thread `mygo.Dialog.Open` in `cmd/spanmd`).
 
 ### 5.2 `PR-08.3` `[P2]` — `EditorController.SelectAndRefresh` splits multi-byte UTF-8 rune offsets
-- **Location**: [`internal/ui/editor_controller.go:32-47`](../../internal/ui/editor_controller.go#L32-L47)
+- **Location**: [`internal/ui/editor_controller.go`](../../internal/ui/editor_controller.go)
 - **Reproduction**: `SelectAndRefresh(1, 4)` inside CJK text inserts mid-rune, producing invalid UTF-8 (`utf8.ValidString=false`).
 - **Fix Plan**: Snap `[start, end]` onto valid UTF-8 rune boundaries using `sess`/buffer chunk helpers (mirroring `ClampByte` / rune boundary alignment) before calling `st.Select`.
 - **Acceptance**: Arbitrary byte inputs to `SelectAndRefresh` always align cleanly to UTF-8 rune boundaries.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR08_3_SelectAndRefreshAlignsUTF8Boundaries` red->green; added `clampUTF8Offset` in `SelectAndRefresh` and `CaretRect`).
 
 ### 5.3 `PR-08.4` `[P2]` — `decodeDataURIImage` rejects uppercase `DATA:` scheme accepted by `WorkspaceFs.ResolveAsset`
-- **Location**: [`internal/ui/render_bridge.go:644-648`](../../internal/ui/render_bridge.go#L644-L648)
+- **Location**: [`internal/ui/render_bridge.go`](../../internal/ui/render_bridge.go)
 - **Reproduction**: `DATA:image/png;base64,...` returns `not a data URI`.
 - **Fix Plan**: Match scheme prefix case-insensitively (`len(rawURI) >= 5 && strings.EqualFold(rawURI[:5], "data:")`).
 - **Acceptance**: Uppercase/mixed-case `DATA:` URIs decode identically to `WorkspaceFs.ResolveAsset`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR08_4_DecodeDataURIImageUppercaseScheme` red->green; `strings.EqualFold(rawURI[:5], "data:")`).
 
 ### 5.4 `PR-09.1` `[P2]` — Read-mode search locates matches in hidden editor without scrolling preview
-- **Location**: [`internal/ui/workspace_model.go:1066-1124`](../../internal/ui/workspace_model.go#L1066-L1124), [`internal/ui/read_pane.go`](../../internal/ui/read_pane.go)
+- **Location**: [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go), [`internal/ui/render_bridge.go`](../../internal/ui/render_bridge.go)
 - **Reproduction**: Searching in Read mode moves `cursor_line=94` (`"1 / 1"`) while `preview_scroll_y=0.0`.
 - **Fix Plan**: Map `match.Start` to its enclosing `BlockIndex` + heading anchor / `ReadScrollTargetSig`, scrolling virtualized `ReadPane` list (`listEl.ScrollTo`) or small-doc Read `markdown.View`/`ReadScroll` into view on search update/next/prev.
 - **Acceptance**: Read-mode search brings every match's block into viewport (`ReadScroll.Y > 0`).
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR09_1_ReadModeSearchScrollsPreview` red->green for both `<=64` CRLF and `>64` virtualized Read docs; added `resolveSpanMDAnchorBlock` (`AnchorBlock` + CRLF-safe `lineStartByteOffset`) and `scrollReadPreviewToMatch` in `UpdateSearchQuery`/`SearchNext`/`SearchPrev`).
 
 ### 5.5 `PR-09.2` `[P2]` — `OutlineJump` slug mismatch on `_`/`—` headings fails `ScrollToAnchor` in Read mode
-- **Location**: [`internal/ui/workspace_model.go:1139-1163`](../../internal/ui/workspace_model.go#L1139-L1163), [`internal/doc/outline.go:23-43`](../../internal/doc/outline.go#L23-L43)
+- **Location**: [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go), [`internal/doc/outline.go`](../../internal/doc/outline.go)
 - **Reproduction**: Headings like `## editor.paste_image_b64` and `## Phase 1 — Setup` yield `ScrollToAnchor=false ReadScroll.Y=0.00`.
 - **Fix Plan**: Align `SlugifyHeading` in `internal/doc/outline.go` strictly with `mygo/ui/markdown`'s `markdown.Slug` algorithm (including punctuation/underscore/em-dash normalization and duplicate suffixes).
 - **Acceptance**: `mv.ScrollToAnchor(h.AnchorID)` succeeds (`true`, `ReadScroll.Y > 0`) for `_`, `—`, `-`, `/` and CJK headings.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR09_2_SlugifyHeadingMatchesMyGoMarkdownSlug` + `TestBatch5_PR09_2_OutlineJumpScrollsUnderscoreAndEmDashHeadings` red->green; `SlugifyHeading`, `parser.PlainText`, and collision-skipping dedup match `markdown.Slug`/`headingNamed` verbatim).
 
 ### 5.6 `PR-09.3` `[P2]` — `WatchCoordinator` (`syncWatchTarget`) skips external active files outside initial `workspaceRoot`
-- **Location**: [`internal/ui/workspace_model.go:1261-1276`](../../internal/ui/workspace_model.go#L1261-L1276)
+- **Location**: [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go)
 - **Reproduction**: With open folder `rootA`, opening `ext/other.md` leaves `target=rootA`; disk edits to `other.md` never trigger reload/warning.
 - **Fix Plan**: Maintain separate/dual watch targets (or per-active-file watcher when active document lies outside `workspaceRoot`) so active files outside `workspaceRoot` are always watched alongside tree refreshes.
 - **Acceptance**: Active external files trigger clean hot-reload and dirty conflict warnings regardless of open sidebar folder.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR09_3_WatchCoordinatorWatchesExternalFileOutsideWorkspaceRoot` red->green; split watcher into `rootWatch` + `fileWatch` `watchSlot`s with `reconcileWatchSlot` and `isPathWithinDir`).
 
 ### 5.7 `PR-09.4` `[P2]` — `CloseSearch` (`Ctrl+F` -> `Esc`) focuses `root` instead of returning focus to active editor
-- **Location**: [`internal/ui/workspace_model.go:1021-1039`](../../internal/ui/workspace_model.go#L1021-L1039), [`internal/ui/shell.go:280`](../../internal/ui/shell.go#L280)
+- **Location**: [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go), [`internal/ui/source_pane.go`](../../internal/ui/source_pane.go), [`internal/ui/split_pane.go`](../../internal/ui/split_pane.go), [`internal/ui/live_preview_pane.go`](../../internal/ui/live_preview_pane.go)
 - **Reproduction**: `Ctrl+F -> Esc` leaves subsequent typing ignored (`content="# Focus\n\nAlpha beta\n"`).
 - **Fix Plan**: Return focus to the active `editor.View` when in Source/Split/LivePreview modes (`focusEditorFn` / mode-aware refocus callback), keeping `root.Focus()` for Read mode.
 - **Acceptance**: Pressing `Esc` in SearchBar immediately restores typing caret & IME input in editable modes.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR09_4_CloseSearchRestoresEditorFocus` red->green across Source/Split/LivePreview + Read fallback; added `SetFocusEditorCallback`/`ClearFocusEditorCallback` with `ui.OnCleanup`).
 
 ### 5.8 `PR-09.5` `[P2]` — `CloseTabIndex` resets active tab scroll even when closing an inactive background tab
-- **Location**: [`internal/ui/workspace_model.go:741-785`](../../internal/ui/workspace_model.go#L741-L785)
+- **Location**: [`internal/ui/workspace_model.go`](../../internal/ui/workspace_model.go)
 - **Reproduction**: Closing background tab resets foreground `ReadScroll.Y 300.00 -> 0.00`.
 - **Fix Plan**: Only reset `ReadScroll` / `ReadScrollTargetSig` when `removed == prevActive` (or when tab book resets to `Welcome.md`).
 - **Acceptance**: Closing inactive tabs leaves active scroll position completely undisturbed.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch5_PR09_5_CloseInactiveTabPreservesActiveScroll` red->green; gated scroll reset and watcher/signal resync in `CloseTabIndex` behind `activeChanged`).
+
+### Batch 5 Gate Checklist
+- [x] Branch created from `master` (`34a2f27`, Batch 4 merged): `fix/batch-5-ui-actions-search-focus-nav`
+- [x] Pre-check `PR-08.1`: `mygo@v1.0.0-beta.10` natively exposes `mygo.Dialog.Open` (`dialog.go:143`); zero extra dependencies
+- [x] Strict TDD Red -> Green (all 9 tests `TestBatch5_PR08_1`..`PR09_5` in `internal/doc/interrogate_batch5_test.go` & `internal/ui/interrogate_batch5_test.go` failed before fixes and pass after)
+- [x] `CGO_ENABLED=0 go test -count=1 ./internal/doc ./internal/ui` (`0.249s` / `2.383s`) & `-race` (`2.563s` / `10.662s`) PASS
+- [x] `BenchmarkOpenWorkspace500Files` (`2.916–3.148 ms/op`, `5909–5910 allocs/op`) & `BenchmarkSearchUpdate200KB` (`1.910–1.981 ms/op`, `3849–3852 allocs/op`, 3 rounds each) PASS with zero regression
+- [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, 7/7 pure-Go & `-race`, `bin/spanmd 17.89 MiB` / `bin/spanmd.exe 18.70 MiB` / `bin/spanmd-darwin-arm64 16.78 MiB` / `bin/spmdctl 3.30 MiB`, Rust archive clean)
+- [x] `kb u` write-back (`SKILL.md` `v1.0.22`, `references/commands.md`, `references/api/internal-contracts.md`, `references/mygo-pitfalls.md`)
+- [ ] **Batch 5 Review Gate** (awaiting review/approval on `fix/batch-5-ui-actions-search-focus-nav` before merging to `master`)
 
 ---
 

@@ -62,6 +62,11 @@ type ClipboardProvider interface {
 	ReadFormat(format transfer.Format) ([]byte, error)
 }
 
+// ClipboardWriter is optionally implemented by ClipboardProvider instances that support writing plain text.
+type ClipboardWriter interface {
+	WriteText(text string) error
+}
+
 // PasteImageTarget identifies the active editable disk document targeted by an async paste.
 type PasteImageTarget struct {
 	DocPath string
@@ -314,6 +319,10 @@ func (mygoClipboardProvider) ReadFormat(format transfer.Format) ([]byte, error) 
 	return b, err
 }
 
+func (mygoClipboardProvider) WriteText(text string) error {
+	return mygo.Clipboard.Write(transfer.TextData(text))
+}
+
 type contextClipboardProvider struct {
 	ctx *ui.Context
 }
@@ -336,6 +345,14 @@ func (p contextClipboardProvider) ReadFormat(format transfer.Format) ([]byte, er
 	}
 	data := p.ctx.Clipboard().Data(format)
 	return data.Read(format)
+}
+
+func (p contextClipboardProvider) WriteText(text string) error {
+	if p.ctx == nil {
+		return errors.New("clipboard context unavailable")
+	}
+	p.ctx.Clipboard().SetText(text)
+	return nil
 }
 
 // MemoryClipboardProvider implements ClipboardProvider in memory for deterministic unit/race tests.
@@ -381,6 +398,12 @@ func (m *MemoryClipboardProvider) SetText(text string) {
 	}
 	m.formats = []transfer.Format{transfer.Text}
 	m.blobs[transfer.Text] = []byte(text)
+}
+
+// WriteText stores plain-text clipboard content, satisfying ClipboardWriter.
+func (m *MemoryClipboardProvider) WriteText(text string) error {
+	m.SetText(text)
+	return nil
 }
 
 // SetPNG configures a PNG payload (including zero-byte advertised PNGs for error testing).

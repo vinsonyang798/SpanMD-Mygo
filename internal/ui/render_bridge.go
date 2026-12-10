@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"spanmd/internal/doc"
 	spanfs "spanmd/internal/fs"
@@ -642,10 +644,11 @@ func (b *RenderBridge) LoadMarkdownImage(rawLink string) (ui.ImageSource, error)
 }
 
 func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
-	rest, ok := strings.CutPrefix(rawURI, "data:")
-	if !ok {
+	const scheme = "data:"
+	if len(rawURI) < len(scheme) || !strings.EqualFold(rawURI[:len(scheme)], scheme) {
 		return nil, errors.New("not a data URI")
 	}
+	rest := rawURI[len(scheme):]
 	meta, payload, ok := strings.Cut(rest, ",")
 	if !ok {
 		return nil, errors.New("malformed data URI")
@@ -823,13 +826,75 @@ func renderImageCard(src ui.ImageSource, alt string, th SpanMDTheme) {
 	})
 }
 
+const searchLineAnchorPrefix = "__spanmd_line:"
+
+func lineStartByteOffset(src string, line int) int {
+	if line <= 0 {
+		return 0
+	}
+	off := 0
+	for i := 0; i < line && off < len(src); i++ {
+		nl := strings.IndexByte(src[off:], '\n')
+		if nl < 0 {
+			return len(src)
+		}
+		off += nl + 1
+	}
+	return off
+}
+
+func resolveSpanMDAnchorBlock(d *parser.Document, name string) int {
+	if d == nil || !strings.HasPrefix(name, searchLineAnchorPrefix) {
+		return -1
+	}
+	lineStr := strings.TrimPrefix(name, searchLineAnchorPrefix)
+	line, err := strconv.Atoi(lineStr)
+	if err != nil || line < 0 {
+		return -1
+	}
+	src := d.Source()
+	off := lineStartByteOffset(src, line)
+	lineEnd := len(src)
+	if off < len(src) {
+		if nl := strings.IndexByte(src[off:], '\n'); nl >= 0 {
+			lineEnd = off + nl
+		}
+	}
+	best := -1
+	bestSpan := int(^uint(0) >> 1)
+	lastBefore := -1
+	for i := 1; i < d.Len(); i++ {
+		b := d.Block(i)
+		switch b.Kind {
+		case parser.Root, parser.TableRow, parser.TableCell, parser.Frontmatter:
+			continue
+		}
+		if b.Start <= lineEnd {
+			lastBefore = i
+			if off < b.End || (off == b.End && b.End > b.Start) {
+				if span := b.End - b.Start; span < bestSpan {
+					bestSpan = span
+					best = i
+				}
+			}
+		} else {
+			break
+		}
+	}
+	if best > 0 {
+		return best
+	}
+	return lastBefore
+}
+
 // MarkdownOptions builds a markdown.Options backed by RenderBridge and WorkspaceFs.
 func (b *RenderBridge) MarkdownOptions(ctx *ui.Context) *markdown.Options {
 	th := b.Theme()
 	return &markdown.Options{
-		Theme:      th.MarkdownTheme(),
-		Extensions: doc.DefaultMarkdownExtensions,
-		LoadImage:  b.LoadMarkdownImage,
+		Theme:       th.MarkdownTheme(),
+		Extensions:  doc.DefaultMarkdownExtensions,
+		AnchorBlock: resolveSpanMDAnchorBlock,
+		LoadImage:   b.LoadMarkdownImage,
 		InlineMath: func(tex string, size float32) (markdown.InlineObject, bool) {
 			return b.RenderInlineMath(ctx, tex, size)
 		},

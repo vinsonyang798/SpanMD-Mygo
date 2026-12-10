@@ -70,6 +70,17 @@ type ReadScrollTarget struct {
 	Block int
 }
 
+// OpenFileDialogFunc prompts the user for a Markdown file or workspace path and returns the chosen path
+// (or empty string on cancellation).
+type OpenFileDialogFunc func(ctx context.Context, defaultDir string) (string, error)
+
+type watchSlot struct {
+	target string
+	stop   func()
+	cancel context.CancelFunc
+	gen    uint64
+}
+
 type inFlightSave struct {
 	sess    *doc.DocumentSession
 	version uint64
@@ -175,17 +186,18 @@ type WorkspaceModel struct {
 	inFlightSaves    map[string][]inFlightSave
 	projector        doc.LivePreviewProjector
 	clipboard        ClipboardProvider
+	openDialogFn     OpenFileDialogFunc
 	titleFn          func(string)
 	repaintFn        func()
 	quitFn           func()
 	focusRootFn      func()
+	focusEditorFn    func() bool
+	focusEditorToken uint64
 	runOnMainFn      func(func())
 	markdownView     atomic.Pointer[markdown.ViewElement]
 
-	watchTarget string
-	watchStop   func()
-	watchCancel context.CancelFunc
-	watchGen    uint64
+	rootWatch watchSlot
+	fileWatch watchSlot
 
 	cachedContentSess      *doc.DocumentSession
 	cachedContentVer       uint64
@@ -323,6 +335,71 @@ func (m *WorkspaceModel) SetFocusRootCallback(fn func()) {
 	m.mu.Lock()
 	m.focusRootFn = fn
 	m.mu.Unlock()
+}
+
+// SetFocusEditorCallback registers a callback returning focus to the active mounted editor view.
+func (m *WorkspaceModel) SetFocusEditorCallback(fn func() bool) uint64 {
+	m.mu.Lock()
+	m.focusEditorToken++
+	tok := m.focusEditorToken
+	m.focusEditorFn = fn
+	m.mu.Unlock()
+	return tok
+}
+
+// ClearFocusEditorCallback removes the active editor focus callback if token still matches the owner.
+func (m *WorkspaceModel) ClearFocusEditorCallback(token uint64) {
+	m.mu.Lock()
+	if m.focusEditorToken == token {
+		m.focusEditorFn = nil
+	}
+	m.mu.Unlock()
+}
+
+// SetOpenFileDialogFunc registers the native or mock file-picker callback used by ActionFileOpenDialog.
+func (m *WorkspaceModel) SetOpenFileDialogFunc(fn OpenFileDialogFunc) {
+	m.mu.Lock()
+	m.openDialogFn = fn
+	m.mu.Unlock()
+}
+
+// OpenFileDialogFunc returns the registered file-picker callback, if any.
+func (m *WorkspaceModel) OpenFileDialogFunc() OpenFileDialogFunc {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.openDialogFn
+}
+
+// DefaultOpenDir returns a sensible initial directory for Open File dialogs.
+func (m *WorkspaceModel) DefaultOpenDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sess := m.activeSessionLocked(); sess != nil && sess.FilePath != "" && sess.FilePath != WelcomeFileName {
+		return filepath.Dir(sess.FilePath)
+	}
+	return m.chrome.workspaceRoot
+}
+
+// OpenFromDialog prompts via OpenFileDialogFunc and opens the selected path (returning opened=false on cancel).
+func (m *WorkspaceModel) OpenFromDialog(ctx context.Context) (activeFile string, opened bool, err error) {
+	fn := m.OpenFileDialogFunc()
+	if fn == nil {
+		err := fmt.Errorf("file open dialog unavailable")
+		m.RecordError(err.Error())
+		return "", false, err
+	}
+	chosen, err := fn(ctx, m.DefaultOpenDir())
+	if err != nil {
+		m.RecordError(err.Error())
+		return "", false, err
+	}
+	if strings.TrimSpace(chosen) == "" {
+		return m.DocPathSig.Peek(), false, nil
+	}
+	if err := m.OpenPath(ctx, chosen); err != nil {
+		return "", false, err
+	}
+	return m.DocPathSig.Peek(), true, nil
 }
 
 // SetMainThreadRunner registers the UI main-thread scheduler (e.g. mygo.RunOnMain) used by WatchCoordinator.
@@ -807,17 +884,20 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 	if cur := m.activeSessionLocked(); cur != nil {
 		prevMode = cur.Mode
 	}
+	prevActive := m.tabs.active
 	removed := m.tabs.order[idx]
 	m.tabs.order = append(m.tabs.order[:idx], m.tabs.order[idx+1:]...)
 	delete(m.tabs.sessions, removed)
 
+	activeChanged := false
 	if len(m.tabs.order) == 0 {
 		ws := doc.NewDocumentSession(WelcomeFileName, WelcomeMarkdown, prevMode)
 		m.tabs.order = []string{WelcomeFileName}
 		m.tabs.sessions[WelcomeFileName] = ws
 		m.tabs.active = WelcomeFileName
 		m.activateExistingTabLocked(WelcomeFileName, ws)
-	} else if removed == m.tabs.active {
+		activeChanged = true
+	} else if removed == prevActive {
 		nextIdx := idx
 		if nextIdx >= len(m.tabs.order) {
 			nextIdx = len(m.tabs.order) - 1
@@ -826,23 +906,26 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 		if nextSess := m.tabs.sessions[nextPath]; nextSess != nil {
 			m.activateExistingTabLocked(nextPath, nextSess)
 		}
+		activeChanged = true
 	}
 
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
 	m.applySignals(sigSnap)
-	if m.ReadScrollTargetSig != nil {
-		m.ReadScrollTargetSig.Set(ReadScrollTarget{Block: -1})
-	}
-	if m.ReadScroll != nil {
-		m.ReadScroll.ScrollTo(0, 0)
-	}
 	if titleCb != nil {
 		titleCb(title)
 	}
-	m.syncWatchTarget()
-	m.syncSignalsOnly()
+	if activeChanged {
+		if m.ReadScrollTargetSig != nil {
+			m.ReadScrollTargetSig.Set(ReadScrollTarget{Block: -1})
+		}
+		if m.ReadScroll != nil {
+			m.ReadScroll.ScrollTo(0, 0)
+		}
+		m.syncWatchTarget()
+		m.syncSignalsOnly()
+	}
 	return true
 }
 
@@ -1078,7 +1161,8 @@ func (m *WorkspaceModel) OpenSearch() {
 	}
 }
 
-// CloseSearch closes the search bar, clears matches, and invokes focusRootFn if set.
+// CloseSearch closes the search bar, clears matches, and restores focus to the
+// active editor view in editable modes (falling back to rootFocusFn in Read mode).
 // It is a safe no-op when search is already closed.
 func (m *WorkspaceModel) CloseSearch() {
 	m.mu.Lock()
@@ -1088,6 +1172,9 @@ func (m *WorkspaceModel) CloseSearch() {
 	}
 	m.chrome.searchOpen = false
 	m.chrome.search.Clear()
+	sess := m.activeSessionLocked()
+	editable := sess != nil && sess.Mode.IsEditable()
+	focusEditor := m.focusEditorFn
 	focusRoot := m.focusRootFn
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -1096,9 +1183,38 @@ func (m *WorkspaceModel) CloseSearch() {
 	if titleCb != nil {
 		titleCb(title)
 	}
+	if editable && focusEditor != nil && focusEditor() {
+		return
+	}
 	if focusRoot != nil {
 		focusRoot()
 	}
+}
+
+func (m *WorkspaceModel) scrollReadPreviewToMatch(match doc.SearchMatch) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.Mode != doc.ModeRead {
+		m.mu.Unlock()
+		return
+	}
+	mv := m.markdownView.Load()
+	if mv != nil {
+		m.mu.Unlock()
+		mv.ScrollToAnchor(searchLineAnchorPrefix + strconv.Itoa(match.Line))
+		return
+	}
+	if m.ReadScrollTargetSig != nil {
+		sess.SyncASTIfNeeded()
+		if blockIdx, ok := sess.BlockIndexForByte(match.Start); ok {
+			m.readScrollSeq++
+			target := ReadScrollTarget{Seq: m.readScrollSeq, Block: blockIdx}
+			m.mu.Unlock()
+			m.ReadScrollTargetSig.Set(target)
+			return
+		}
+	}
+	m.mu.Unlock()
 }
 
 // UpdateSearchQuery updates the search query and jumps to the first match (idempotent when query unchanged).
@@ -1129,6 +1245,7 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 		m.syncSignalsOnly()
+		m.scrollReadPreviewToMatch(match)
 		return
 	}
 	m.applySignals(sigSnap)
@@ -1153,6 +1270,7 @@ func (m *WorkspaceModel) SearchNext() {
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 		m.syncSignalsOnly()
+		m.scrollReadPreviewToMatch(match)
 		return
 	}
 	m.applySignals(sigSnap)
@@ -1177,6 +1295,7 @@ func (m *WorkspaceModel) SearchPrev() {
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 		m.syncSignalsOnly()
+		m.scrollReadPreviewToMatch(match)
 		return
 	}
 	m.applySignals(sigSnap)
@@ -1229,7 +1348,9 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	m.Controller.ScrollToLine(h.Line)
 	m.SyncFromEditor()
 	if mv != nil {
-		mv.ScrollToAnchor(h.AnchorID)
+		if !mv.ScrollToAnchor(h.AnchorID) {
+			mv.ScrollToAnchor(searchLineAnchorPrefix + strconv.Itoa(h.Line))
+		}
 	} else if hasScrollTarget && m.ReadScrollTargetSig != nil {
 		m.ReadScrollTargetSig.Set(scrollTarget)
 	}
@@ -1298,23 +1419,47 @@ func (m *WorkspaceModel) OutlineJumpPrev() bool {
 	return m.OutlineJump(prev) == nil
 }
 
-// StopWatching stops any active filesystem watcher cleanly without holding m.mu.
+// StopWatching stops all active filesystem watchers cleanly without holding m.mu.
 func (m *WorkspaceModel) StopWatching() {
 	m.mu.Lock()
-	stop := m.watchStop
-	cancel := m.watchCancel
-	m.watchStop = nil
-	m.watchCancel = nil
-	m.watchTarget = ""
-	m.watchGen++
+	rootStop, rootCancel := detachWatchSlotLocked(&m.rootWatch)
+	fileStop, fileCancel := detachWatchSlotLocked(&m.fileWatch)
 	m.mu.Unlock()
 
+	stopWatchHandles(rootCancel, rootStop)
+	stopWatchHandles(fileCancel, fileStop)
+}
+
+func detachWatchSlotLocked(slot *watchSlot) (func(), context.CancelFunc) {
+	stop := slot.stop
+	cancel := slot.cancel
+	slot.stop = nil
+	slot.cancel = nil
+	slot.target = ""
+	slot.gen++
+	return stop, cancel
+}
+
+func stopWatchHandles(cancel context.CancelFunc, stop func()) {
 	if cancel != nil {
 		cancel()
 	}
 	if stop != nil {
 		stop()
 	}
+}
+
+func isPathWithinDir(filePath, dirPath string) bool {
+	if filePath == "" || dirPath == "" {
+		return false
+	}
+	cleanFile := filepath.Clean(filePath)
+	cleanDir := filepath.Clean(dirPath)
+	rel, err := filepath.Rel(cleanDir, cleanFile)
+	if err != nil || rel == "" || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (m *WorkspaceModel) runOnMain(fn func()) {
@@ -1337,31 +1482,38 @@ func (m *WorkspaceModel) syncWatchTarget() {
 		m.mu.Unlock()
 		return
 	}
-	target := ""
+	rootTarget := ""
 	if m.chrome.workspaceRoot != "" && !spanfs.IsWslUncPath(m.chrome.workspaceRoot) {
-		target = m.chrome.workspaceRoot
-	} else if sess := m.activeSessionLocked(); sess != nil && sess.FilePath != "" && sess.FilePath != WelcomeFileName {
-		target = sess.FilePath
+		rootTarget = m.chrome.workspaceRoot
 	}
-	if target == m.watchTarget {
+	fileTarget := ""
+	if sess := m.activeSessionLocked(); sess != nil && sess.FilePath != "" && sess.FilePath != WelcomeFileName {
+		if rootTarget == "" || !isPathWithinDir(sess.FilePath, rootTarget) {
+			fileTarget = sess.FilePath
+		}
+	}
+	m.mu.Unlock()
+
+	m.reconcileWatchSlot(&m.rootWatch, rootTarget, false)
+	m.reconcileWatchSlot(&m.fileWatch, fileTarget, true)
+}
+
+func (m *WorkspaceModel) reconcileWatchSlot(slot *watchSlot, target string, isFileSlot bool) {
+	m.mu.Lock()
+	if m.fs == nil {
 		m.mu.Unlock()
 		return
 	}
-	oldStop := m.watchStop
-	oldCancel := m.watchCancel
-	m.watchStop = nil
-	m.watchCancel = nil
-	m.watchTarget = target
-	m.watchGen++
-	gen := m.watchGen
+	if target == slot.target {
+		m.mu.Unlock()
+		return
+	}
+	oldStop, oldCancel := detachWatchSlotLocked(slot)
+	slot.target = target
+	gen := slot.gen
 	m.mu.Unlock()
 
-	if oldCancel != nil {
-		oldCancel()
-	}
-	if oldStop != nil {
-		oldStop()
-	}
+	stopWatchHandles(oldCancel, oldStop)
 	if target == "" {
 		return
 	}
@@ -1370,26 +1522,28 @@ func (m *WorkspaceModel) syncWatchTarget() {
 	events, stop, err := m.fs.Watch(watchCtx, target)
 	if err != nil {
 		cancel()
+		m.mu.Lock()
+		if slot.gen == gen {
+			slot.target = ""
+		}
+		m.mu.Unlock()
 		return
 	}
 
 	m.mu.Lock()
-	if m.watchGen != gen {
+	if slot.gen != gen {
 		m.mu.Unlock()
-		cancel()
-		if stop != nil {
-			stop()
-		}
+		stopWatchHandles(cancel, stop)
 		return
 	}
-	m.watchStop = stop
-	m.watchCancel = cancel
+	slot.stop = stop
+	slot.cancel = cancel
 	m.mu.Unlock()
 
-	go m.runWatchLoop(watchCtx, gen, events)
+	go m.runWatchLoop(watchCtx, slot, isFileSlot, gen, events)
 }
 
-func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, events <-chan spanfs.WatchEvent) {
+func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot, isFileSlot bool, gen uint64, events <-chan spanfs.WatchEvent) {
 	for {
 		var ev spanfs.WatchEvent
 		var ok bool
@@ -1410,7 +1564,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 		}
 
 		m.mu.Lock()
-		if m.watchGen != gen {
+		if slot.gen != gen {
 			m.mu.Unlock()
 			return
 		}
@@ -1426,7 +1580,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 				if readErr == nil && watchCtx.Err() == nil {
 					m.runOnMain(func() {
 						m.mu.Lock()
-						if m.watchGen != gen {
+						if slot.gen != gen {
 							m.mu.Unlock()
 							return
 						}
@@ -1466,7 +1620,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 				if readErr == nil && watchCtx.Err() == nil {
 					m.runOnMain(func() {
 						m.mu.Lock()
-						if m.watchGen != gen || m.isSavingPathLocked(evPath) {
+						if slot.gen != gen || m.isSavingPathLocked(evPath) {
 							m.mu.Unlock()
 							return
 						}
@@ -1494,7 +1648,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 		if isWatchedAssetExt(ext) && watchCtx.Err() == nil {
 			m.runOnMain(func() {
 				m.mu.Lock()
-				if m.watchGen != gen {
+				if slot.gen != gen {
 					m.mu.Unlock()
 					return
 				}
@@ -1515,12 +1669,13 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 			})
 		}
 
-		if wsRoot != "" && (ev.Op == spanfs.WatchCreated || ev.Op == spanfs.WatchRemoved || filepath.Base(evPath) == ".gitignore") {
+		if !isFileSlot && wsRoot != "" && isPathWithinDir(evPath, wsRoot) &&
+			(ev.Op == spanfs.WatchCreated || ev.Op == spanfs.WatchRemoved || filepath.Base(evPath) == ".gitignore") {
 			entries, listErr := m.fs.ListDir(watchCtx, wsRoot, spanfs.DefaultListDirOptions())
 			if listErr == nil && watchCtx.Err() == nil {
 				m.runOnMain(func() {
 					m.mu.Lock()
-					if m.watchGen != gen || m.chrome.workspaceRoot != wsRoot {
+					if slot.gen != gen || m.chrome.workspaceRoot != wsRoot {
 						m.mu.Unlock()
 						return
 					}
@@ -1591,6 +1746,9 @@ func (m *WorkspaceModel) ConfigureEditorState(sess *doc.DocumentSession, dispatc
 
 func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 	if ev.Kind == editor.InputCommand {
+		if ev.Text == "cut" {
+			return ActionEditorCut, true
+		}
 		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
 			return ActionEditorPaste, true
 		}
@@ -1602,12 +1760,16 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 	switch ev.Mods {
 	case ui.Cmd:
 		switch ev.Key {
+		case ui.KeyO:
+			return ActionFileOpenDialog, true
 		case ui.KeyB:
 			return ActionEditorBold, true
 		case ui.KeyI:
 			return ActionEditorItalic, true
 		case ui.KeyE:
 			return ActionEditorCode, true
+		case ui.KeyX:
+			return ActionEditorCut, true
 		case ui.KeyV:
 			return ActionEditorPaste, true
 		case ui.KeyS:
@@ -2046,6 +2208,56 @@ func (m *WorkspaceModel) InsertText(text string) bool {
 		m.SyncFromEditor()
 	}
 	return changed
+}
+
+// CutSelection writes the currently selected text to the clipboard (when ClipboardWriter
+// is supported) and deletes the selected range as an undoable edit.
+func (m *WorkspaceModel) CutSelection() (cutText string, changed bool, err error) {
+	_, _, sel, hasCursor := m.readActiveCursorOutsideLock()
+
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil || sess.Buffer == nil {
+		m.mu.Unlock()
+		return "", false, nil
+	}
+	if !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		msg := "cannot cut in Read mode; switch to Source, Split, or LivePreview"
+		m.RecordError(msg)
+		return "", false, fmt.Errorf("%s", msg)
+	}
+	start := sess.ClampByte(sel.Start())
+	end := sess.ClampByte(sel.End())
+	clip := m.clipboard
+	if !hasCursor || start >= end {
+		m.mu.Unlock()
+		return "", false, nil
+	}
+	cutText = sess.Buffer.Slice(start, end)
+	m.mu.Unlock()
+
+	if cw, ok := clip.(ClipboardWriter); ok {
+		if writeErr := cw.WriteText(cutText); writeErr != nil {
+			m.RecordError(writeErr.Error())
+			return "", false, writeErr
+		}
+	}
+
+	m.mu.Lock()
+	if cur := m.activeSessionLocked(); cur != sess {
+		m.mu.Unlock()
+		return "", false, nil
+	}
+	applied := sess.ApplyEdit(start, end, "")
+	m.mu.Unlock()
+	if applied {
+		if m.Controller != nil {
+			m.Controller.MoveCaretAndRefresh(start)
+		}
+		m.SyncFromEditor()
+	}
+	return cutText, applied, nil
 }
 
 // PasteText inserts plain clipboard text at the active editor selection outside m.mu.
@@ -2965,6 +3177,20 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"dirty":      snap.Dirty,
 		}, nil
 
+	case trimmed == ActionEditorCut:
+		cutText, changed, err := m.CutSelection()
+		if err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"cut":        cutText,
+			"changed":    changed,
+			"dirty":      snap.Dirty,
+			"can_undo":   snap.CanUndo,
+		}, nil
+
 	case trimmed == ActionEditorPaste:
 		res, err := m.PasteFromClipboard(ctx)
 		if err != nil {
@@ -3049,6 +3275,18 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			return nil, err
 		}
 		return map[string]any{"dispatched": trimmed, "reloaded": true}, nil
+
+	case trimmed == ActionFileOpenDialog:
+		activeFile, opened, err := m.OpenFromDialog(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched":  trimmed,
+			"opened":      opened,
+			"cancelled":   !opened,
+			"active_file": activeFile,
+		}, nil
 
 	case strings.HasPrefix(trimmed, ActionFileOpenPrefix):
 		path := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionFileOpenPrefix))

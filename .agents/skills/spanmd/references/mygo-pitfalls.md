@@ -140,6 +140,11 @@
 - **一手根因**：`mygo/ui/editor/state.go:392,790` 中滚轮/滚动条滚动仅修改内部 `st.ed.scrollY` 与 `st.ed.shown`（`VisibleLines()`），既不改变 `st.Version()` 也不写任何响应式 `Signal`，导致 `WatchFunc` 在滚轮滑动时完全冻结；同时上方渲染后的 `editor.Block` 高度不等，导致 `ScrollY/lineH` 与真实 `VisibleLines()` 彻底脱节、高视口（如 `960x1440`）底部漏投影。
 - **强制规避**：在 `editor.View(st)` 上挂载轻量 `.DrawOver(...)` 读取当帧布局后的真实 `st.VisibleLines()`，当 `[first, last]` 接近或越出当前量化窗 `[curWinStart+4, curWinEnd-4]` 时结合 `lastPostedStart/End` 去重并仅在跨窗时通过 `ctx.Post` 写 `viewportSig`，零空转追踪任意高度视口、鼠标滚轮、`SetScrollY` 与 `force_repaint`。
 
+### Pitfall 19：`mygo.Dialog.Open` 内部派发主线程并以通道阻塞调用方，禁止在 UI 主线程 / `RunOnMain` 内调用（`$interrogate` Batch 5）
+- **触发条件**：在 `MenuItem.Click`、根快捷键或 `mygo.RunOnMain` 回调里直接同步调用 `mygo.Dialog.Open(...)`。
+- **一手根因**：`mygo@v1.0.0-beta.10/dialog.go:143` 将 `ShowOpenDialog` 派发至主线程，并在返回前阻塞当前调用栈等待用户关窗；若调用方本身运行在主线程，会直接自锁。
+- **强制规避**：`cmd/spanmd/main.go` 的 `dispatchFromUI` 必须在锁外读取 `OpenFileDialogFunc()` 与 `DefaultOpenDir()` 后启后台协程执行 `dialogFn` 并通过 `w.Update(...)` 挂载文档；`dispatchFromIPC` 则在 IPC 工作协程上直接调用 `dialogFn`，仅在选中路径后用 `mygo.RunOnMain(...)` 调 `ApplyLoadedDocument`；同时严禁把 `CmdOrCtrl+X`/`V`/`Z` 放进 `BuildAppMenu` 菜单栏（会抢走 `search.input` 的原生 `TextInput` 快捷键）。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）

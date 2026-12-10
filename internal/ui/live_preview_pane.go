@@ -320,7 +320,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 					})
 				}
 
-				editor.View(st).
+				edEl := editor.View(st).
 					DrawOver(func(_ *ui.Painter, _ ui.Rect) {
 						if !alive.Load() || sess.BlockCount() <= splitPerBlockThreshold || st.ViewportHeight() <= 0 {
 							return
@@ -355,8 +355,18 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 						style.MinHeight(0),
 						style.Width(style.Fill),
 						style.Height(style.Fill),
-					).
-					AutoFocus()
+					)
+				focusTok := m.SetFocusEditorCallback(func() bool {
+					if !edEl.Valid() {
+						return false
+					}
+					edEl.Focus()
+					return true
+				})
+				ui.OnCleanup(func() {
+					m.ClearFocusEditorCallback(focusTok)
+				})
+				edEl.AutoFocus()
 			})
 	})
 }
