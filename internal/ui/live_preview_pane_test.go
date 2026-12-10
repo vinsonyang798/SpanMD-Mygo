@@ -144,8 +144,8 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 	for _, rec := range reg.ListBounds() {
 		if rec.SemanticID == "editor.preview.block.0" {
 			foundBlock0 = true
-			if !rec.Bounds.IsNonEmpty() {
-				t.Fatalf("editor.preview.block.0 has empty bounds: %+v", rec)
+			if rec.Bounds.Width <= 50 || rec.Bounds.Height <= 10 {
+				t.Fatalf("editor.preview.block.0 has too-small bounds: %+v", rec)
 			}
 			break
 		}

@@ -87,23 +87,38 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			}
 			recs := make([]automation.ElementRecord, 0, len(boundsSpans))
 			lineH := max(float32(20), m.Theme.Typography.CodeFontSize*1.5)
+			const minBlockWidth float32 = 120
+			const defaultBlockWidth float32 = 640
 			for _, span := range boundsSpans {
 				if span.Index == res.ActiveBlockIndex {
 					continue
 				}
 				var bounds automation.LogicalBounds
-				if r, ok := st.Rect(span.Start); ok && r.W > 0 && r.H > 0 {
+				if rStart, ok := st.Rect(span.Start); ok && rStart.H > 0 {
+					endOff := span.End
+					if endOff > span.Start {
+						endOff = sess.ClampByte(endOff - 1)
+					}
+					w := defaultBlockWidth
+					h := max(rStart.H, lineH)
+					if rEnd, okEnd := st.Rect(endOff); okEnd && rEnd.H > 0 {
+						if rEnd.Y > rStart.Y {
+							h = max(h, (rEnd.Y+rEnd.H)-rStart.Y)
+						} else if dx := rEnd.X - rStart.X; dx > 0 {
+							w = max(minBlockWidth, dx+rEnd.W)
+						}
+					}
 					bounds = automation.LogicalBounds{
-						X:      r.X,
-						Y:      r.Y,
-						Width:  r.W,
-						Height: r.H,
+						X:      rStart.X,
+						Y:      rStart.Y,
+						Width:  w,
+						Height: h,
 					}
 				} else {
 					bounds = automation.LogicalBounds{
 						X:      0,
 						Y:      float32(span.StartLine) * lineH,
-						Width:  640,
+						Width:  defaultBlockWidth,
 						Height: max(lineH, float32(max(1, span.EndLine-span.StartLine))*lineH),
 					}
 				}

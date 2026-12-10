@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | **L1：进程内与无头 GPU 测试** | `./scripts/check-gates.sh` + `CGO_ENABLED=0 go test -count=1 ./...` + `CGO_ENABLED=1 go test -race -count=1 ./...` + `ui.NewTesterWith(..., TesterOptions{Dark: true})` | 秒级（全端 CI） | `I3/I6/I7/DAG` 静态门禁、`WorkspaceFs`（`LF`/`CRLF`/`MIXED`、symlink、`.gitignore` 剪枝、`PollWatcher`）、`Precheck` 零分配基准、4 级降级与 `0.00 px` 基线断言、暗色画布像素与 **15s 防死锁看门狗**、`SelectAndRefresh` + `LivePreview` 按键步进 |
 | **L2：语义树与 `spmdctl` IPC 自省** | `spmdctl` + MyGo `plugins/automation` (`MYGO_AUTOMATION`) | 毫秒~百毫秒 | 全部 9 个标准 `SemanticId` 非零边界、`AppStateSnapshot` JSON 状态（标题/行尾/行列/脏位/`frame_seq`）、无头 Action 切换模式/大纲跳转/`Settle()` |
-| **L3：实机合成器与端到端脚本** | `hypruse` (Omarchy Hyprland 工作区 `99..90`) + Win11/WSL2 & macOS 真机 | 数秒 | `xwayland: false`、`class == "spanmd"`、Vulkan DMA-BUF、`hypruse keyboard` + `window.force_repaint` + 实拍截图视觉审校 |
+| **L3：实机合成器与端到端脚本** | `./scripts/verify-all-l3.sh`（Hyprland `0.57.2` Lua IPC 工作区 `99`）+ `cua-driver` `0.47.5` MCP（AT-SPI + `zwlr_screencopy`）+ Win11/WSL2 & macOS 真机 | ~30 s / 轮 | `xwayland: false`、`class == "spanmd"`、Option A 帧预算分级门禁、`cua-driver` 控件/键鼠交互与实拍截图视觉审校 |
 
 ## 2. 规范 `SemanticId` 全量清单（不变量 `I4`）
 
@@ -40,7 +40,7 @@
 | **Tier 1 降级公式** | `71.81–564.14 µs` | **单行 `<= 500 µs/op`；多行 `aligned <= 1.5 ms/op`** | 无缓存单次实测 |
 | **缓存命中延迟** | `311.4 ns/op` (`1 alloc`) | **`<= 1 µs/op`** | LRU Hit |
 | **200 KB 文档解析与增量** | 冷 `3.515 ms`，AST 增量 `0.515 ms` (`5 allocs`)；PR-05 实测冷启 `4.006 ms`，AST 增量 `0.611 ms` (`6 allocs`)，全会话 `ApplyEdit` `0.618 ms` | **冷开 `<= 5 ms`；增量 `<= 1 ms`（AST+派生同步 `<= 10 allocs`）** | 200 KB 中英混合文档 |
-| **UI 稳态无 GC 帧耗时** | `1.1–4.8 ms`；PR-08 Hyprland GPU Vulkan DMA-BUF 实测 **`0.3–4.3 ms`（中位 `0.90 ms`）** | **稳态无 GC 帧 `<= 8.3 ms` (120 Hz)** | Hyprland `MYGO_FRAME_STATS=all` |
+| **UI 稳态无 GC 帧耗时（方案 A，2026-12-10 用户拍板）** | `PR-12` 3 轮全量 L3 实测：M1 `p50=0.600..0.750ms`；M2 `p50=1.350..1.450ms`，`interactive_max=5.600..7.500ms`，冷挂载最大 `14.2ms`；M3 `p50=0.200..0.300ms`，`interactive_max=3.100..3.400ms`（零超 `8.3ms`） | **稳态无 GC `p50 <= 5.0 ms`；全部稳态交互帧严格 `<= 8.3 ms`；冷模式切换/新标签/首次资源挂载硬顶 `<= 20.0 ms`（且须全列超 `8.3 ms` 帧明细与根因）** | Hyprland `MYGO_FRAME_STATS=all` + `lib-hyprland-l3.sh` |
 | **渲染核心 `VmRSS` / 冷启** | `degrade-bench` `12.42–12.47 MiB RSS`，冷 init `1.23–1.33 ms` | **`degrade-bench` `VmRSS <= 20 MiB`；冷 init `<= 5 ms`** | `/proc/self/status` |
 
 ## 4. 分阶段实施路线（Phases G1–G4）与待真机验证清单
@@ -49,7 +49,7 @@
 | :--- | :--- | :--- |
 | **Phase G1（已完成：`PR-01..PR-04` 全数合并 `master`）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`；② `PR-02` 落地 `internal/fs` + `./scripts/verify-fs-live.sh`；③ `PR-03` 落地零分配 `Precheck` + 4 级降级；④ `PR-04` 落地 `go-mermaid`、`byteLRU`、`EngineService` 与 `./scripts/verify-render-rss.sh`（5 次独立冷启中位数 `0.939 ms`、全语料 `VmRSS 11.15 MiB`、缓存命中 `394.0 ns/op`、`BenchmarkMermaid_FlowchartCJK 43.589 µs/op` 及 12 公式/8 图表暗色双基线 PNG），并通过 G1 视觉门禁放行 |
 | **Phase G2（已完成：`PR-05..PR-11` 全数合并 `master`）** | `M1` + `M2` + `M3` | `PR-05`–`PR-11` 已全部合入 `master`（`internal/doc`、`internal/automation`+`spmdctl`、M1/M2/M3 四模式编辑器、`ui.List` 虚拟化、Hyprland 204 KB 实机稳态 **`4.750 ms`**、`Ctrl+V` PNG 优先落盘、LivePreview 图像预览、2 MiB PNG 5 轮中位 **`10.2835 ms/op <= 300 ms`** 及隔离嵌套 Hyprland E2E） |
-| **Phase G3（当前激活：`PR-12` 启动）** | `M1/M3 L3` + `M4` | 重建 `verify-m{1,2,3}-hypruse.sh` + `verify-all-l3.sh` 等效 L3 脚本；完成 **Linux `fcitx5` 候选框/多屏 DPI**、**Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
+| **Phase G3（当前已合入 `PR-12`，推进 `PR-13`）** | `M1/M3 L3` + `M4` | **`PR-12` 已合入 `master`**：落地 `verify-m{1,2,3}-hypruse.sh` + `verify-all-l3.sh` 3/3 连续绿灯及 `cua-driver` M1/M2/M3 后台实测；当前推进 **Linux `fcitx5` 候选框/多屏 DPI（`PR-13`）**，随后推进 **Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
 | **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
 
 ### 当前显式标注的 5 项待真机验证缺口（`SPEC-MYGO.md` §7.2 / 调研 §9.4）

@@ -34,6 +34,13 @@ CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPaste2MiBPNGEndToEnd -benchmem -co
 # Phase G2 隔离 Wayland 剪贴板 PNG 写入/读取/Ctrl+V E2E（嵌套 Hyprland，不接触宿主剪贴板与焦点）
 ./scripts/verify-clipboard-isolated.sh
 
+# Phase G3 Hyprland L3 统一端到端验证套件（M1+M2+M3，Option A 帧预算门禁，静默工作区 99）
+./scripts/verify-all-l3.sh
+./scripts/verify-m1-hypruse.sh
+./scripts/verify-m2-hypruse.sh
+./scripts/verify-m3-hypruse.sh
+bash -n scripts/lib-hyprland-l3.sh scripts/verify-*.sh
+
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
 ```
@@ -70,19 +77,24 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/spmdctl ./cmd/spmdctl
 | `spmdctl action <name>` | 触发任意 `Action`（如 `editor.cycle_mode`、`window.force_repaint`） | 同步可观测状态迁移 |
 | `spmdctl capture <out.png>` | 捕获窗口渲染图像 | 自动内部调用 `Settle()` 防止后台工作区滞后 |
 
-### `hypruse` / Hyprland 0.57.2 安全隔离原则（不抢占用户桌面焦点）
+### `hypruse` / Hyprland 0.57.2 & `cua-driver` 后台实机验证规范（不抢占用户桌面焦点）
 
 ```bash
 # 在后台隔离工作区（如 workspace 99 silent）执行 GUI 验证，严禁抢占焦点
 export HYPRUSE_BACKGROUND=1
 export HYPRUSE_CONFINE=launched
-export MYGO_FRAME_STATS=all   # 打印帧布局/paint/present与Vulkan DMA-BUF统计
+export MYGO_FRAME_STATS=all   # 打印 anim/layout/paint/present/other/allocs 与 Vulkan DMA-BUF 统计
 
-# Hyprland 0.57.2 Lua IPC 后台静默拉起：使用临时 run.sh 并经 hl.dsp.exec_cmd 派发
+# 1. Hyprland 0.57.2 Lua IPC 后台静默拉起（注意单键如 e/r 必须显式传 mods = ''）：
 hyprctl eval "hl.dispatch(hl.dsp.exec_cmd('[workspace 99 silent] /tmp/.../run.sh'))"
+hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', window = 'address:${WIN_ADDR}' }))"
 
-# 截图/状态前先触发 Settle() 或 spmdctl action window.force_repaint，优先用 spmdctl capture 截取 settled 内容帧
-# 退出时优先 spmdctl action app.quit 或 kill -TERM <pid> 等价关闭，严禁残留进程与临时 Socket
+# 2. cua-driver 0.47.5 MCP 后台检查规范（仅用 delivery_mode: "background"，禁止 bring_to_front / foreground）：
+#    - list_windows({app: "spanmd"}) -> 定位 pid & window_id
+#    - get_window_state({pid, window_id})：首次唤醒 GTK4 AT-SPI（elements=1），紧接第 2 次读取即得完整 10–12 节点控件树
+#    - click(element_token) / hotkey / type_text / press_key 均以 delivery_mode: "background" 精确投递至 Hyprland 窗口
+#    - 隐藏工作区 99 上交互后先调 spmdctl action window.force_repaint，若需 zwlr_screencopy 读取最新 swapchain 帧可补一次无害 Right 键冲刷 unshown 帧
+#    - 用 verify_state 断言窗口与按钮存在；退出后确认 list_windows 与 hyprctl clients -j 均为 0 窗口
 ```
 
 ## 3. 全平台 Action 与快捷键映射总表
