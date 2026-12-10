@@ -169,18 +169,22 @@ func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {
 	if s.Buffer == nil {
 		return false
 	}
+	s.SyncASTIfNeeded()
 	start = s.ClampByte(start)
 	end = max(start, s.ClampByte(end))
 
 	beforeVer := s.Buffer.Version()
+	beforeLen := s.Buffer.Len()
 	s.Buffer.Edit(editor.Edit{Start: start, End: end, Text: text})
 	afterVer := s.Buffer.Version()
 	if afterVer == beforeVer {
 		return false
 	}
 
-	if s.AST == nil {
-		s.AST = parser.New(DefaultMarkdownExtensions)
+	if s.AST == nil || len(s.AST.Source()) != beforeLen {
+		if s.AST == nil {
+			s.AST = parser.New(DefaultMarkdownExtensions)
+		}
 		s.AST.Set(s.Buffer.String())
 	} else {
 		astText := text
@@ -243,6 +247,7 @@ func (s *DocumentSession) ApplyExternalReload(rawDiskContent string, markSaved b
 		if markSaved && s.Buffer.Modified() {
 			s.Buffer.MarkSaved()
 		}
+		s.SyncASTIfNeeded()
 		s.Dirty = s.Buffer.Modified()
 		s.LineEnding = BufferLineEnding(s.Buffer)
 		return false

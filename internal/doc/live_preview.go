@@ -282,25 +282,38 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 			}
 			if !isRangeTouched(touched, l0, l1) {
 				if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
-					rowCount := 0
-					for range s.AST.Children(i) {
-						rowCount++
+					tableSnap, snapOK := ExtractTableSnapshot(s.AST, i, tableWidth)
+					if !snapOK {
+						return
 					}
-					tableIdx := i
+					var tableDoc *parser.Document
+					localTableIdx := 0
+					if hooks.RenderTable != nil {
+						tableDoc = parser.New(DefaultMarkdownExtensions)
+						tableDoc.Set(src[b.Start:b.End])
+						for childIdx := range tableDoc.Children(0) {
+							if tableDoc.Block(childIdx).Kind == parser.Table {
+								localTableIdx = childIdx
+								break
+							}
+						}
+					}
+					renderTable := hooks.RenderTable
+					dark := hooks.Dark
 					res.Replacements = append(res.Replacements, editor.Replacement{
 						Start: repStart,
 						End:   repEnd,
 					})
 					res.Blocks = append(res.Blocks, editor.Block{
 						Line:   l0,
-						Height: float32(max(rowCount, 2)) * 30,
+						Height: float32(max(len(tableSnap.Rows), 2)) * 30,
 						Label:  "Table",
 						Content: func(e ui.Element, _ editor.Block) {
-							if hooks.RenderTable != nil {
-								e.Children(func() { hooks.RenderTable(s.AST, tableIdx) })
+							if renderTable != nil && localTableIdx > 0 {
+								e.Children(func() { renderTable(tableDoc, localTableIdx) })
 								return
 							}
-							BuildFixedWidthTableBlock(e, s.AST, tableIdx, tableWidth, hooks.Dark)
+							BuildFixedWidthTableSnapshot(e, tableSnap, dark)
 						},
 					})
 				}
@@ -388,13 +401,14 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 			if inLineWindow(winOn, winStart, winEnd, line, line) && !isLineTouched(touched, line) {
 				lineStart := lineStartInSource(src, b.Start)
 				lineEnd := lineEndInSource(src, lineStart)
-				prefix := src[lineStart:lineEnd]
+				itemStart := max(lineStart, min(b.Start, lineEnd))
+				prefix := src[itemStart:lineEnd]
 				if b.Task != parser.NoTask {
 					if idx := strings.IndexByte(prefix, '['); idx >= 0 && idx+3 <= len(prefix) &&
 						prefix[idx+2] == ']' &&
 						(prefix[idx+1] == ' ' || prefix[idx+1] == 'x' || prefix[idx+1] == 'X') {
 						checked := b.Task == parser.Checked
-						boxStart := lineStart + idx
+						boxStart := itemStart + idx
 						boxEnd := boxStart + 3
 						glyph := "☐"
 						nextText := "[x]"
@@ -426,7 +440,7 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 					trimmed := strings.TrimLeft(prefix, " \t")
 					lead := len(prefix) - len(trimmed)
 					if len(trimmed) >= 2 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') && trimmed[1] == ' ' {
-						mStart := lineStart + lead
+						mStart := itemStart + lead
 						res.Replacements = append(res.Replacements, editor.Replacement{
 							Start: mStart,
 							End:   mStart + 1,
@@ -558,13 +572,22 @@ func blockHideRange(src string, bStart, bEnd int) (start, end int, ok bool) {
 	if bStart < 0 || bEnd <= bStart || bStart >= len(src) {
 		return 0, 0, false
 	}
-	start = lineStartInSource(src, bStart)
+	lineStart := lineStartInSource(src, bStart)
+	fullLine := strings.Trim(src[lineStart:bStart], " \t") == ""
+	if fullLine {
+		start = lineStart
+	} else {
+		start = bStart
+	}
 	probe := min(len(src)-1, bEnd-1)
 	nlRel := strings.IndexByte(src[probe:], '\n')
 	if nlRel < 0 {
-		return 0, 0, false
+		end = len(src)
+	} else if fullLine {
+		end = probe + nlRel + 1
+	} else {
+		end = probe + nlRel
 	}
-	end = probe + nlRel + 1
 	return start, end, end > start
 }
 

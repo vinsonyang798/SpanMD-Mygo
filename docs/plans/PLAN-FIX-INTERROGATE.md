@@ -271,28 +271,37 @@ Branch: `fix/batch-4-doc-session-livepreview` (after Batch 1 merged into `master
 - **Reproduction**: Mutate `sess.Buffer.Edit(...)` or `sess.State.Insert(...)` then call `ApplyEdit` / `ToggleBold` (`SyncASTIfNeeded=false AST stale` or `panic: slice bounds out of range`).
 - **Fix Plan**: Call `s.SyncASTIfNeeded()` at entry to `ApplyEdit` and range-clamping helpers before using `s.AST` / computing byte-to-Point edit records so out-of-band buffer mutations always reconcile AST cleanly first.
 - **Acceptance**: Interleaved `State.Insert` / `Buffer.Edit` + `ApplyEdit` / `ToggleBold` never panic or leave AST stale.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch4_PR05_1_DirectBufferAndStateEditsBeforeApplyEditAndToggleBold` red->green; `ApplyEdit` calls `SyncASTIfNeeded` and checks `len(s.AST.Source()) != beforeLen`, and `ApplyExternalReload` syncs AST on no-op path).
 
 ### 4.2 `PR-06.1` `[P2]` — Table `editor.Block` closure captures mutable `s.AST` + stale `tableIdx`
 - **Location**: [`internal/doc/live_preview.go:289-304`](../../internal/doc/live_preview.go#L289-L304), [`internal/doc/table_block.go:109-120`](../../internal/doc/table_block.go#L109-L120)
 - **Reproduction**: Mutating/deleting blocks after projecting tables invokes stale closure hitting `panic: runtime error: index out of range [13] with length 10` (or vanished table on AST shift).
 - **Fix Plan**: Pre-extract immutable table cell/alignment snapshot struct (strings + column widths) during `Project()`, capturing only the immutable snapshot value inside `editor.Block.Content` instead of `*parser.Document` + `tableIdx`.
 - **Acceptance**: Concurrent AST mutation never panics inside table callbacks or loses projected tables across AST shifts.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch4_PR06_1_TableBlockUsesImmutableSnapshot` red->green; added `TableSnapshot` / `ExtractTableSnapshot` / `BuildFixedWidthTableSnapshot` and isolated local `*parser.Document` for custom `RenderTable` hooks so closures never touch `s.AST`).
 
 ### 4.3 `PR-06.2` `[P2]` — EOF `Table`, `MathBlock`, and `Mermaid` blocks without trailing `\n` fail to project
 - **Location**: [`internal/doc/live_preview.go:557-569`](../../internal/doc/live_preview.go#L557-L569)
 - **Reproduction**: Ending document directly on `| a | b |` / `$$` / ```` ``` ```` without `\n` leaves `blocks=0 repls=0`.
 - **Fix Plan**: Update `blockHideRange` so EOF blocks lacking trailing `\n` clamp `end = len(src)` cleanly (instead of failing on `strings.IndexByte < 0`).
 - **Acceptance**: All three block kinds project `blocks=1` both with and without trailing EOF `\n`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch4_PR06_2_EOFBlocksWithoutTrailingNewline` red->green; `blockHideRange` clamps `end = len(src)` when `nlRel < 0`).
 
 ### 4.4 `PR-06.3` `[P2]` — List/task items starting with nested `MathBlock`/`Mermaid`/`Table` emit overlapping replacements
 - **Location**: [`internal/doc/live_preview.go:386-441`](../../internal/doc/live_preview.go#L386-L441)
 - **Reproduction**: `- $$x$$` or `- [x] $$x$$` emits both list/checkbox replacement and child block-hide replacement on the same line (`projected=2 kept=1`).
 - **Fix Plan**: Clamp or coordinate replacement ranges so list marker / task checkbox `[start, boxEnd]` never overlaps child block fold ranges `[boxEnd+1, ...]` (allowing both checkbox/bullet replacement and block hide/render without collision).
 - **Acceptance**: Both task/bullet replacement and nested block render survive `editor.State.SetReplacements`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch4_PR06_3_ListAndTaskNestedBlocksNonOverlappingReplacements` red->green; `blockHideRange` distinguishes `fullLine` vs nested start `bStart` + stops before trailing `\n`, and `Item` anchors markers at `b.Start`).
+
+### Batch 4 Gate Checklist
+- [x] Branch created from `master` (`51f20a6`): `fix/batch-4-doc-session-livepreview`
+- [x] Strict TDD Red -> Green (all 4 tests `TestBatch4_PR05_1`..`TestBatch4_PR06_3` in `internal/doc/interrogate_batch4_test.go` failed before fixes and pass after)
+- [x] `CGO_ENABLED=0 go test -v -count=1 ./internal/doc` (`0.216s`, 0 failures/skips) & `CGO_ENABLED=1 go test -race -count=1 ./internal/doc` (`2.275s`) PASS
+- [x] `BenchmarkDocIncrementalEdit200KB` (`0.645–0.666 ms/op`, `29 allocs/op`), `BenchmarkLivePreviewProject200KB` (`2.182–3.519 ms/op`), `BenchmarkDense200KB_UIFrameProfile` (`6.750–8.410 ms/op`, median `7.071 ms/op`) PASS
+- [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, 7/7 pure-Go & `-race`, `bin/spanmd 17.83 MiB` / `bin/spanmd.exe 18.63 MiB` / `bin/spanmd-darwin-arm64 16.71 MiB` / `bin/spmdctl 3.30 MiB`, Rust archive clean)
+- [x] `kb u` write-back (`SKILL.md` `v1.0.20`, `references/api/internal-contracts.md`)
+- [ ] **Batch 4 Review Gate** (awaiting review/approval on `fix/batch-4-doc-session-livepreview` before merging to `master`)
 
 ---
 

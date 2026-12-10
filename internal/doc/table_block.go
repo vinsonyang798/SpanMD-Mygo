@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"slices"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -104,45 +105,63 @@ func cellDisplayWeight(s string) int {
 	return w
 }
 
-// BuildFixedWidthTableBlock renders a GFM table into e using fixed explicit pixel column widths
-// so MyGo editor.Block MeasureWithin(p.rect.W, 1e30) computes compact natural heights (~100-130 px).
-func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int, tableWidthPx float32, dark bool) {
+// TableRowSnapshot holds an immutable copy of one GFM table row's plain-text cells.
+type TableRowSnapshot struct {
+	Header bool
+	Cells  []string
+}
+
+// TableSnapshot holds an immutable, AST-independent copy of a GFM table's rows,
+// column alignments, and precomputed fixed pixel column widths.
+type TableSnapshot struct {
+	Rows      []TableRowSnapshot
+	Align     []parser.Align
+	ColWidths []float32
+	TotalW    float32
+}
+
+// ExtractTableSnapshot captures an immutable value copy of tableIdx from doc so
+// deferred editor.Block callbacks never read a mutated *parser.Document.
+func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float32) (TableSnapshot, bool) {
+	if doc == nil || tableIdx <= 0 || tableIdx >= doc.Len() {
+		return TableSnapshot{}, false
+	}
 	if tableWidthPx <= 0 {
 		tableWidthPx = DefaultTableWidthPx
 	}
 
 	tableBlock := doc.Block(tableIdx)
-	type extractedRow struct {
-		header bool
-		cells  []string
+	if tableBlock.Kind != parser.Table {
+		return TableSnapshot{}, false
 	}
-	var allRows []extractedRow
+
+	var allRows []TableRowSnapshot
 	for rowIdx := range doc.Children(tableIdx) {
 		row := doc.Block(rowIdx)
 		var cells []string
 		for cellIdx := range doc.Children(rowIdx) {
 			cells = append(cells, parser.PlainText(doc.Inlines(cellIdx)))
 		}
-		allRows = append(allRows, extractedRow{header: row.Header, cells: cells})
+		allRows = append(allRows, TableRowSnapshot{Header: row.Header, Cells: cells})
 	}
 	if len(allRows) == 0 {
-		return
+		return TableSnapshot{}, false
 	}
 
 	var headers []string
 	var bodyRows [][]string
-	if allRows[0].header {
-		headers = allRows[0].cells
+	if allRows[0].Header {
+		headers = allRows[0].Cells
 	}
 	for idx, r := range allRows {
-		if idx == 0 && r.header {
+		if idx == 0 && r.Header {
 			continue
 		}
-		bodyRows = append(bodyRows, r.cells)
+		bodyRows = append(bodyRows, r.Cells)
 	}
 	colWidths := TableColumnWidths(headers, bodyRows, tableWidthPx)
 	if len(colWidths) == 0 {
-		return
+		return TableSnapshot{}, false
 	}
 
 	var totalW float32
@@ -150,6 +169,33 @@ func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int,
 		totalW += cw
 	}
 	totalW += 2 // 1px left + 1px right container border
+
+	return TableSnapshot{
+		Rows:      allRows,
+		Align:     slices.Clone(tableBlock.Align),
+		ColWidths: colWidths,
+		TotalW:    totalW,
+	}, true
+}
+
+// BuildFixedWidthTableBlock renders a GFM table into e using fixed explicit pixel column widths
+// so MyGo editor.Block MeasureWithin(p.rect.W, 1e30) computes compact natural heights (~100-130 px).
+func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int, tableWidthPx float32, dark bool) {
+	snap, ok := ExtractTableSnapshot(doc, tableIdx, tableWidthPx)
+	if !ok {
+		return
+	}
+	BuildFixedWidthTableSnapshot(e, snap, dark)
+}
+
+// BuildFixedWidthTableSnapshot renders a pre-extracted TableSnapshot into e using fixed pixel column widths.
+func BuildFixedWidthTableSnapshot(e ui.Element, snap TableSnapshot, dark bool) {
+	if len(snap.Rows) == 0 || len(snap.ColWidths) == 0 {
+		return
+	}
+	allRows := snap.Rows
+	colWidths := snap.ColWidths
+	totalW := snap.TotalW
 
 	surfaceBg := style.Hex("#FFFFFF")
 	headerBg := style.Hex("#F3F4F6")
@@ -176,7 +222,7 @@ func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int,
 		).Children(func() {
 			for rIdx, r := range allRows {
 				rowBg := surfaceBg
-				if r.header {
+				if r.Header {
 					rowBg = headerBg
 				} else if rIdx%2 == 0 {
 					rowBg = altRowBg
@@ -195,12 +241,12 @@ func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int,
 				).Children(func() {
 					for cIdx, colW := range colWidths {
 						txt := ""
-						if cIdx < len(r.cells) {
-							txt = r.cells[cIdx]
+						if cIdx < len(r.Cells) {
+							txt = r.Cells[cIdx]
 						}
 						colAlign := parser.AlignNone
-						if cIdx < len(tableBlock.Align) {
-							colAlign = tableBlock.Align[cIdx]
+						if cIdx < len(snap.Align) {
+							colAlign = snap.Align[cIdx]
 						}
 
 						var textAlignAttr style.Attr
@@ -224,7 +270,7 @@ func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int,
 						).Children(func() {
 							textClr := mutedClr
 							weightAttr := style.FontWeight(400)
-							if r.header {
+							if r.Header {
 								textClr = fgClr
 								weightAttr = style.FontWeight(700)
 							}
