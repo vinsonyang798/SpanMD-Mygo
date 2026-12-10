@@ -41,13 +41,13 @@
 ### 块级标签布局 & 暗色着色守则
 - **含 `RowTags` 块级公式布局**：UI 侧采用 3 列对称 `ui.Row` —— 左 `Grow(1).Basis(0)` 占位 + 中居中 `ui.Image(expSVG)` + 右 `Grow(1).Basis(0).Align(End).Justify(SpaceAround).Height(h)` 放置原生 `ui.Text(tag)`。
 - **零死锁 & 显式着色**：全部公式/Mermaid 进入 `ui.ParseSVG` 绘制前，先通过 `WithExplicitColor(svg, fgHex)` 把 `fill="currentColor"` 替换为当前主题前景色（保留 `\textcolor` 自带其他 hex），且绝不传入 `ui.Icon` / `p.Icon`（不变量 `I6`）。
-- **实现进度（`PR-03`）**：`internal/render/{types,precheck,color,eaw,degrade,math_sobek_planb}.go` 已落地，确认 STIX 内置希腊/算符（`U+0370..03FF`、`U+2000..2BFF`）直留 `TierDirect`，并修复 Spike 期 `RGB` 大写（0–255）被 `strings.ToLower` 误归入 `rgb`（0–1 浮点）的问题。`Mermaid` 与 `ByteLRU` 将于 `PR-04` 补齐。
+- **实现进度（`PR-03` + `PR-04`）**：`internal/render/{types,precheck,color,eaw,degrade,mermaid,cache,engine,math_sobek_planb}.go` 已全量落地，确认 STIX 内置希腊/算符（`U+0370..03FF`、`U+2000..2BFF`）直留 `TierDirect`，修复 Spike 期 `RGB` 大写（0–255）被 `strings.ToLower` 误归入 `rgb`（0–1 浮点）的问题，并补齐 `MermaidRenderer`、`byteLRU` 与统一 `RenderEngine` (`EngineService`)。
 
 ## 4. `go-mermaid` 图表与缓存设计
 
-- **`go-mermaid@v0.1.6`**：8/8 类合法图表（`flowchart` ASCII/CJK、`sequence_cjk`、`class`、`state_v2`、`er`、`gantt`、`pie`）暗色矢量 SVG 全数通过 `ui.ParseSVG`（`unsup=[]`、`foreignObject=false`、`filter=false`），中文流图编译+解析仅 `185.6 µs/op`。同样含 `<text>`，严禁走 `Icon()`。
+- **`go-mermaid@v0.1.6`（`internal/render/mermaid.go`）**：8/8 类合法图表（`flowchart` ASCII/CJK、`sequence_cjk`、`class`、`state_v2`、`er`、`gantt`、`pie`）+ YAML frontmatter 暗色/亮色矢量 SVG 全数通过 `ui.ParseSVG`（`unsup=[]`、`foreignObject=false`、`filter=false`）；`BenchmarkMermaid_FlowchartCJK` 实测 **中位数 `43.589 µs/op`（`27.4 KB / 420 allocs`）**；语法错误/空白输入安全返回 `DiagramArtifact{IsFallback: true}` 不崩。同样含 `<text>`，严禁走 `Icon()`。
 - **两级解耦缓存**：
-  - `internal/render`（`ByteLRU`，上限 **512** 条）：键为 `(sha256(latex), display)`（附宿主字尺版本），只存储无指针 `[]byte` 与值类型 `MathMetrics` / `RowTags` / `DegradeNotes`，极小化 GC 扫描（实测 HIT 仅 `311.4 ns/op, 1 alloc`）。
+  - `internal/render`（`byteLRU` + `EngineService`，公式默认上限 **512** 条、Mermaid 默认上限 **128** 条）：公式键为 `(sha256(latex), display, measureEpoch)`（仅 `MeasureText == nil || MeasureEpoch != 0` 入缓存；`MeasureEpoch == 0` 的临时闭包跳过缓存），Mermaid 键为 `(sha256(src), dark)`；底层使用连续切片 + int32 双向链索引、入池深拷贝、出池只读值拷贝，实测 `BenchmarkRender_CacheHit` **中位数 `394.0 ns/op` (`208 B/op, 1 allocs/op`)**；独立冷进程 `./scripts/verify-render-rss.sh`（5 次实测）冷启中位数 **`0.939 ms`**、全语料后 `VmRSS` **`11.15 MiB`**（限额 `<= 20 MiB`）。
   - `internal/ui` `RenderBridge`（`HandleCache`，建议上限 **256** 条）：按 `(hash, display, fgHex)` 隔离已着色的 GPU `*ui.SVG`，防止复用 `*ui.SVG` 覆写 `e.pictures` 与显存无界增长。
 
 ## 5. v1 已知体验损失与切换 Plan B（`sobek + MathJax`）阈值

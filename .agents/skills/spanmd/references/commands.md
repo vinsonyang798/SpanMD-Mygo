@@ -16,6 +16,10 @@ CGO_ENABLED=1 go test -race -count=1 ./...
 
 # 关键零分配 Precheck 与渲染基准
 CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPrecheck -benchmem ./internal/render
+CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkRender_CacheHit|BenchmarkMermaid_FlowchartCJK)$' -benchmem -count=5 ./internal/render
+
+# Phase G1 独立冷进程冷启 / VmRSS / 暗色基线门禁（PR-04 起）
+./scripts/verify-render-rss.sh
 
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
