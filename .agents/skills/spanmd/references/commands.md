@@ -24,6 +24,10 @@ CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkRender_CacheHit|BenchmarkMermai
 # Phase G2 200 KB 文档解析、增量编辑与 LivePreview 投影基准（PR-05 / PR-06）
 CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkDocParse200KB|BenchmarkDocIncrementalAST200KB|BenchmarkDocIncrementalEdit200KB|BenchmarkLivePreviewProject200KB)$' -benchmem -count=5 ./internal/doc
 
+# Phase G2 L2 自动化 IPC Bridge 与 spmdctl 实盘 + CLI 性能验证（PR-07 起）
+./scripts/verify-spmdctl-live.sh --perf
+CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkBridge -benchmem -count=5 ./internal/automation
+
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
 ```

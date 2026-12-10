@@ -223,9 +223,14 @@ func WithExplicitColor(svgBytes []byte, fgHex string) []byte
   - 行内公式构建 `markdown.InlineObject{Width: float32(m.WidthEm)*size, Height: float32(m.HeightEm)*size, Depth: float32(m.DepthEm)*size, Draw: ...}` 内调 `p.Image(expSVG, r, ui.Contain)`；
   - 块级呈现 4 态：居中卡片 `ui.Image`、3 列对称 `ui.Row` 右对齐 `RowTags` + 底部柔和 `DegradeNotes`、中性深灰蓝 `TierSourcePill`、暗红边框 `TierErrorCard`。
 
-## 5. `internal/automation` & `cmd/spmdctl` 自省契约
+## 5. `internal/automation` & `cmd/spmdctl` 自省契约（已落地：`PR-07`）
 
-- **通信端点**：`SPANMD_SOCK`（`/tmp/spanmd-<id>.sock` / Named Pipe `spanmd-<pid>`）桥接 MyGo `plugins/automation` (`MYGO_AUTOMATION`)。
-- **`AppStateSnapshot` 核心字段**（保持与归档 [`archive/rust-gpui/crates/spanmd-automation`](../../../../../archive/rust-gpui/crates/spanmd-automation) 对齐）：
-  - `window_title`（格式 `<filename>[*] [<Mode>] - SpanMD`）、`active_file`、`line_ending`、`editor_mode`、`cursor_line`、`cursor_col`、`block_count`、`dirty`、`frame_seq`、`open_tabs`、`outline_count`、`scroll_offset_y`、`search_query/match_count/active_match`、`can_undo`、`can_redo`、`active_block_index`、`last_error`。
-- **帧同步**：`spmdctl action window.force_repaint` 与 `spmdctl capture` 必须驱动 `automation.Settle()`，破除 Hyprland 隐藏工作区帧回调停滞问题。
+- **纯标准库约束**：`internal/automation` 与 `cmd/spmdctl` 严禁引入 `github.com/egoist/mygo`，以保证 `bin/spmdctl` 保持极小体积（实测 `3.30 MiB`）及跨三端 `CGO_ENABLED=0` 零依赖通信。
+- **源码落地**：`internal/automation/{semantic_ids,protocol,mygo_client,bridge,bootstrap_unix,bootstrap_other}.go` + `bridge_test.go`，以及 `cmd/spmdctl/{main,main_test}.go`。
+- **关键符号与边界**：
+  - `semantic_ids.go`：`EnvAutomationSock = "SPANMD_SOCK"`、`EnvMyGoAutomation = "MYGO_AUTOMATION"`、`ProtocolVersion = 1`、全部 9 个标准 `SemanticId`（`SemanticWorkspaceSidebar` 等）+ `SemanticSearchBar`、`ActionWindowForceRepaint = "window.force_repaint"`、`CanonicalSemanticIDs()`、`IsCanonicalSemanticID()`；
+  - `protocol.go`：`Request`/`Response`（`ping`/`get_state`/`list_bounds`/`get_bounds`/`dispatch_action`/`capture`）、23 键精确对齐 Rust 的 `AppStateSnapshot`（`MarshalJSON` 强制将 `nil OpenTabs` 规范化为 `[]`）、`DefaultAppStateSnapshot()`、`SendRequest(ctx, endpoint, req)`、`ParseAutomationSockArg`、`DeriveMyGoSocketPath`（超 98 字节哈希落盘 `/tmp` 规避 Unix `sun_path` 上限）；
+  - `mygo_client.go`：`MyGoBackend`、`NewMyGoClient(endpoint)`（`Windows`、`Tree`、`Idle`、`Capture`，持久化重连）、`ExtractSemanticBounds(tree)`；
+  - `bridge.go`：线程安全双缓冲 `Registry`（`BeginFrame`、`RecordBounds`、`CommitFrame`、`ReplaceBounds`、`ListBounds`、`GetBounds`、`UpdateState`、`SetState`、`DispatchAction` 锁外回调防死锁）与 `Bridge`（`StartBridge`、`HandleRequest`、归并 `Registry` 与实时 `MyGoBackend` 树、`window.force_repaint` 与 `capture` 前触发 `MyGo.Idle` / `Settle()`、`Close()` 同步清理连接与 Socket 文件）；
+  - `bootstrap_unix.go` / `bootstrap_other.go`：`BootstrapMyGoEnv(args)` 在 Unix 上检测 `--automation-sock` / `SPANMD_SOCK` 后通过带防循环标记的 `syscall.Exec` 一次性注入 `MYGO_AUTOMATION`，确保先于 `plugins/automation.init()` 生效；
+  - `cmd/spmdctl`：`--sock` 支持置前/置后与 `SPANMD_SOCK` 环境变量回退，支持 `ping`、`state`、`bounds [semantic_id]`、`action <name>`、`capture <out.png>`。
