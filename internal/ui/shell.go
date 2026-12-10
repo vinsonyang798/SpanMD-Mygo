@@ -157,6 +157,7 @@ func (s *Shell) Build() {
 				style.Grow(1),
 				style.MinHeight(0),
 				style.Width(style.Fill),
+				style.Align(style.Stretch),
 			).Children(func() {
 			BuildSidebar(m, s.Dispatch)
 
@@ -168,6 +169,7 @@ func (s *Shell) Build() {
 					style.Grow(1),
 					style.MinWidth(0),
 					style.MinHeight(0),
+					style.Height(style.Fill),
 					style.Background(th.CanvasBg),
 				).Children(func() {
 				ui.DynamicOn(func() canvasViewKey {

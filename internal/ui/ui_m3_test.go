@@ -435,3 +435,55 @@ func BenchmarkModeCycleAndEdit200KB(b *testing.B) {
 		toggle = !toggle
 	}
 }
+
+func TestM3PanesFillCanvasHeightTopAligned(t *testing.T) {
+	svc, err := render.NewEngineService()
+	if err != nil {
+		t.Fatalf("NewEngineService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "layout.md")
+	src := "# Heading\n\nAlpha paragraph.\n\n## Second\n\n$x^2$\n"
+	if err := os.WriteFile(docPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := automation.NewRegistry()
+	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
+
+	if err := model.OpenPath(context.Background(), docPath); err != nil {
+		t.Fatalf("OpenPath: %v", err)
+	}
+
+	shell := NewShell(model, nil)
+	tt := ui.NewTesterWith(shell.Build, 1200, 800, ui.TesterOptions{Dark: true})
+	defer tt.Close()
+	tt.Frame()
+
+	checkRegion := func(modeLabel, regionName string) {
+		t.Helper()
+		info, ok := tt.AccessByRole(ui.RoleRegion, regionName)
+		if !ok {
+			t.Fatalf("%s: region %q not found in accessibility tree", modeLabel, regionName)
+		}
+		if info.Bounds.H < 500 || info.Bounds.Y > 120 {
+			t.Fatalf("%s: region %q collapsed or misaligned: bounds=%+v (want H>=500, Y<=120)", modeLabel, regionName, info.Bounds)
+		}
+	}
+
+	model.SetMode(doc.ModeSource)
+	tt.Frame()
+	checkRegion("ModeSource", "Source Pane")
+
+	model.SetMode(doc.ModeSplit)
+	tt.Frame()
+	checkRegion("ModeSplit", "Source Pane")
+	checkRegion("ModeSplit", "Preview Pane")
+
+	model.SetMode(doc.ModeLivePreview)
+	tt.Frame()
+	checkRegion("ModeLivePreview", "LivePreview Active Block")
+}

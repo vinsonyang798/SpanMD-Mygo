@@ -29,6 +29,7 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 				style.MinHeight(0),
 				style.MinWidth(0),
 				style.Width(style.Fill),
+				style.Height(style.Fill),
 			)
 		return
 	}
@@ -43,6 +44,7 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 			style.MinHeight(0),
 			style.MinWidth(0),
 			style.Width(style.Fill),
+			style.Height(style.Fill),
 			style.Background(th.CanvasBg),
 		).
 		Children(func() {
@@ -56,6 +58,7 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 						style.MinHeight(0),
 						style.MinWidth(0),
 						style.Width(style.Fill),
+						style.Height(style.Fill),
 					)
 					return
 				}
@@ -107,6 +110,7 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 					style.Grow(1),
 					style.MinHeight(0),
 					style.Width(style.Fill),
+					style.Height(style.Fill),
 				)
 				edEl.AutoFocus()
 			})

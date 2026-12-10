@@ -140,6 +140,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 								style.Grow(1),
 								style.MinHeight(0),
 								style.Width(style.Fill),
+								style.Height(style.Fill),
 							).
 							AutoFocus()
 					})
@@ -189,12 +190,11 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 								m.SetMarkdownView(nil)
 								// Leave root non-selectable on per-block views so clicks on rendered text
 								// bubble to the block wrapper's OnClick (editor.activate_block:<idx>).
-								blockOpts := &markdown.Options{ShareSelection: true}
-								if mdOpts != nil {
-									cp := *mdOpts
-									cp.ShareSelection = true
-									blockOpts = &cp
+								blockOpts := mdOpts
+								if blockOpts == nil {
+									blockOpts = &markdown.Options{}
 								}
+								blockOpts.ShareSelection = true
 								// BlockSpan byte offsets index into the LF-normalized AST source, not CRLF serialized bytes.
 								src := rawContent
 								if sess.AST != nil {

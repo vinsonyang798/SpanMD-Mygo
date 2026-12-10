@@ -153,6 +153,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 						style.MinWidth(0),
 						style.MinHeight(0),
 						style.Width(style.Fill),
+						style.Height(style.Fill),
 					).
 					AutoFocus()
 			})
