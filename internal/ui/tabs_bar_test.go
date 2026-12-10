@@ -94,8 +94,9 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		model.mu.Unlock()
 		t.Fatalf("failed to edit second.md session")
 	}
-	model.applySignalsAndSnapshotLocked()
+	sigSnap, _, _ := model.collectSignalsAndSnapshotLocked()
 	model.mu.Unlock()
+	model.applySignals(sigSnap)
 	tt.Frame()
 
 	if !tt.HasText("second.md*") {

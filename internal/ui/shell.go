@@ -10,7 +10,7 @@ import (
 	"spanmd/internal/doc"
 )
 
-// Shell renders the top header bar, main Read canvas, and statusbar of SpanMD M1.
+// Shell renders the top header bar, M2 workspace chrome, main canvas, and statusbar of SpanMD.
 type Shell struct {
 	Model    *WorkspaceModel
 	Dispatch func(action string)
@@ -28,6 +28,25 @@ func NewShell(model *WorkspaceModel, dispatch func(action string)) *Shell {
 		Model:    model,
 		Dispatch: dispatch,
 	}
+}
+
+func buildToolbarButton(label, semanticKey string, th SpanMDTheme, onClick func()) {
+	ui.Button(label).
+		Key(semanticKey).
+		Role(ui.RoleButton).
+		Style(
+			style.Background(th.CardBg),
+			style.BorderWidth(1),
+			style.BorderColor(th.CardBorder),
+			style.TextColor(th.TextColor),
+			style.Radius(6),
+			style.Padding(3, 8, 3, 8),
+			style.Font(th.Typography.MonoFont),
+			style.FontSize(11),
+			style.Cursor(style.CursorPointer),
+			style.Shrink(0),
+		).
+		OnClick(onClick)
 }
 
 // Build constructs the reactive MyGo widget hierarchy for ui.View / ui.NewTesterWith.
@@ -53,7 +72,7 @@ func (s *Shell) Build() {
 		)
 
 	root.Children(func() {
-		// Compact header bar with window title label + clickable mode badge.
+		// Compact header bar with sidebar toggle, window title, toolbar controls, and mode badge.
 		ui.Row().
 			Style(
 				style.Width(style.Fill),
@@ -64,63 +83,108 @@ func (s *Shell) Build() {
 				style.Padding(0, 14, 0, 14),
 				style.Align(style.Center),
 				style.Justify(style.SpaceBetween),
+				style.Gap(8),
 				style.Shrink(0),
 			).Children(func() {
-			ui.Text(m.TitleSig).
+			ui.Row().
 				Style(
-					style.Font(th.Typography.ProseFont),
-					style.FontSize(13),
-					style.FontWeight(style.Semibold),
-					style.TextColor(th.TextColor),
-				)
-
-			ui.Button(func() string {
-				return "[" + m.ModeSig.Get().String() + "]"
-			}).
-				Key(automation.SemanticEditorModeBadge).
-				Role(ui.RoleButton).
-				Style(
-					style.Background(th.AccentBg),
-					style.TextColor(th.AccentText),
-					style.Radius(6),
-					style.Padding(3, 10, 3, 10),
-					style.Font(th.Typography.MonoFont),
-					style.FontSize(12),
-					style.Cursor(style.CursorPointer),
-				).
-				OnClick(func() {
-					s.Dispatch(ActionCycleMode)
+					style.Align(style.Center),
+					style.Gap(10),
+					style.MinWidth(0),
+					style.Shrink(1),
+				).Children(func() {
+				buildToolbarButton("Sidebar", "toolbar.toggle_sidebar", th, func() {
+					s.Dispatch(ActionToggleSidebar)
 				})
+
+				ui.Text(m.TitleSig).
+					Style(
+						style.Font(th.Typography.ProseFont),
+						style.FontSize(13),
+						style.FontWeight(style.Semibold),
+						style.TextColor(th.TextColor),
+					)
+			})
+
+			ui.Row().
+				Style(
+					style.Align(style.Center),
+					style.Gap(6),
+					style.Shrink(0),
+				).Children(func() {
+				buildToolbarButton("Find", "toolbar.search", th, func() {
+					s.Dispatch(ActionSearchFind)
+				})
+				buildToolbarButton("Split", "toolbar.toggle_split", th, func() {
+					s.Dispatch(ActionToggleSplitPane)
+				})
+				buildToolbarButton("Outline", "toolbar.toggle_outline", th, func() {
+					s.Dispatch(ActionToggleOutline)
+				})
+
+				ui.Button(func() string {
+					return "[" + m.ModeSig.Get().String() + "]"
+				}).
+					Key(automation.SemanticEditorModeBadge).
+					Role(ui.RoleButton).
+					Style(
+						style.Background(th.AccentBg),
+						style.TextColor(th.AccentText),
+						style.Radius(6),
+						style.Padding(3, 10, 3, 10),
+						style.Font(th.Typography.MonoFont),
+						style.FontSize(12),
+						style.Cursor(style.CursorPointer),
+						style.Shrink(0),
+					).
+					OnClick(func() {
+						s.Dispatch(ActionCycleMode)
+					})
+			})
 		})
 
-		// Primary editor canvas container.
-		ui.Column().
-			Key(automation.SemanticEditorCanvas).
-			Role(ui.RoleRegion).
-			Label("Editor Canvas").
+		BuildTabsBar(m, s.Dispatch)
+		BuildSearchBar(m, s.Dispatch)
+
+		// Main workspace area: Sidebar | Editor Canvas | Outline Panel.
+		ui.Row().
 			Style(
 				style.Grow(1),
 				style.MinHeight(0),
 				style.Width(style.Fill),
-				style.Background(th.CanvasBg),
 			).Children(func() {
-			ui.Show(func() bool {
-				return m.ModeSig.Get() != doc.ModeRead
-			}, func() {
-				ui.Row().Style(
-					style.Width(style.Fill),
-					style.Background(th.PillBg),
-					style.BorderWidth(0, 0, 1, 0),
-					style.BorderColor(th.PillBorder),
-					style.Padding(4, 14, 4, 14),
-					style.Shrink(0),
+			BuildSidebar(m, s.Dispatch)
+
+			ui.Column().
+				Key(automation.SemanticEditorCanvas).
+				Role(ui.RoleRegion).
+				Label("Editor Canvas").
+				Style(
+					style.Grow(1),
+					style.MinWidth(0),
+					style.MinHeight(0),
+					style.Background(th.CanvasBg),
 				).Children(func() {
-					ui.Text(func() string {
-						return m.ModeSig.Get().String() + " view selected · Full editing panes land in PR-10"
-					}).Style(style.TextColor(th.PillText), style.FontSize(12))
+				ui.Show(func() bool {
+					return m.ModeSig.Get() != doc.ModeRead
+				}, func() {
+					ui.Row().Style(
+						style.Width(style.Fill),
+						style.Background(th.PillBg),
+						style.BorderWidth(0, 0, 1, 0),
+						style.BorderColor(th.PillBorder),
+						style.Padding(4, 14, 4, 14),
+						style.Shrink(0),
+					).Children(func() {
+						ui.Text(func() string {
+							return m.ModeSig.Get().String() + " view selected · Full editing panes land in PR-10"
+						}).Style(style.TextColor(th.PillText), style.FontSize(12))
+					})
 				})
+				BuildReadPane(ctx, m)
 			})
-			BuildReadPane(ctx, m)
+
+			BuildOutlinePanel(m, s.Dispatch)
 		})
 
 		// Bottom statusbar.
@@ -157,5 +221,6 @@ func (s *Shell) Build() {
 		})
 	})
 
+	m.SetFocusRootCallback(func() { root.Focus() })
 	root.Focus()
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -145,7 +146,7 @@ type WorkspaceModel struct {
 	quitFn        func()
 	focusRootFn   func()
 	runOnMainFn   func(func())
-	markdownView  *markdown.ViewElement
+	markdownView  atomic.Pointer[markdown.ViewElement]
 
 	watchTarget string
 	watchStop   func()
@@ -205,7 +206,8 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 			splitPrevMode:    doc.ModeRead,
 		},
 	}
-	m.applySignalsAndSnapshotLocked()
+	sigSnap, _, _ := m.collectSignalsAndSnapshotLocked()
+	m.applySignals(sigSnap)
 	return m
 }
 
@@ -253,9 +255,7 @@ func (m *WorkspaceModel) SetMainThreadRunner(fn func(func())) {
 
 // SetMarkdownView stores the mounted markdown.ViewElement for anchor scrolling from outline jumps.
 func (m *WorkspaceModel) SetMarkdownView(v *markdown.ViewElement) {
-	m.mu.Lock()
-	m.markdownView = v
-	m.mu.Unlock()
+	m.markdownView.Store(v)
 }
 
 // SetScrollOffsetY updates the tracked vertical scroll offset without touching UI signals.
@@ -412,9 +412,10 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 			m.chrome.tree = loaded.Tree
 		}
 		m.recomputeSearchLocked(existing)
-		title, titleCb := m.applySignalsAndSnapshotLocked()
+		sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 		m.mu.Unlock()
 
+		m.applySignals(sigSnap)
 		if titleCb != nil {
 			titleCb(title)
 		}
@@ -452,9 +453,10 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		m.chrome.collapsedDirs = make(map[string]bool)
 	}
 	m.recomputeSearchLocked(sess)
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if m.ReadScroll != nil {
 		m.ReadScroll.ScrollTo(0, 0)
 	}
@@ -472,8 +474,9 @@ func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 			m.mu.Lock()
 			if existing, ok := m.tabs.sessions[norm]; ok && existing != nil {
 				m.activateExistingTabLocked(norm, existing)
-				title, titleCb := m.applySignalsAndSnapshotLocked()
+				sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 				m.mu.Unlock()
+				m.applySignals(sigSnap)
 				if titleCb != nil {
 					titleCb(title)
 				}
@@ -551,9 +554,10 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 			m.recomputeSearchLocked(sess)
 		}
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -622,9 +626,10 @@ func (m *WorkspaceModel) SelectTabIndex(idx int) bool {
 		return false
 	}
 	m.activateExistingTabLocked(target, sess)
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if m.ReadScroll != nil {
 		m.ReadScroll.ScrollTo(0, 0)
 	}
@@ -667,9 +672,10 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 		}
 	}
 
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if m.ReadScroll != nil {
 		m.ReadScroll.ScrollTo(0, 0)
 	}
@@ -727,9 +733,10 @@ func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
 		}
 		sess.SetMode(mode)
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -746,9 +753,10 @@ func (m *WorkspaceModel) CycleMode() doc.EditorMode {
 		}
 		sess.SetMode(next)
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -772,9 +780,10 @@ func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
 		}
 		sess.SetMode(next)
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -786,8 +795,10 @@ func (m *WorkspaceModel) ToggleSidebar() bool {
 	m.mu.Lock()
 	m.chrome.sidebarOpen = !m.chrome.sidebarOpen
 	open := m.chrome.sidebarOpen
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -799,8 +810,10 @@ func (m *WorkspaceModel) ToggleOutline() bool {
 	m.mu.Lock()
 	m.chrome.outlineOpen = !m.chrome.outlineOpen
 	open := m.chrome.outlineOpen
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -821,26 +834,30 @@ func (m *WorkspaceModel) ToggleDir(path string) {
 	} else {
 		m.chrome.collapsedDirs[path] = true
 	}
-	m.TreeSig.Set(flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs))
+	rows := flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs)
 	m.mu.Unlock()
+
+	m.TreeSig.Set(rows)
 }
 
 // ApplyTree updates the workspace root and directory tree entries and publishes TreeSig.
 func (m *WorkspaceModel) ApplyTree(root string, entries []spanfs.DirEntry) {
 	m.mu.Lock()
-	m.applyTreeLocked(root, entries)
+	rows := m.applyTreeLocked(root, entries)
 	m.mu.Unlock()
+
+	m.WorkspaceRootSig.Set(root)
+	m.TreeSig.Set(rows)
 	m.syncWatchTarget()
 }
 
-func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry) {
+func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry) []SidebarRow {
 	if m.chrome.workspaceRoot != root {
 		m.chrome.collapsedDirs = make(map[string]bool)
 	}
 	m.chrome.workspaceRoot = root
 	m.chrome.tree = entries
-	m.WorkspaceRootSig.Set(root)
-	m.TreeSig.Set(flattenTreeRows(entries, m.chrome.collapsedDirs))
+	return flattenTreeRows(entries, m.chrome.collapsedDirs)
 }
 
 // RefreshTree re-lists WorkspaceRoot via WorkspaceFs off the UI lock and applies the updated tree.
@@ -861,9 +878,11 @@ func (m *WorkspaceModel) RefreshTree(ctx context.Context) error {
 func (m *WorkspaceModel) OpenSearch() {
 	m.mu.Lock()
 	m.chrome.searchOpen = true
-	m.SearchFocusTickSig.Update(func(n uint64) uint64 { return n + 1 })
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	m.SearchFocusTickSig.Update(func(n uint64) uint64 { return n + 1 })
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -880,8 +899,10 @@ func (m *WorkspaceModel) CloseSearch() {
 	m.chrome.searchOpen = false
 	m.chrome.search.Clear()
 	focusRoot := m.focusRootFn
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -909,8 +930,10 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 		m.chrome.search.Clear()
 		m.chrome.search.Query = query
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -923,8 +946,10 @@ func (m *WorkspaceModel) SearchNext() {
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -937,8 +962,10 @@ func (m *WorkspaceModel) SearchPrev() {
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 	}
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -974,10 +1001,11 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	m.chrome.activeHeadingIdx = idx
 	m.Controller.MoveCaretAndRefresh(h.Start)
 	m.Controller.ScrollToLine(h.Line)
-	mv := m.markdownView
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	mv := m.markdownView.Load()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	m.applySignals(sigSnap)
 	if mv != nil {
 		mv.ScrollToAnchor(h.AnchorID)
 	}
@@ -1190,9 +1218,10 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 							m.recomputeSearchLocked(curSess)
 							repaintCb = m.repaintFn
 						}
-						title, titleCb := m.applySignalsAndSnapshotLocked()
+						sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 						m.mu.Unlock()
 
+						m.applySignals(sigSnap)
 						if titleCb != nil {
 							titleCb(title)
 						}
@@ -1210,8 +1239,9 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 					}
 					if curSess := m.tabs.sessions[evPath]; curSess != nil && curSess.Dirty && evPath == m.tabs.active {
 						m.lastError = "file changed on disk while buffer has unsaved changes"
-						title, titleCb := m.applySignalsAndSnapshotLocked()
+						sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 						m.mu.Unlock()
+						m.applySignals(sigSnap)
 						if titleCb != nil {
 							titleCb(title)
 						}
@@ -1230,13 +1260,15 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 					m.mu.Unlock()
 					return
 				}
-				if ext == ".svg" && m.Bridge != nil {
-					m.Bridge.ClearHandleCache()
+				bridge := m.Bridge
+				repaintCb := m.repaintFn
+				m.mu.Unlock()
+
+				if ext == ".svg" && bridge != nil {
+					bridge.ClearHandleCache()
 				}
 				m.AssetRevSig.Update(func(n uint64) uint64 { return n + 1 })
 				m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
-				repaintCb := m.repaintFn
-				m.mu.Unlock()
 				if repaintCb != nil {
 					repaintCb()
 				}
@@ -1252,8 +1284,11 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 						m.mu.Unlock()
 						return
 					}
-					m.applyTreeLocked(wsRoot, entries)
+					rows := m.applyTreeLocked(wsRoot, entries)
 					m.mu.Unlock()
+
+					m.WorkspaceRootSig.Set(wsRoot)
+					m.TreeSig.Set(rows)
 				})
 			}
 		}
@@ -1273,8 +1308,9 @@ func isWatchedAssetExt(ext string) bool {
 func (m *WorkspaceModel) RecordError(msg string) {
 	m.mu.Lock()
 	m.lastError = msg
-	title, titleCb := m.applySignalsAndSnapshotLocked()
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
+	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
 	}
@@ -1287,32 +1323,75 @@ func (m *WorkspaceModel) SyncSnapshot() automation.AppStateSnapshot {
 	return m.buildAndPublishSnapshotLocked()
 }
 
-func (m *WorkspaceModel) applySignalsAndSnapshotLocked() (string, func(string)) {
+type signalSnapshot struct {
+	hasSess          bool
+	content          string
+	mode             doc.EditorMode
+	docPath          string
+	status           string
+	outline          []doc.HeadingItem
+	title            string
+	lastError        string
+	sidebarOpen      bool
+	outlineOpen      bool
+	searchOpen       bool
+	searchQuery      string
+	searchCount      string
+	activeHeadingIdx int
+	workspaceRoot    string
+	treeRows         []SidebarRow
+	tabs             []TabItem
+}
+
+func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, string, func(string)) {
 	snap := m.buildAndPublishSnapshotLocked()
-	sess := m.activeSessionLocked()
-	if sess != nil {
-		m.ContentSig.Set(sess.SerializedString())
-		m.ModeSig.Set(sess.Mode)
-		m.DocPathSig.Set(sess.FilePath)
-		m.StatusSig.Set(fmt.Sprintf("%s · %s · Ln %d, Col %d · %d blocks",
+	out := signalSnapshot{
+		title:            snap.WindowTitle,
+		lastError:        m.lastError,
+		sidebarOpen:      m.chrome.sidebarOpen,
+		outlineOpen:      m.chrome.outlineOpen,
+		searchOpen:       m.chrome.searchOpen,
+		searchQuery:      m.chrome.search.Query,
+		searchCount:      formatSearchCount(m.chrome.search),
+		activeHeadingIdx: m.chrome.activeHeadingIdx,
+		workspaceRoot:    m.chrome.workspaceRoot,
+		treeRows:         flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs),
+		tabs:             m.buildTabItemsLocked(),
+	}
+	if sess := m.activeSessionLocked(); sess != nil {
+		out.hasSess = true
+		out.content = sess.SerializedString()
+		out.mode = sess.Mode
+		out.docPath = sess.FilePath
+		out.status = fmt.Sprintf("%s · %s · Ln %d, Col %d · %d blocks",
 			sess.Mode.String(), sess.LineEnding,
-			snap.CursorLine+1, snap.CursorCol+1, snap.BlockCount))
-		m.OutlineSig.Set(slices.Clone(sess.Outline))
+			snap.CursorLine+1, snap.CursorCol+1, snap.BlockCount)
+		out.outline = slices.Clone(sess.Outline)
+	}
+	return out, snap.WindowTitle, m.titleFn
+}
+
+func (m *WorkspaceModel) applySignals(s signalSnapshot) {
+	if s.hasSess {
+		m.ContentSig.Set(s.content)
+		m.ModeSig.Set(s.mode)
+		m.DocPathSig.Set(s.docPath)
+		m.StatusSig.Set(s.status)
+		m.OutlineSig.Set(s.outline)
 	} else {
 		m.OutlineSig.Set(nil)
 	}
-	m.TitleSig.Set(snap.WindowTitle)
-	m.ErrorSig.Set(m.lastError)
-	m.SidebarOpenSig.Set(m.chrome.sidebarOpen)
-	m.OutlineOpenSig.Set(m.chrome.outlineOpen)
-	m.SearchOpenSig.Set(m.chrome.searchOpen)
-	m.SearchQuerySig.Set(m.chrome.search.Query)
-	m.SearchCountSig.Set(formatSearchCount(m.chrome.search))
-	m.ActiveHeadingIdxSig.Set(m.chrome.activeHeadingIdx)
-	m.WorkspaceRootSig.Set(m.chrome.workspaceRoot)
-	m.TreeSig.Set(flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs))
-	m.TabsSig.Set(m.buildTabItemsLocked())
-	return snap.WindowTitle, m.titleFn
+	m.TitleSig.Set(s.title)
+	m.ErrorSig.Set(s.lastError)
+	m.SidebarOpenSig.Set(s.sidebarOpen)
+	m.OutlineOpenSig.Set(s.outlineOpen)
+	m.SearchOpenSig.Set(s.searchOpen)
+	m.SearchQuerySig.Set(s.searchQuery)
+	m.SearchCountSig.Set(s.searchCount)
+	m.ActiveHeadingIdxSig.Set(s.activeHeadingIdx)
+	m.WorkspaceRootSig.Set(s.workspaceRoot)
+	m.TreeSig.Set(s.treeRows)
+	m.TabsSig.Set(s.tabs)
 }
 
 func (m *WorkspaceModel) buildTabItemsLocked() []TabItem {
