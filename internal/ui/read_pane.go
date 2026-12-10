@@ -40,11 +40,16 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 			style.Background(th.CanvasBg),
 		).Children(func() {
 		ui.DynamicOn(func() readPaneKey {
-			sess := m.ActiveSession()
+			large := false
+			if m.LargeDocSig != nil {
+				large = m.LargeDocSig.Get()
+			} else if sess := m.ActiveSession(); sess != nil {
+				large = sess.BlockCount() > splitPerBlockThreshold
+			}
 			return readPaneKey{
 				path:     m.DocPathSig.Get(),
 				assetRev: m.AssetRevSig.Get(),
-				large:    sess != nil && sess.BlockCount() > splitPerBlockThreshold,
+				large:    large,
 			}
 		}, func(k readPaneKey) {
 			mdOpts := m.Bridge.MarkdownOptions(ctx)

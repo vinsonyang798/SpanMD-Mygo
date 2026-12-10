@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -86,6 +87,11 @@ type inFlightSave struct {
 	version uint64
 	ending  string
 	content string
+}
+
+type savedDiskRecord struct {
+	content string
+	savedAt time.Time
 }
 
 // LoadedDocument holds disk bytes/metadata read off the UI thread before mounting.
@@ -167,6 +173,7 @@ type WorkspaceModel struct {
 	ActiveBlockSig      *ui.Signal[int]
 	PreviewSyncBlockSig *ui.Signal[int]
 	ReadScrollTargetSig *ui.Signal[ReadScrollTarget]
+	LargeDocSig         *ui.Signal[bool]
 	IMEMarkedTextSig    *ui.Signal[string]
 	ReadScroll          *ui.ScrollState
 
@@ -184,6 +191,7 @@ type WorkspaceModel struct {
 	imeMarkedText    *string
 	savingPaths      map[string]int
 	inFlightSaves    map[string][]inFlightSave
+	lastSavedDisk    map[string]savedDiskRecord
 	projector        doc.LivePreviewProjector
 	clipboard        ClipboardProvider
 	openDialogFn     OpenFileDialogFunc
@@ -277,10 +285,12 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		ActiveBlockSig:      ui.NewSignal(-1),
 		PreviewSyncBlockSig: ui.NewSignal(-1),
 		ReadScrollTargetSig: ui.NewSignal(ReadScrollTarget{Block: -1}),
+		LargeDocSig:         ui.NewSignal(false),
 		IMEMarkedTextSig:    ui.NewSignal(""),
 		ReadScroll:          ui.NewScrollState(),
 		savingPaths:         make(map[string]int),
 		inFlightSaves:       make(map[string][]inFlightSave),
+		lastSavedDisk:       make(map[string]savedDiskRecord),
 		projector:           doc.NewLivePreviewProjector(),
 		tabs: tabBook{
 			order:    []string{WelcomeFileName},
@@ -625,6 +635,12 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	}
 	m.tabs.sessions[path] = sess
 	m.tabs.active = path
+	if path != "" && path != WelcomeFileName {
+		if m.lastSavedDisk == nil {
+			m.lastSavedDisk = make(map[string]savedDiskRecord)
+		}
+		m.lastSavedDisk[path] = savedDiskRecord{content: loaded.RawContent, savedAt: time.Now()}
+	}
 	m.Controller.Bind(sess.State)
 	m.resetCursorCacheLocked(sess)
 	m.Bridge.SetDocPath(path)
@@ -773,6 +789,10 @@ func (m *WorkspaceModel) ApplyReloadChecked(loaded LoadedDocument) error {
 			if loaded.Ending != "" {
 				sess.LineEnding = string(loaded.Ending)
 			}
+			if m.lastSavedDisk == nil {
+				m.lastSavedDisk = make(map[string]savedDiskRecord)
+			}
+			m.lastSavedDisk[path] = savedDiskRecord{content: loaded.RawContent, savedAt: time.Now()}
 			if sess == m.activeSessionLocked() {
 				m.lastError = ""
 				m.recomputeSearchLocked(sess)
@@ -888,6 +908,7 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 	removed := m.tabs.order[idx]
 	m.tabs.order = append(m.tabs.order[:idx], m.tabs.order[idx+1:]...)
 	delete(m.tabs.sessions, removed)
+	delete(m.lastSavedDisk, removed)
 
 	activeChanged := false
 	if len(m.tabs.order) == 0 {
@@ -1593,6 +1614,10 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 						if ending != "" {
 							curSess.LineEnding = string(ending)
 						}
+						if m.lastSavedDisk == nil {
+							m.lastSavedDisk = make(map[string]savedDiskRecord)
+						}
+						m.lastSavedDisk[evPath] = savedDiskRecord{content: raw, savedAt: time.Now()}
 						var repaintCb func()
 						syncActive := changed && evPath == m.tabs.active
 						if syncActive {
@@ -1626,6 +1651,10 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 						}
 						if curSess := m.tabs.sessions[evPath]; curSess != nil && curSess.Dirty && evPath == m.tabs.active {
 							if raw == curSess.SerializedString() {
+								m.mu.Unlock()
+								return
+							}
+							if rec, ok := m.lastSavedDisk[evPath]; ok && raw == rec.content {
 								m.mu.Unlock()
 								return
 							}
@@ -2089,6 +2118,12 @@ func (m *WorkspaceModel) CompleteSave(path string, writeErr error) {
 		} else {
 			sess.Dirty = true
 		}
+		if hasSnap && path != "" && path != WelcomeFileName {
+			if m.lastSavedDisk == nil {
+				m.lastSavedDisk = make(map[string]savedDiskRecord)
+			}
+			m.lastSavedDisk[path] = savedDiskRecord{content: snapSave.content, savedAt: time.Now()}
+		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -2299,8 +2334,11 @@ func (m *WorkspaceModel) PasteText(text string) PasteResult {
 	}
 }
 
-// PreparePasteImage validates editable state and a backing disk path before async PNG save.
+// PreparePasteImage validates editable state, captures invocation-time selection/version
+// outside m.mu (Pitfall 10), and returns target metadata before async PNG save.
 func (m *WorkspaceModel) PreparePasteImage() (PasteImageTarget, error) {
+	st, _, sel, hasCursor := m.readActiveCursorOutsideLock()
+
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
 	if sess == nil || sess.State == nil {
@@ -2324,11 +2362,21 @@ func (m *WorkspaceModel) PreparePasteImage() (PasteImageTarget, error) {
 		DocPath: sess.FilePath,
 		Session: sess,
 	}
+	if hasCursor && sess.State == st {
+		s := sess.ClampByte(sel.Start())
+		e := sess.ClampByte(sel.End())
+		target.Selection = editor.Selection{Anchor: s, Head: e}
+		target.HasSelection = true
+	}
+	if sess.Buffer != nil {
+		target.ExpectedVersion = sess.Buffer.Version()
+		target.HasVersion = true
+	}
 	m.mu.Unlock()
 	return target, nil
 }
 
-// CompletePasteImage inserts the Markdown link for a saved PNG on the UI thread,
+// CompletePasteImage inserts the Markdown link for a saved PNG at invocation-time selection on the UI thread,
 // invalidates preview image caches, and triggers synchronized preview updates.
 func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, relLink string, saveErr error) (PasteResult, error) {
 	if saveErr != nil {
@@ -2356,12 +2404,27 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 
 	// Pitfall 10: read Selection() and mutate editor.State strictly outside m.mu.
 	sel := target.Session.State.Selection()
+	if target.HasSelection {
+		s := target.Session.ClampByte(target.Selection.Start())
+		e := target.Session.ClampByte(target.Selection.End())
+		sel = editor.Selection{Anchor: s, Head: e}
+	}
 	before, after := selectionContextAround(target.Session, sel)
 	mdText := FormatPastedImageMarkdown(before, after, relLink)
 
 	var changed bool
 	if activeSess == target.Session && ctrl != nil && ctrl.State() == target.Session.State {
+		if target.HasSelection {
+			ctrl.SelectAndRefresh(sel.Start(), sel.End())
+		}
 		changed = ctrl.InsertAtSelectionAndRefresh(mdText)
+	} else if target.HasSelection {
+		m.mu.Lock()
+		changed = target.Session.ApplyEdit(sel.Start(), sel.End(), mdText)
+		m.mu.Unlock()
+		if changed {
+			target.Session.State.Refresh()
+		}
 	} else {
 		buf := target.Session.Buffer
 		var beforeVer uint64
@@ -2686,6 +2749,7 @@ type signalSnapshot struct {
 	tabs             []TabItem
 	activeBlockIdx   int
 	previewSyncBlock int
+	largeDoc         bool
 	imeMarkedText    string
 }
 
@@ -2741,6 +2805,7 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 			sess.Mode.String(), sess.LineEnding,
 			snap.CursorLine+1, snap.CursorCol+1, snap.BlockCount)
 		out.outline = slices.Clone(sess.Outline)
+		out.largeDoc = snap.BlockCount > splitPerBlockThreshold
 	} else {
 		m.cachedContentSess = nil
 		m.cachedContentVer = 0
@@ -2784,6 +2849,9 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 	}
 	m.ActiveBlockSig.Set(s.activeBlockIdx)
 	m.PreviewSyncBlockSig.Set(s.previewSyncBlock)
+	if m.LargeDocSig != nil {
+		m.LargeDocSig.Set(s.largeDoc)
+	}
 	m.IMEMarkedTextSig.Set(s.imeMarkedText)
 }
 

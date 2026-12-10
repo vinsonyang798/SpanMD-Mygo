@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sync/atomic"
 
@@ -10,7 +11,151 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"spanmd/internal/automation"
+	"spanmd/internal/doc"
 )
+
+type livePreviewBoundsFP struct {
+	ver          uint64
+	active       int
+	scrollYMilli int64
+	rect         ui.Rect
+}
+
+func publishLivePreviewBounds(
+	m *WorkspaceModel,
+	sess *doc.DocumentSession,
+	st *editor.State,
+	res doc.ProjectionResult,
+	edEl, paneEl ui.Element,
+	winEnabled bool,
+	winStart, winEnd int,
+) {
+	if m == nil || sess == nil || st == nil {
+		return
+	}
+	var rect ui.Rect
+	if edEl.Valid() {
+		rect = edEl.Bounds()
+	}
+	if (rect.W <= 0 || rect.H <= 0) && paneEl.Valid() {
+		rect = paneEl.Bounds()
+	}
+	hasRect := rect.W > 0 && rect.H > 0
+
+	spans := sess.BlockSpans()
+	boundsSpans := spans
+	if winEnabled || len(spans) > splitPerBlockThreshold {
+		active := max(0, res.ActiveBlockIndex)
+		lo := max(0, active-8)
+		hi := min(len(spans), active+16)
+		boundsSpans = spans[lo:hi]
+	}
+
+	lineCount := 0
+	if st.Buffer != nil {
+		lineCount = st.Buffer.LineCount()
+	}
+	scrollY := float32(st.ScrollY())
+	viewH := float32(st.ViewportHeight())
+	if viewH <= 0 && hasRect {
+		viewH = rect.H
+	}
+	xLocal := max(float32(0), st.TextX())
+	if hasRect && xLocal >= rect.W {
+		xLocal = 0
+	}
+
+	recs := make([]automation.ElementRecord, 0, len(boundsSpans))
+	lineH := max(float32(20), m.Theme.Typography.CodeFontSize*1.5)
+	const defaultBlockWidth float32 = 640
+	availW := defaultBlockWidth
+	if hasRect {
+		availW = max(float32(1), rect.W-xLocal)
+	}
+	w := min(defaultBlockWidth, availW)
+
+	for _, span := range boundsSpans {
+		if span.Index == res.ActiveBlockIndex {
+			continue
+		}
+		inRectWindow := !winEnabled || (span.EndLine >= winStart && span.StartLine <= winEnd &&
+			span.StartLine >= res.ActiveBlockStartLine-28 && span.StartLine <= res.ActiveBlockEndLine+28)
+		var topLocal, botLocal float32
+		hasPos := false
+		if inRectWindow && lineCount > 0 {
+			startLine := max(0, min(span.StartLine, lineCount))
+			// EndLine is half-open exclusive [StartLine, EndLine) in doc.BlockSpan.
+			endLine := min(lineCount, max(startLine+1, span.EndLine))
+			topY := float32(st.LineTop(startLine)) - scrollY
+			botY := float32(st.LineTop(endLine)) - scrollY
+			if botY > topY {
+				topLocal = topY
+				botLocal = botY
+				hasPos = true
+			} else if rStart, ok := st.Rect(span.Start); ok && rStart.H > 0 {
+				topLocal = rStart.Y
+				botLocal = rStart.Y + max(rStart.H, lineH)
+				if span.End > span.Start {
+					endOff := sess.ClampByte(span.End - 1)
+					if rEnd, okEnd := st.Rect(endOff); okEnd && rEnd.H > 0 && rEnd.Y+rEnd.H > botLocal {
+						botLocal = rEnd.Y + rEnd.H
+					}
+				}
+				hasPos = true
+			}
+		}
+		if !hasPos {
+			topLocal = float32(span.StartLine)*lineH - scrollY
+			botLocal = topLocal + max(lineH, float32(max(1, span.EndLine-span.StartLine))*lineH)
+		}
+
+		if hasRect {
+			if viewH > 0 && (botLocal <= 0 || topLocal >= viewH) {
+				continue
+			}
+			clampedTop := max(float32(0), topLocal)
+			clampedBot := botLocal
+			if viewH > 0 {
+				clampedBot = min(viewH, clampedBot)
+			}
+			h := clampedBot - clampedTop
+			if h <= 0 {
+				continue
+			}
+			recs = append(recs, automation.ElementRecord{
+				SemanticID: fmt.Sprintf("editor.preview.block.%d", span.Index),
+				Role:       string(ui.RoleRegion),
+				Bounds: automation.LogicalBounds{
+					X:      rect.X + xLocal,
+					Y:      rect.Y + clampedTop,
+					Width:  w,
+					Height: h,
+				},
+			})
+			continue
+		}
+
+		if botLocal <= 0 {
+			continue
+		}
+		clampedTop := max(float32(0), topLocal)
+		h := botLocal - clampedTop
+		if h <= 0 {
+			continue
+		}
+		recs = append(recs, automation.ElementRecord{
+			SemanticID: fmt.Sprintf("editor.preview.block.%d", span.Index),
+			Role:       string(ui.RoleRegion),
+			Bounds: automation.LogicalBounds{
+				X:      xLocal,
+				Y:      clampedTop,
+				Width:  w,
+				Height: h,
+			},
+		})
+	}
+	m.RecordPreviewBlockBounds(recs)
+}
 
 type livePreviewViewport struct {
 	valid bool
@@ -146,17 +291,26 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		proj := m.Projector()
 		viewportSig := ui.NewSignal(livePreviewViewport{})
 		var (
-			hasPrevDecor    bool
-			lastCursorLine  = -1
-			curWinEnabled   bool
-			curWinStart     int
-			curWinEnd       int
-			lastPostedValid bool
-			lastPostedStart int
-			lastPostedEnd   int
-			prevStyles      []editor.LineStyle
-			prevRepls       []editor.Replacement
-			prevBlocks      []editor.Block
+			hasPrevDecor          bool
+			lastCursorLine        = -1
+			curWinEnabled         bool
+			curWinStart           int
+			curWinEnd             int
+			lastPostedValid       bool
+			lastPostedStart       int
+			lastPostedEnd         int
+			prevStyles            []editor.LineStyle
+			prevRepls             []editor.Replacement
+			prevBlocks            []editor.Block
+			paneEl                ui.Element
+			edEl                  ui.Element
+			lastRes               doc.ProjectionResult
+			hasLastRes            bool
+			lastActiveBlock       = -1
+			lastAssetRev          uint64
+			needsPostLayoutBounds bool
+			lastBoundsFP          livePreviewBoundsFP
+			boundsPostPending     bool
 		)
 		var alive atomic.Bool
 		alive.Store(true)
@@ -210,70 +364,21 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				prevBlocks = res.Blocks
 			}
 			hasPrevDecor = true
+			lastRes = res
+			hasLastRes = true
+			if res.ActiveBlockIndex != lastActiveBlock || v.assetRev != lastAssetRev {
+				lastActiveBlock = res.ActiveBlockIndex
+				lastAssetRev = v.assetRev
+				needsPostLayoutBounds = true
+			}
 			m.SyncFromEditor()
 			if v.assetRev != prev.assetRev {
 				ctx.Post(func() {
 					st.Refresh()
 				})
 			}
-
-			spans := sess.BlockSpans()
-			boundsSpans := spans
-			if v.winEnabled || len(spans) > splitPerBlockThreshold {
-				active := max(0, res.ActiveBlockIndex)
-				lo := max(0, active-8)
-				hi := min(len(spans), active+16)
-				boundsSpans = spans[lo:hi]
-			}
-			recs := make([]automation.ElementRecord, 0, len(boundsSpans))
-			lineH := max(float32(20), m.Theme.Typography.CodeFontSize*1.5)
-			const minBlockWidth float32 = 120
-			const defaultBlockWidth float32 = 640
-			for _, span := range boundsSpans {
-				if span.Index == res.ActiveBlockIndex {
-					continue
-				}
-				var bounds automation.LogicalBounds
-				inRectWindow := !v.winEnabled || (span.EndLine >= v.winStart && span.StartLine <= v.winEnd &&
-					span.StartLine >= res.ActiveBlockStartLine-28 && span.StartLine <= res.ActiveBlockEndLine+28)
-				if inRectWindow {
-					if rStart, ok := st.Rect(span.Start); ok && rStart.H > 0 {
-						endOff := span.End
-						if endOff > span.Start {
-							endOff = sess.ClampByte(endOff - 1)
-						}
-						w := defaultBlockWidth
-						h := max(rStart.H, lineH)
-						if rEnd, okEnd := st.Rect(endOff); okEnd && rEnd.H > 0 {
-							if rEnd.Y > rStart.Y {
-								h = max(h, (rEnd.Y+rEnd.H)-rStart.Y)
-							} else if dx := rEnd.X - rStart.X; dx > 0 {
-								w = max(minBlockWidth, dx+rEnd.W)
-							}
-						}
-						bounds = automation.LogicalBounds{
-							X:      rStart.X,
-							Y:      rStart.Y,
-							Width:  w,
-							Height: h,
-						}
-					}
-				}
-				if bounds.Width <= 0 || bounds.Height <= 0 {
-					bounds = automation.LogicalBounds{
-						X:      0,
-						Y:      float32(span.StartLine) * lineH,
-						Width:  defaultBlockWidth,
-						Height: max(lineH, float32(max(1, span.EndLine-span.StartLine))*lineH),
-					}
-				}
-				recs = append(recs, automation.ElementRecord{
-					SemanticID: fmt.Sprintf("editor.preview.block.%d", span.Index),
-					Role:       string(ui.RoleRegion),
-					Bounds:     bounds,
-				})
-			}
-			m.RecordPreviewBlockBounds(recs)
+			publishLivePreviewBounds(m, sess, st, res, edEl, paneEl, v.winEnabled, v.winStart, v.winEnd)
+			needsPostLayoutBounds = true
 		}, equalLivePreviewWatchKey)
 
 		ui.OnCleanup(func() {
@@ -282,7 +387,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		})
 
 		th := m.Theme
-		ui.Column().
+		paneEl = ui.Column().
 			Key(automation.SemanticEditorActiveBlock).
 			Role(ui.RoleRegion).
 			Label("LivePreview Active Block").
@@ -320,9 +425,39 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 					})
 				}
 
-				edEl := editor.View(st).
+				edEl = editor.View(st).
 					DrawOver(func(_ *ui.Painter, _ ui.Rect) {
-						if !alive.Load() || sess.BlockCount() <= splitPerBlockThreshold || st.ViewportHeight() <= 0 {
+						if !alive.Load() {
+							return
+						}
+						if hasLastRes && sess.Buffer != nil {
+							var containerRect ui.Rect
+							if edEl.Valid() {
+								containerRect = edEl.Bounds()
+							} else if paneEl.Valid() {
+								containerRect = paneEl.Bounds()
+							}
+							curFP := livePreviewBoundsFP{
+								ver:          sess.Buffer.Version(),
+								active:       lastRes.ActiveBlockIndex,
+								scrollYMilli: int64(math.Round(st.ScrollY() * 1000)),
+								rect:         containerRect,
+							}
+							if needsPostLayoutBounds || curFP != lastBoundsFP {
+								needsPostLayoutBounds = false
+								lastBoundsFP = curFP
+								if !boundsPostPending {
+									boundsPostPending = true
+									ctx.Post(func() {
+										boundsPostPending = false
+										if alive.Load() && hasLastRes {
+											publishLivePreviewBounds(m, sess, st, lastRes, edEl, paneEl, curWinEnabled, curWinStart, curWinEnd)
+										}
+									})
+								}
+							}
+						}
+						if sess.BlockCount() <= splitPerBlockThreshold || st.ViewportHeight() <= 0 {
 							return
 						}
 						first, last := st.VisibleLines()

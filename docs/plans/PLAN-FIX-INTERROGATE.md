@@ -386,70 +386,79 @@ Branch: `fix/batch-6-ui-split-virtualization-paste-bounds` (after Batch 1 & Batc
 - **Reproduction**: 70-paragraph doc renders `[Click me][target]` literally instead of resolving `[target]: https://...`.
 - **Fix Plan**: Extract document-level link reference definitions once from AST/source and append or inject active reference map / block suffix for virtualized block rendering when a block contains reference links.
 - **Acceptance**: Reference links resolve identically in `<=64` and `>64` block Read/Split modes.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR10_2_VirtualizedReadAndSplitResolveReferenceLinks` red->green in `Read` & `Split`; `extractLinkRefDefsBlock` + `appendLinkRefDefsIfNeeded` in `split_pane.go` reused via `buildPreviewBlockItems` for `ui.List` & `<=64` Split loop, skipping `CodeBlock`/`MathBlock`/`HTMLBlock`/`Frontmatter` and `[^footnote]:`).
 
 ### 6.2 `PR-10.3` `[P2]` — `SaveCurrent` + immediate typing triggers spurious conflict warning
 - **Location**: [`internal/ui/workspace_model.go:1391-1416,1802-1810`](../../internal/ui/workspace_model.go#L1391-L1416)
 - **Reproduction**: Late fsnotify event from own write arrives after `savingPaths` decrements while buffer has newer edit, raising false `last_error="file changed on disk while buffer has unsaved changes"`.
 - **Fix Plan**: Track `lastSavedDiskContent` / hash (plus recent self-write timestamp/grace window) per saved path so WatchCoordinator recognizes disk content matching our own recent save rather than flagging external modification.
 - **Acceptance**: Rapid Save + immediate typing never raises self-conflict errors.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR10_3_SaveCurrentPlusImmediateTypingNoSpuriousConflict` red->green; added `lastSavedDisk` map in `WorkspaceModel` recorded on load/reload/watch/save and cleaned on tab close so watch echo matching own saved bytes suppresses spurious conflict while external changes still trigger).
 
 ### 6.3 `PR-10.4` `[P2]` — `SplitPane` lacks bidirectional scroll sync (`<=64` block ScrollY sync & Preview->Source sync)
 - **Location**: [`internal/ui/split_pane.go:274-295`](../../internal/ui/split_pane.go#L274-L295)
 - **Reproduction**: Scrolling Source/changing block in `<=64` Split leaves `ReadScroll.Y=0.00`; scrolling Preview keeps `Source.ScrollY=1718.00`.
 - **Fix Plan**: Sync active block / proportional scroll onto `ReadScroll` in non-virtualized Split, and wire Preview scroll changes (`ReadScroll` observer outside loop recursion via loop guard) back to Source line visibility.
 - **Acceptance**: Moving Source cursor/scroll moves Preview smoothly, and scrolling Preview syncs Source line offset.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR10_4_SplitPaneBidirectionalScrollSync` red->green; added `splitScrollSync` coordinator in `split_pane.go` with `DrawOver->ctx.Post` Source->Preview and `ReadScroll.Y()` `ui.Effect->ctx.Post` Preview->Source proportional sync, one-shot echo suppression, and `<=64` `ScrollIntoView` block sync).
 
 ### 6.4 `PR-10.5` `[P2]` — Growing `Read`/`Split` doc from `<=64` to `>64` blocks stays unvirtualized
 - **Location**: [`internal/ui/split_pane.go:207-222,313-370`](../../internal/ui/split_pane.go#L207-L222), [`internal/ui/read_pane.go:42-49`](../../internal/ui/read_pane.go#L42-L49)
 - **Reproduction**: Editing a document across the `64`-block boundary fails to remount `ui.List` because `splitPreviewModeKey`/`readPaneKey` never re-evaluates on content/block-count changes.
 - **Fix Plan**: Maintain a lightweight `LargeDocSig *ui.Signal[bool]` (`BlockCount() > splitPerBlockThreshold`) updated by `WorkspaceModel` on AST sync so crossing the threshold cleanly flips between unvirtualized and virtualized `ui.List` without rebuilding on normal edits.
 - **Acceptance**: Crossing 64 blocks upward/downward dynamically toggles `ui.List` virtualization.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR10_5_Crossing64BlocksDynamicallyTogglesVirtualization` red->green; added `WorkspaceModel.LargeDocSig *ui.Signal[bool]` synced on snapshot updates and wired `ReadPane`/`SplitPane` `DynamicOn` keys so crossing 64 blocks dynamically flips `ui.List`).
 
 ### 6.5 `PR-10.6` `[P2]` — Global `Cmd/Ctrl+B` leaks from `SearchBar` into document bolding
 - **Location**: [`internal/ui/actions.go:171-177`](../../internal/ui/actions.go#L171-L177)
 - **Reproduction**: Pressing `Ctrl+B` while `SearchBar` has focus toggles `**Alpha**` inside document.
 - **Fix Plan**: Scope editable formatting/paste shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+E`, `Cmd+V`, `Cmd+Z`, `Cmd+Y`) so they do not mutate the document when `SearchBar` / chrome widgets hold focus.
 - **Acceptance**: `Ctrl+B` / `Ctrl+V` inside `SearchBar` or toolbar chrome never mutates the underlying document.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR10_6_SearchBarShortcutsDoNotMutateDocument` red->green; added `RegisterRootShortcutsWithScope` in `actions.go` and wired `canvasEl.Valid() && canvasEl.FocusWithin()` in `shell.go`).
 
 ### 6.6 `PR-11.1` `[P2]` — Async image paste inserts at completion-time selection rather than invocation-time selection
 - **Location**: [`internal/ui/workspace_model.go:2000-2003,2035-2041`](../../internal/ui/workspace_model.go#L2000-L2003)
 - **Reproduction**: Moving caret while PNG write runs changes insertion/replacement offset.
 - **Fix Plan**: Capture invocation selection `[anchor, head]` and expected buffer version inside `PreparePasteImage()`, applying via adjusted/tracked edit or `SelectAndRefresh` if buffer unchanged since invocation.
 - **Acceptance**: Async PNG save inserts at invocation-time caret/selection regardless of intervening cursor movement.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR11_1_AsyncImagePasteUsesInvocationSelection` red->green; captured clamped `Selection` + `ExpectedVersion` outside lock in `PreparePasteImage` and applied at invocation selection in `CompletePasteImage`).
 
 ### 6.7 `PR-11.2` `[P2]` — `FormatPastedImageMarkdown` on blank line before paragraph merges image into paragraph as alt text
 - **Location**: [`internal/ui/clipboard.go:144-178`](../../internal/ui/clipboard.go#L144-L178)
 - **Reproduction**: Pasting PNG onto blank line preceding `Para 2` omits trailing `\n\n`, yielding `Split tealPx=0`, `LivePreview blocks=0 tealPx=0`.
 - **Fix Plan**: Ensure `prefix` and `suffix` enforce blank-line isolation whenever preceding/following text is non-empty after trimming line ends — including when cursor sits on an empty line immediately before non-image paragraph text (`normAfter` starting with `\nPara 2`).
 - **Acceptance**: Pasting on empty line above paragraph isolates `![](...)` with blank lines so Split and LivePreview both render PNG pixels.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR11_2_FormatPastedImageOnBlankLineBeforeParagraph` red->green in `Split` & `LivePreview`; updated `FormatPastedImageMarkdown` in `clipboard.go` to check first line & following paragraph so blank-line paste adds isolating `\n`).
 
 ### 6.8 `PR-11.3` `[P2]` — `BuildImageBlock` caches by `{docPath, rawLink}` ignoring asset edits & stale async cross-tab writes
 - **Location**: [`internal/ui/render_bridge.go:697-737`](../../internal/ui/render_bridge.go#L697-L737)
 - **Reproduction**: Rapid tab switching stores `docB`'s decoded image under `a.md` key (`attempt 24: cache[a.md, "./assets/fig.png"] stores docB's 90x30 image`).
 - **Fix Plan**: Capture `b.DocPath()` and current `assetRev` inside `BuildImageBlock` / loader goroutine BEFORE spawning goroutine; include `assetRev` (or local `mtime`) in `imageCacheKey`, and load relative to captured `docPath` rather than `b.DocPath()` at async completion time.
 - **Acceptance**: Switching tabs mid-load never cross-contaminates `b.images`, and on-disk PNG overwrites always invalidate stale cached bitmaps.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR11_3_BuildImageBlockNoCrossTabPoisonAndInvalidatesOnAssetEdit` red->green; added `assetRev` to `imageCacheKey` + `imageEpoch` + `LoadMarkdownImageForDoc` in `render_bridge.go` capturing `(docPath, epoch)` before goroutine spawn).
 
 ### 6.9 `PR-11.4` `[P2]` — Global `Cmd+V` triggers document image/text paste when chrome chrome button holds focus
 - **Location**: [`internal/ui/actions.go:185`](../../internal/ui/actions.go#L185)
 - **Reproduction**: Outline button focused + `Ctrl+V` creates `./assets/*.png` and sets `dirty=true`.
 - **Fix Plan**: Guard `ActionEditorPaste` keyboard shortcut so it only fires when the active editor canvas (`EditorCanvas` / `editor.View`) holds focus (`FocusWithin`), routing `SearchBar` `Ctrl+V` cleanly through SearchBar input.
 - **Acceptance**: `Ctrl+V` while chrome buttons are focused does not mutate document or save PNG assets.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR11_4_ChromeFocusCtrlVDoesNotPasteIntoDocument` red->green; scoped `ActionEditorPaste` / editable shortcuts in `RegisterRootShortcutsWithScope` to `canvasEl.FocusWithin()`).
 
 ### 6.10 `PR-12.1` `[P2]` — `LivePreview` `editor.preview.block.*` bounds overflow width, report local coords, pre-layout heights, and negative `Y`
 - **Location**: [`internal/ui/live_preview_pane.go:192-238`](../../internal/ui/live_preview_pane.go#L192-L238)
 - **Reproduction**: Narrow pane publishes `W=640.0 > activeRect.W=260.0`; publishes editor-local coords (`56.0,0.0` outside pane `240.0,70.0`); initial switch reports raw line height (`H1=20.2`); stale negative `Y=-2231.0` after top scroll.
 - **Fix Plan**: Compute block bounds anchored to active editor canvas/viewport screen bounds (`ed` container origin), clamp width to viewport width, skip/re-sample offscreen fallback negative/pre-layout rects cleanly after layout settles.
 - **Acceptance**: `spmdctl bounds` returns window-relative, viewport-clamped, post-layout positive bounds matching on-screen geometry.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch6_PR12_1_LivePreviewBlockBoundsWindowClampedPostLayoutPositive` red->green; added `publishLivePreviewBounds` + fingerprint-deduplicated `DrawOver->ctx.Post` in `live_preview_pane.go` using window-relative origin, viewport-clamped width/height, half-open `[StartLine, EndLine)` `LineTop`, and offscreen culling).
+
+### Batch 6 Gate Checklist
+- [x] Branch created from `master` (`ce623cf`, Batch 5 merged): `fix/batch-6-ui-split-virtualization-paste-bounds`
+- [x] Strict TDD Red -> Green (all 10 tests `TestBatch6_PR10_2`..`PR12_1` in `internal/ui/interrogate_batch6_test.go` failed before fixes and pass 10/10 in `1.527s` after)
+- [x] `CGO_ENABLED=0 go test -count=1 ./internal/ui` (`4.082s`) & `CGO_ENABLED=1 go test -race -count=1 ./internal/ui` (`13.032s`) PASS with zero reactive violations (`Untracked`/`OwnedWrites`/`StaticEffects` all empty)
+- [x] Batch 6 UI benchmarks (`count=3`, `CGO_ENABLED=0`) PASS: `BenchmarkPaste2MiBPNGEndToEnd` `10.005–10.090 ms/op` (`2.319 png_MiB/op`), `BenchmarkDense200KB_UIFrameProfile` median `7.619 ms/op` (`7.618–10.536 ms/op`), `BenchmarkModeCycleAndEdit200KB` `8.696–8.942 ms/op`
+- [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, `go vet`, 7/7 pure-Go & `-race`, `bin/spanmd 17.93 MiB`, `bin/spanmd.exe 18.75 MiB`, `bin/spanmd-darwin-arm64 16.81 MiB`, `bin/spmdctl 3.30 MiB`, Rust archive clean)
+- [x] `kb u` write-back (`SKILL.md` `v1.0.24`, `references/api/internal-contracts.md`, `references/mygo-pitfalls.md`)
+- [ ] **Batch 6 Review Gate** (awaiting review/merge approval; `master` remains at `36/50`)
 
 ---
 

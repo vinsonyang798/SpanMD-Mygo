@@ -67,10 +67,14 @@ type ClipboardWriter interface {
 	WriteText(text string) error
 }
 
-// PasteImageTarget identifies the active editable disk document targeted by an async paste.
+// PasteImageTarget identifies the active editable disk document and invocation-time selection targeted by an async paste.
 type PasteImageTarget struct {
-	DocPath string
-	Session *doc.DocumentSession
+	DocPath         string
+	Session         *doc.DocumentSession
+	Selection       editor.Selection
+	HasSelection    bool
+	ExpectedVersion uint64
+	HasVersion      bool
 }
 
 // PasteResult reports the outcome of a clipboard or IPC paste operation.
@@ -165,17 +169,26 @@ func FormatPastedImageMarkdown(before, after, relMarkdownLink string) string {
 	}
 
 	normAfter := strings.ReplaceAll(after, "\r\n", "\n")
-	paraAfter := normAfter[:firstBlankLineStart(normAfter)]
 	suffix := ""
-	if strings.TrimSpace(paraAfter) != "" {
+	firstNL := strings.IndexByte(normAfter, '\n')
+	firstLine := normAfter
+	if firstNL >= 0 {
+		firstLine = normAfter[:firstNL]
+	}
+	if strings.TrimSpace(firstLine) != "" {
+		paraAfter := normAfter[:firstBlankLineStart(normAfter)]
 		if allNonEmptyLinesAreImages(paraAfter) {
 			if !strings.HasPrefix(normAfter, "\n") {
 				suffix = "\n"
 			}
-		} else if strings.HasPrefix(normAfter, "\n") {
-			suffix = "\n"
 		} else {
 			suffix = "\n\n"
+		}
+	} else if firstNL >= 0 {
+		nextLines := normAfter[firstNL+1:]
+		paraNext := nextLines[:firstBlankLineStart(nextLines)]
+		if strings.TrimSpace(paraNext) != "" && !allNonEmptyLinesAreImages(paraNext) {
+			suffix = "\n"
 		}
 	}
 

@@ -1,8 +1,8 @@
 # MyGo 与第三方库实战坑位避坑指南（含已证伪路径记录）
 
-> 本文汇总 Spike 1–6 一手源码审计与实机/无头测试验证出来的 **16 个必防框架与渲染陷阱** 以及 **3 条已证伪淘汰技术路径**，避免后续 Phase G1–G4 重复踩坑或重调研。权威对照：[`SPEC-MYGO.md` §6](../../../../docs/spec/SPEC-MYGO.md#L451-L463) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md)。
+> 本文汇总 Spike 1–6 及 Phase G4 一手源码审计与实机/无头测试验证出来的 **20 个必防框架与渲染陷阱** 以及 **3 条已证伪淘汰技术路径**，避免后续重复踩坑或重调研。权威对照：[`SPEC-MYGO.md` §6](../../../../docs/spec/SPEC-MYGO.md#L451-L463) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md)。
 
-## 1. 必守 16 大框架与渲染坑位清单
+## 1. 必守 20 大框架与渲染坑位清单
 
 ### Pitfall 1：`mygo` `Painter.Icon` 对含 `<text>` 的 SVG 永久死锁（红线 `I6`）
 - **触发条件**：对任何含有 `<text>` 元素的 SVG（包括 Tier 1 CJK 槽位公式、Mermaid 图表、Plan B MathJax）调用 `ui.Icon` 或 `Painter.Icon`。
@@ -144,6 +144,11 @@
 - **触发条件**：在 `MenuItem.Click`、根快捷键或 `mygo.RunOnMain` 回调里直接同步调用 `mygo.Dialog.Open(...)`。
 - **一手根因**：`mygo@v1.0.0-beta.10/dialog.go:143` 将 `ShowOpenDialog` 派发至主线程，并在返回前阻塞当前调用栈等待用户关窗；若调用方本身运行在主线程，会直接自锁。
 - **强制规避**：`cmd/spanmd/main.go` 的 `dispatchFromUI` 必须在锁外读取 `OpenFileDialogFunc()` 与 `DefaultOpenDir()` 后启后台协程执行 `dialogFn` 并通过 `w.Update(...)` 挂载文档；`dispatchFromIPC` 则在 IPC 工作协程上直接调用 `dialogFn`，仅在选中路径后用 `mygo.RunOnMain(...)` 调 `ApplyLoadedDocument`；同时严禁把 `CmdOrCtrl+X`/`V`/`Z` 放进 `BuildAppMenu` 菜单栏（会抢走 `search.input` 的原生 `TextInput` 快捷键）。
+
+### Pitfall 20：禁止在 `DrawOver` 内直调 `st.Rect`/`st.LineTop`，且不得按值拷贝 `markdown.Options`（`$interrogate` Batch 6）
+- **触发条件**：① 在 `editor.View(st).DrawOver(...)` 绘制阶段直接调用 `st.Rect(...)` 或 `st.LineTop(...)`；② 为临时改写 `ShareSelection` 而按值解引用拷贝 `*mdOpts` (`markdown.Options`)。
+- **一手根因**：① `st.Rect`/`st.LineTop`（`mygo/ui/editor/state.go:439,458`）内部均调用 `st.ensure() -> ed.update() -> ed.root.Relayout()`，在绘制回调中触发重排违反单向布局顺序；且仅用 `WatchFunc` 采集的 `st.Rect` 会在首次排版前得出固定默认宽 `640`、未加容器原点 `(rect.X, rect.Y)` 及滚动偏移后的负 `Y`；② `markdown.Options` 内含 `sync.Map`（带 `sync.noCopy` 锁值），值拷贝触发 `go vet` `copylocks` 门禁失败。
+- **强制规避**：`DrawOver` 仅读取纯字段（`edEl.Bounds()`、`st.ScrollY()`、`st.ViewportHeight()`、`st.VisibleLines()`、`sess.Buffer.Version()`），并与上一帧指纹比对后通过单一去重 `ctx.Post` 在绘制外调用 `publishLivePreviewBounds` / `st.LineTop`；块纵坐标按半开区间 `[StartLine, EndLine)`（`bot = st.LineTop(EndLine) - ScrollY`）计算，叠加上下文容器 `Bounds()` 并执行视口宽裁剪与离屏（`bot <= 0 || top >= viewH`）剔除；需要修改 `ShareSelection` 时通过 `Bridge.MarkdownOptions(ctx)` 获取新指针而非解引用值拷贝。
 
 ---
 

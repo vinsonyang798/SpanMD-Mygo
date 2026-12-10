@@ -148,15 +148,28 @@ func RegisterRootShortcuts(dispatch func(action string)) {
 // RegisterRootShortcutsWithMode binds global UI shortcuts and mode-aware editor shortcuts
 // (such as Cmd/Ctrl+B toggling bold in editable modes and sidebar in Read mode) on the root view.
 func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func() bool) {
+	RegisterRootShortcutsWithScope(dispatch, isEditable, nil)
+}
+
+// RegisterRootShortcutsWithScope binds global UI shortcuts and scopes editable buffer-mutating
+// shortcuts (Cmd/Ctrl+B, I, E, Z, Shift+Z, Y, X, V) to when isEditable() && isEditorFocused()
+// (when isEditorFocused is non-nil) so SearchBar and chrome widgets never mutate the document.
+func RegisterRootShortcutsWithScope(dispatch func(action string), isEditable func() bool, isEditorFocused func() bool) {
 	if dispatch == nil {
 		return
 	}
 	fire := func(action string) func() {
 		return func() { dispatch(action) }
 	}
+	canEdit := func() bool {
+		if isEditable == nil || !isEditable() {
+			return false
+		}
+		return isEditorFocused == nil || isEditorFocused()
+	}
 	fireEditable := func(action string) func() {
 		return func() {
-			if isEditable != nil && isEditable() {
+			if canEdit() {
 				dispatch(action)
 			}
 		}
@@ -174,7 +187,9 @@ func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func
 
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
 		if isEditable != nil && isEditable() {
-			dispatch(ActionEditorBold)
+			if isEditorFocused == nil || isEditorFocused() {
+				dispatch(ActionEditorBold)
+			}
 			return
 		}
 		dispatch(ActionToggleSidebar)
