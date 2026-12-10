@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -355,6 +356,79 @@ func TestSavePastedImageCreatesAssetsUniqueNamesAndValidPNG(t *testing.T) {
 	}
 	if abs1 == abs2 || rel1 == rel2 {
 		t.Fatalf("immediate second paste collided: %q vs %q", abs1, abs2)
+	}
+}
+
+func TestSavePastedImageConcurrentUniqueNames(t *testing.T) {
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+		0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+		0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x60,
+		0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0xE2, 0x26, 0x05, 0x9B, 0x00, 0x00, 0x00, 0x00,
+		0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+
+	ctx := context.Background()
+	fsys := NewDefaultFs()
+	tmp := t.TempDir()
+	docPath := filepath.Join(tmp, "notes", "concurrent.md")
+	if err := fsys.WriteDocument(ctx, docPath, "# Concurrent\n", LineEndingLF); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 16
+	type result struct {
+		abs string
+		rel string
+		err error
+	}
+	results := make([]result, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			abs, rel, err := fsys.SavePastedImage(ctx, docPath, tinyPNG)
+			results[idx] = result{abs: abs, rel: rel, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	seenAbs := make(map[string]bool, workers)
+	seenRel := make(map[string]bool, workers)
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("worker %d SavePastedImage failed: %v", i, r.err)
+		}
+		if !strings.HasPrefix(r.rel, "./assets/paste-") || !strings.HasSuffix(r.rel, ".png") {
+			t.Fatalf("worker %d unexpected rel %q", i, r.rel)
+		}
+		if seenAbs[r.abs] || seenRel[r.rel] {
+			t.Fatalf("worker %d collided on path (%q, %q)", i, r.abs, r.rel)
+		}
+		seenAbs[r.abs] = true
+		seenRel[r.rel] = true
+
+		gotBytes, err := fsys.ReadBytes(ctx, r.abs)
+		if err != nil || !bytes.Equal(gotBytes, tinyPNG) {
+			t.Fatalf("worker %d readback mismatch: err=%v len=%d", i, err, len(gotBytes))
+		}
+	}
+
+	entries, err := os.ReadDir(filepath.Join(tmp, "notes", "assets"))
+	if err != nil {
+		t.Fatalf("ReadDir assets: %v", err)
+	}
+	if len(entries) != workers {
+		t.Fatalf("expected %d files in assets/, got %d", workers, len(entries))
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".spanmd-tmp-") {
+			t.Fatalf("leftover temp file in assets/: %s", entry.Name())
+		}
 	}
 }
 

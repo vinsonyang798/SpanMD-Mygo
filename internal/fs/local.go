@@ -2,6 +2,7 @@ package fs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	iofs "io/fs"
 	"os"
@@ -17,7 +18,10 @@ import (
 	"github.com/egoist/mygo"
 )
 
-var atomicTmpSeq atomic.Uint64
+var (
+	atomicTmpSeq atomic.Uint64
+	pasteNameMu  sync.Mutex
+)
 
 // LocalFs implements WorkspaceFs over the local filesystem (ext4/NTFS/APFS) using mygo.WatchFiles
 // for local paths and PollWatcher fallback for WSL2 UNC mounts.
@@ -123,24 +127,59 @@ func (l *LocalFs) SavePastedImage(ctx context.Context, docPath string, pngBytes 
 		return "", "", classifyIOErr("SavePastedImage", assetsDir, err)
 	}
 
+	tmpPath, err := writeSyncedTempFile(assetsDir, 0o644, pngBytes)
+	if err != nil {
+		return "", "", classifyIOErr("SavePastedImage", assetsDir, err)
+	}
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
 	tsMs := time.Now().UnixMilli()
 	shortHash := shortContentHash(pngBytes)
 
-	filename := fmt.Sprintf("paste-%d-%08x.png", tsMs, shortHash)
-	candidate := filepath.Join(assetsDir, filename)
-	for suffix := uint64(1); ; suffix++ {
-		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+	var filename, candidate string
+	linked := false
+	for suffix := uint64(0); ; suffix++ {
+		filename = pasteImageFilename(tsMs, shortHash, suffix)
+		candidate = filepath.Join(assetsDir, filename)
+		linkErr := os.Link(tmpPath, candidate)
+		if linkErr == nil {
+			linked = true
+			_ = os.Remove(tmpPath)
+			tmpPath = ""
 			break
 		}
-		filename = fmt.Sprintf("paste-%d-%08x-%d.png", tsMs, shortHash, suffix)
-		candidate = filepath.Join(assetsDir, filename)
+		if errors.Is(linkErr, os.ErrExist) {
+			continue
+		}
+		break
 	}
+	if !linked {
+		pasteNameMu.Lock()
+		defer pasteNameMu.Unlock()
+		for suffix := uint64(0); ; suffix++ {
+			filename = pasteImageFilename(tsMs, shortHash, suffix)
+			candidate = filepath.Join(assetsDir, filename)
+			if _, statErr := os.Lstat(candidate); os.IsNotExist(statErr) {
+				break
+			}
+		}
+		if err := os.Rename(tmpPath, candidate); err != nil {
+			return "", "", classifyIOErr("SavePastedImage", candidate, err)
+		}
+		tmpPath = ""
+	}
+	return NormalizePathSync(candidate), "./assets/" + filename, nil
+}
 
-	absPath, err := atomicWriteBytes(candidate, pngBytes)
-	if err != nil {
-		return "", "", err
+func pasteImageFilename(tsMs int64, shortHash uint32, suffix uint64) string {
+	if suffix == 0 {
+		return fmt.Sprintf("paste-%d-%08x.png", tsMs, shortHash)
 	}
-	return absPath, "./assets/" + filename, nil
+	return fmt.Sprintf("paste-%d-%08x-%d.png", tsMs, shortHash, suffix)
 }
 
 func shortContentHash(data []byte) uint32 {
@@ -154,6 +193,31 @@ func shortContentHash(data []byte) uint32 {
 		h *= fnvPrime
 	}
 	return uint32((h >> 32) ^ h)
+}
+
+func writeSyncedTempFile(parent string, mode iofs.FileMode, data []byte) (string, error) {
+	seq := atomicTmpSeq.Add(1)
+	tmpPath := filepath.Join(parent, fmt.Sprintf(".spanmd-tmp-%d-%d", os.Getpid(), seq))
+
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
 }
 
 func atomicWriteBytes(p string, data []byte) (string, error) {
@@ -174,30 +238,13 @@ func atomicWriteBytes(p string, data []byte) (string, error) {
 		mode = info.Mode().Perm()
 	}
 
-	seq := atomicTmpSeq.Add(1)
-	tmpPath := filepath.Join(parent, fmt.Sprintf(".spanmd-tmp-%d-%d", os.Getpid(), seq))
-
-	writeErr := func() error {
-		f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			return err
-		}
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			_ = f.Close()
-			return err
-		}
-		if err := f.Close(); err != nil {
-			return err
-		}
-		return os.Rename(tmpPath, target)
-	}()
-	if writeErr != nil {
+	tmpPath, err := writeSyncedTempFile(parent, mode, data)
+	if err != nil {
+		return "", classifyIOErr("atomicWriteBytes", target, err)
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", classifyIOErr("atomicWriteBytes", target, writeErr)
+		return "", classifyIOErr("atomicWriteBytes", target, err)
 	}
 	return target, nil
 }
