@@ -16,6 +16,7 @@ const (
 	ActionModeSplit       = "editor.mode.split"
 	ActionModeLivePreview = "editor.mode.live_preview"
 
+	ActionFileOpenDialog         = "file.open_dialog"
 	ActionFileOpenPrefix         = "file.open:"
 	ActionReloadDocument         = "document.reload"
 	ActionForceRepaint           = "window.force_repaint"
@@ -118,6 +119,8 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 	}
 
 	fileSubmenu := []*mygo.MenuItem{
+		{ID: ActionFileOpenDialog, Label: "Open File...", Accelerator: "CmdOrCtrl+O", Click: trigger(ActionFileOpenDialog)},
+		mygo.Separator(),
 		{ID: ActionEditorSave, Label: "Save Document", Accelerator: "CmdOrCtrl+S", Click: trigger(ActionEditorSave)},
 		{ID: ActionReloadDocument, Label: "Reload Document", Accelerator: "CmdOrCtrl+R", Click: trigger(ActionReloadDocument)},
 		{ID: ActionTabsClose, Label: "Close Tab", Accelerator: "CmdOrCtrl+W", Click: trigger(ActionTabsClose)},
@@ -163,6 +166,7 @@ func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func
 	ui.Shortcut(ui.Cmd, ui.Key2, fire(ActionModeSource))
 	ui.Shortcut(ui.Cmd, ui.Key3, fire(ActionModeSplit))
 	ui.Shortcut(ui.Cmd, ui.Key4, fire(ActionModeLivePreview))
+	ui.Shortcut(ui.Cmd, ui.KeyO, fire(ActionFileOpenDialog))
 	ui.Shortcut(ui.Cmd, ui.KeyS, fire(ActionEditorSave))
 	ui.Shortcut(ui.Cmd, ui.KeyR, fire(ActionReloadDocument))
 	ui.Shortcut(0, ui.KeyF5, fire(ActionReloadDocument))
@@ -182,6 +186,7 @@ func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func
 	ui.Shortcut(ui.Cmd, ui.KeyZ, fireEditable(ActionEditorUndo))
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, fireEditable(ActionEditorRedo))
 	ui.Shortcut(ui.Cmd, ui.KeyY, fireEditable(ActionEditorRedo))
+	ui.Shortcut(ui.Cmd, ui.KeyX, fireEditable(ActionEditorCut))
 	ui.Shortcut(ui.Cmd, ui.KeyV, fireEditable(ActionEditorPaste))
 	ui.Shortcut(ui.Cmd, ui.KeyF, fire(ActionSearchFind))
 	ui.Shortcut(0, ui.KeyF3, fire(ActionSearchNext))

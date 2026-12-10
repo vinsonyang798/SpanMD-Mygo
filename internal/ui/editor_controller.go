@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"unicode/utf8"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -26,18 +28,17 @@ func (c *EditorController) State() *editor.State {
 	return c.state
 }
 
-// SelectAndRefresh clamps [start, end] to the buffer length, applies the
-// selection via st.Select, and immediately calls st.Refresh() so reactive
-// readers and LivePreview Effect listeners stay synchronized.
+// SelectAndRefresh clamps [start, end] to UTF-8 rune boundaries within the
+// buffer length, applies the selection via st.Select, and immediately calls
+// st.Refresh() so reactive readers and LivePreview Effect listeners stay synchronized.
 func (c *EditorController) SelectAndRefresh(start, end int) {
 	if c == nil || c.state == nil {
 		return
 	}
 	st := c.state
 	if st.Buffer != nil {
-		n := st.Buffer.Len()
-		start = clampInt(start, 0, n)
-		end = clampInt(end, 0, n)
+		start = clampUTF8Offset(st.Buffer, start)
+		end = clampUTF8Offset(st.Buffer, end)
 	} else {
 		start = max(0, start)
 		end = max(0, end)
@@ -105,11 +106,38 @@ func (c *EditorController) CaretRect() (ui.Rect, bool) {
 	st := c.state
 	off := st.Cursor()
 	if st.Buffer != nil {
-		off = clampInt(off, 0, st.Buffer.Len())
+		off = clampUTF8Offset(st.Buffer, off)
 	} else {
 		off = max(0, off)
 	}
 	return st.Rect(off)
+}
+
+func clampUTF8Offset(buf *editor.Buffer, off int) int {
+	if buf == nil {
+		return max(0, off)
+	}
+	snap := buf.Snapshot()
+	n := snap.Len()
+	if off <= 0 {
+		return 0
+	}
+	if off >= n {
+		return n
+	}
+	start := max(0, off-3)
+	var tmp [4]byte
+	k := 0
+	want := off + 1 - start
+	snap.Chunks(start, off+1, func(chunk string) bool {
+		k += copy(tmp[k:], chunk)
+		return k < want
+	})
+	pos := off - start
+	for pos > 0 && !utf8.RuneStart(tmp[pos]) {
+		pos--
+	}
+	return start + pos
 }
 
 // ScrollToLine scrolls line to the top of the editor viewport and refreshes

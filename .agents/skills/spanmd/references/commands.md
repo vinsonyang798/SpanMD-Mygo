@@ -118,14 +118,14 @@ hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', windo
 | `editor.mode.source` | `Ctrl+2` | `Cmd+2` | 全局 | 切换纯源码编辑 |
 | `editor.mode.split` | `Ctrl+3` | `Cmd+3` | 全局 | 切换分栏源码+预览 |
 | `editor.mode.live_preview` | `Ctrl+4` | `Cmd+4` | 全局 | 切换所见即所得实时预览 |
-| `file.open_dialog` / `editor.save` / `document.reload` | `Ctrl+O` / `Ctrl+S` / `Ctrl+R` (`F5`) | `Cmd+O` / `Cmd+S` / `Cmd+R` | 全局 | 全部走 `WorkspaceFs` 异步通道 |
-| `search.find` / `next` / `prev` / `close` | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` / `Esc` | 全局/搜索栏 | 驱动查找条并经 `SelectAndRefresh()` 跳转 |
+| `file.open_dialog` / `editor.save` / `document.reload` | `Ctrl+O` / `Ctrl+S` / `Ctrl+R` (`F5`) | `Cmd+O` / `Cmd+S` / `Cmd+R` | 全局 | 全部走 `WorkspaceFs`（`Ctrl+O` 在后台协程调 `mygo.Dialog.Open`） |
+| `search.find` / `next` / `prev` / `close` | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` / `Esc` | 全局/搜索栏 | 驱动查找条并经 `SelectAndRefresh()` + Read 预览跳转；`Esc` 在编辑态还焦给编辑器 |
 | `workspace.toggle_sidebar` / `toggle_outline` | `Ctrl+Shift+B` (`Ctrl+B` 非编辑态) / `Ctrl+Shift+O` | `Cmd+Shift+B` / `Cmd+Shift+O` | 全局 | 开关侧栏文件树 / 大纲树 |
 | `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏开关与多标签导航 |
 | `outline.jump_next` / `jump_prev` | `Alt+Down` / `Alt+Up` | `Alt+Down` / `Alt+Up` | 全局 | 标题大纲上下节跳转 |
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除 Hyprland 隐藏工作区 VSync `idle` 节流 |
 | `render.metrics` | （仅 `spmdctl action` / `Dispatch`） | 同左 | 全局（只读） | 返回 JSON：`bridge_stats`（LRU 水位/命中/淘汰）、`render_metrics`（Tier 0–3 统计与 Plan B 比率）、`engine_stats` 与 Go `runtime` 内存读数 |
-| `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 PNG 优先落盘 `./assets/` 并渲染（`SearchBar` 保留文本粘贴） |
+| `editor.{undo,redo,bold,italic,inline_code,cut,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+X`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+X` 经 `ClipboardWriter` 剪切；`Ctrl+V` 检出 PNG 优先落盘 `./assets/` 并渲染（`SearchBar` 保留原生文本剪切/粘贴） |
 | `editor.paste_image_b64:<b64>` | （仅 `spmdctl action` / `Dispatch`） | 同左 | IPC | 免剪贴板注入 base64 PNG 落盘并插入段落隔离图片链接（L3 自动验证用） |
 
 > **全局挂载约束**：全局快捷键必须挂载于 Window / 应用菜单栏（Menu Shortcuts），防止 `ui.Dynamic` 切换视图销毁获焦控件后丢失快捷键响应。

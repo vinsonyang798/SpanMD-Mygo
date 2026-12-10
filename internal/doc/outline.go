@@ -19,42 +19,23 @@ type HeadingItem struct {
 	astRev     uint32
 }
 
-// SlugifyHeading generates a GFM-compatible anchor slug preserving Unicode/CJK letters and digits.
+// SlugifyHeading generates a GFM/MyGo-markdown-compatible anchor slug matching markdown.Slug.
 func SlugifyHeading(text string) string {
-	trimmed := strings.TrimSpace(text)
 	var b strings.Builder
-	b.Grow(len(trimmed))
-	prevDash := false
-	for _, r := range trimmed {
+	b.Grow(len(text))
+	for _, r := range strings.ToLower(strings.TrimSpace(text)) {
 		switch {
-		case unicode.IsLetter(r) || unicode.IsNumber(r):
-			b.WriteRune(unicode.ToLower(r))
-			prevDash = false
-		case (unicode.IsSpace(r) || r == '-' || r == '_') && !prevDash && b.Len() > 0:
+		case r == ' ':
 			b.WriteByte('-')
-			prevDash = true
-		}
-	}
-	out := strings.TrimRight(b.String(), "-")
-	if out == "" {
-		return "section"
-	}
-	return out
-}
-
-func extractHeadingPlainText(ast *parser.Document, blockIdx int) string {
-	inlines := ast.Inlines(blockIdx)
-	var b strings.Builder
-	b.Grow(32)
-	for _, in := range inlines {
-		switch in.Kind {
-		case parser.Text, parser.Code, parser.Math, parser.HTML, parser.FootnoteRef, parser.Mention, parser.Reference:
-			b.WriteString(in.Text)
-		case parser.SoftBreak, parser.LineBreak:
-			b.WriteByte(' ')
+		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
 		}
 	}
 	return b.String()
+}
+
+func extractHeadingPlainText(ast *parser.Document, blockIdx int) string {
+	return parser.PlainText(ast.Inlines(blockIdx))
 }
 
 // advanceLineCursor moves a monotonic byte cursor forward to target and returns the 0-indexed line number.
@@ -121,7 +102,7 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 	}
 
 	s.Outline = s.Outline[:0]
-	slugCounts := make(map[string]int)
+	seen := make(map[string]int)
 	topBlockIdx = -1
 	curOff, curLine = 0, 0
 	for i := 1; i < s.AST.Len(); i++ {
@@ -135,12 +116,12 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 		title := extractHeadingPlainText(s.AST, i)
 		b = s.AST.Block(i)
 		base := SlugifyHeading(title)
-		count := slugCounts[base]
 		anchor := base
-		if count > 0 {
-			anchor = base + "-" + itoaDecimal(count)
+		for _, taken := seen[anchor]; taken; _, taken = seen[anchor] {
+			seen[base]++
+			anchor = base + "-" + itoaDecimal(seen[base])
 		}
-		slugCounts[base] = count + 1
+		seen[anchor] = 0
 
 		s.Outline = append(s.Outline, HeadingItem{
 			Level:      b.Level,

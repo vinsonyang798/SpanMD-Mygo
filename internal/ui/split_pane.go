@@ -175,14 +175,24 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 								})
 						})
 
-						editor.View(st).
+						edEl := editor.View(st).
 							Style(
 								style.Grow(1),
 								style.MinHeight(0),
 								style.Width(style.Fill),
 								style.Height(style.Fill),
-							).
-							AutoFocus()
+							)
+						focusTok := m.SetFocusEditorCallback(func() bool {
+							if !edEl.Valid() {
+								return false
+							}
+							edEl.Focus()
+							return true
+						})
+						ui.OnCleanup(func() {
+							m.ClearFocusEditorCallback(focusTok)
+						})
+						edEl.AutoFocus()
 					})
 				})
 
