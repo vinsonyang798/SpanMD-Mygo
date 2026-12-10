@@ -369,6 +369,26 @@ func (b *Bridge) mergedBounds(ctx context.Context) ([]ElementRecord, error) {
 	return out, nil
 }
 
+func (b *Bridge) settleMyGo(ctx context.Context) error {
+	if b.mygo == nil {
+		return nil
+	}
+	idleTimeout := b.idleTimeout
+	if idleTimeout <= 0 || idleTimeout > 250*time.Millisecond {
+		idleTimeout = 250 * time.Millisecond
+	}
+	err := b.mygo.Idle(ctx, 0, idleTimeout)
+	if err == nil {
+		return nil
+	}
+	var me *MyGoError
+	if errors.As(err, &me) && me.Code == "timeout" {
+		_, treeErr := b.mygo.Tree(ctx, 0)
+		return treeErr
+	}
+	return err
+}
+
 // HandleRequest executes one decoded automation Request synchronously.
 func (b *Bridge) HandleRequest(ctx context.Context, req Request) Response {
 	switch req.Cmd {
@@ -414,7 +434,7 @@ func (b *Bridge) HandleRequest(ctx context.Context, req Request) Response {
 				return ErrorResponse(err.Error())
 			}
 			if action == ActionWindowForceRepaint && b.mygo != nil {
-				if err := b.mygo.Idle(ctx, 0, b.idleTimeout); err != nil {
+				if err := b.settleMyGo(ctx); err != nil {
 					return ErrorResponse(fmt.Sprintf("window.force_repaint settle failed: %v", err))
 				}
 			}
@@ -424,10 +444,8 @@ func (b *Bridge) HandleRequest(ctx context.Context, req Request) Response {
 			return OKResponse(res)
 		}
 		if action == ActionWindowForceRepaint {
-			if b.mygo != nil {
-				if err := b.mygo.Idle(ctx, 0, b.idleTimeout); err != nil {
-					return ErrorResponse(fmt.Sprintf("window.force_repaint settle failed: %v", err))
-				}
+			if err := b.settleMyGo(ctx); err != nil {
+				return ErrorResponse(fmt.Sprintf("window.force_repaint settle failed: %v", err))
 			}
 			nextSeq := b.registry.CommitFrame()
 			return OKResponse(map[string]any{
@@ -447,7 +465,7 @@ func (b *Bridge) HandleRequest(ctx context.Context, req Request) Response {
 		case b.captureFunc != nil:
 			payload, err = b.captureFunc(ctx)
 		case b.mygo != nil:
-			if err = b.mygo.Idle(ctx, 0, b.idleTimeout); err != nil {
+			if err = b.settleMyGo(ctx); err != nil {
 				return ErrorResponse(fmt.Sprintf("capture settle failed: %v", err))
 			}
 			payload, err = b.mygo.Capture(ctx, 0)

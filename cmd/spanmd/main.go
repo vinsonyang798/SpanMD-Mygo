@@ -1,13 +1,32 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/plugins/automation"
+	"github.com/egoist/mygo/ui"
+
+	"spanmd/internal/automation"
+	spanfs "spanmd/internal/fs"
+	"spanmd/internal/render"
+	uiapp "spanmd/internal/ui"
 )
 
 const version = "0.1.0-dev"
+
+type cliOptions struct {
+	showVersion    bool
+	showHelp       bool
+	automationSock string
+	targetPath     string
+}
 
 func printUsage(w io.Writer) {
 	fmt.Fprintf(w, `Usage: spanmd [OPTIONS] [file-or-dir]
@@ -21,39 +40,236 @@ Options:
 `)
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func parseCLI(args []string, getenv func(string) string) (cliOptions, error) {
+	var opts cliOptions
+	parseFlags := true
+
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch {
-		case arg == "--version" || arg == "-version":
-			fmt.Fprintf(stdout, "spanmd %s\n", version)
-			return 0
-		case arg == "-h" || arg == "--help" || arg == "-help":
-			printUsage(stdout)
-			return 0
-		case arg == "--automation-sock":
-			if i+1 >= len(args) || args[i+1] == "" {
-				fmt.Fprintln(stderr, "error: --automation-sock requires an endpoint value")
-				return 2
+		if parseFlags {
+			switch {
+			case arg == "--":
+				parseFlags = false
+				continue
+			case arg == "--version" || arg == "-version":
+				opts.showVersion = true
+				return opts, nil
+			case arg == "-h" || arg == "--help" || arg == "-help":
+				opts.showHelp = true
+				return opts, nil
+			case arg == "--automation-sock":
+				if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+					return cliOptions{}, fmt.Errorf("--automation-sock requires an endpoint value")
+				}
+				opts.automationSock = strings.TrimSpace(args[i+1])
+				i++
+				continue
+			case strings.HasPrefix(arg, "--automation-sock="):
+				val := strings.TrimSpace(strings.TrimPrefix(arg, "--automation-sock="))
+				if val == "" {
+					return cliOptions{}, fmt.Errorf("--automation-sock requires a non-empty endpoint value")
+				}
+				opts.automationSock = val
+				continue
+			case strings.HasPrefix(arg, "-") && arg != "-":
+				return cliOptions{}, fmt.Errorf("unknown flag %q", arg)
 			}
-			i++
-		case strings.HasPrefix(arg, "--automation-sock="):
-			if strings.TrimPrefix(arg, "--automation-sock=") == "" {
-				fmt.Fprintln(stderr, "error: --automation-sock requires a non-empty endpoint value")
-				return 2
-			}
-		case arg == "--":
-			i = len(args)
-		case strings.HasPrefix(arg, "-") && arg != "-":
-			fmt.Fprintf(stderr, "error: unknown flag %q\n", arg)
-			return 2
+		}
+		if opts.targetPath == "" {
+			opts.targetPath = arg
 		}
 	}
 
-	fmt.Fprintf(stdout, "spanmd %s: CLI stub ready; GUI shell lands in PR-08\n", version)
+	if opts.automationSock == "" && getenv != nil {
+		opts.automationSock = strings.TrimSpace(getenv(automation.EnvAutomationSock))
+	}
+	return opts, nil
+}
+
+func runCLI(args []string, getenv func(string) string, stdout, stderr io.Writer, launcher func(cliOptions) error) int {
+	opts, err := parseCLI(args, getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	if opts.showVersion {
+		fmt.Fprintf(stdout, "spanmd %s\n", version)
+		return 0
+	}
+	if opts.showHelp {
+		printUsage(stdout)
+		return 0
+	}
+	if launcher != nil {
+		if err := launcher(opts); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+	}
 	return 0
 }
 
+func launchGUI(opts cliOptions) error {
+	mygoSock, err := automation.BootstrapMyGoEnv(os.Args)
+	if err != nil {
+		return fmt.Errorf("bootstrap automation env: %w", err)
+	}
+
+	mygo.App.SetName("spanmd")
+	mygo.App.SetVersion(version)
+
+	workspaceFS := spanfs.NewDefaultFs()
+	engine, err := render.NewEngineService()
+	if err != nil {
+		return fmt.Errorf("init render engine: %w", err)
+	}
+	defer func() { _ = engine.Close() }()
+
+	reg := automation.NewRegistry()
+	model := uiapp.NewWorkspaceModel(workspaceFS, engine, reg)
+
+	var mygoClient *automation.MyGoClient
+	if mygoSock != "" {
+		mygoClient = automation.NewMyGoClient(mygoSock)
+		defer func() { _ = mygoClient.Close() }()
+	}
+
+	var winPtr atomic.Pointer[mygo.Window]
+
+	dispatchFromUI := func(action string) {
+		trimmed := strings.TrimSpace(action)
+		if strings.HasPrefix(trimmed, uiapp.ActionFileOpenPrefix) {
+			path := strings.TrimSpace(strings.TrimPrefix(trimmed, uiapp.ActionFileOpenPrefix))
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				loaded, loadErr := model.LoadFromPath(ctx, path)
+				if w := winPtr.Load(); w != nil {
+					w.Update(func() {
+						if loadErr != nil {
+							model.RecordError(loadErr.Error())
+							return
+						}
+						model.ApplyLoadedDocument(loaded)
+					})
+				}
+			}()
+			return
+		}
+		if trimmed == uiapp.ActionReloadDocument {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if w := winPtr.Load(); w != nil {
+					w.Update(func() {
+						_, _ = model.Dispatch(ctx, trimmed)
+					})
+				}
+			}()
+			return
+		}
+		_, _ = model.Dispatch(context.Background(), trimmed)
+	}
+
+	dispatchFromIPC := func(ctx context.Context, action string) (any, error) {
+		trimmed := strings.TrimSpace(action)
+		if strings.HasPrefix(trimmed, uiapp.ActionFileOpenPrefix) {
+			path := strings.TrimSpace(strings.TrimPrefix(trimmed, uiapp.ActionFileOpenPrefix))
+			loaded, loadErr := model.LoadFromPath(ctx, path)
+			if loadErr != nil {
+				mygo.RunOnMain(func() {
+					model.RecordError(loadErr.Error())
+				})
+				return nil, loadErr
+			}
+			var activePath string
+			mygo.RunOnMain(func() {
+				model.ApplyLoadedDocument(loaded)
+				activePath = model.DocPathSig.Peek()
+			})
+			return map[string]any{"dispatched": trimmed, "active_file": activePath}, nil
+		}
+
+		var res any
+		var dispatchErr error
+		mygo.RunOnMain(func() {
+			res, dispatchErr = model.Dispatch(ctx, trimmed)
+		})
+		return res, dispatchErr
+	}
+
+	reg.SetActionDispatcher(dispatchFromIPC)
+
+	if opts.automationSock != "" {
+		var backend automation.MyGoBackend
+		if mygoClient != nil {
+			backend = mygoClient
+		}
+		bridge, berr := automation.StartBridge(automation.BridgeConfig{
+			Endpoint: opts.automationSock,
+			Registry: reg,
+			MyGo:     backend,
+		})
+		if berr != nil {
+			return fmt.Errorf("start automation bridge: %w", berr)
+		}
+		defer func() { _ = bridge.Close() }()
+	}
+
+	shell := uiapp.NewShell(model, dispatchFromUI)
+	model.SetTitleCallback(func(title string) {
+		if w := winPtr.Load(); w != nil {
+			w.SetTitle(title)
+		}
+	})
+	model.SetRepaintCallback(func() {
+		if w := winPtr.Load(); w != nil {
+			w.Update(func() {})
+		}
+	})
+	model.SetQuitCallback(func() {
+		mygo.App.Quit()
+	})
+
+	mygo.App.WhenReady(func() {
+		mygo.App.SetMenu(uiapp.BuildAppMenu(dispatchFromUI))
+		w := mygo.NewWindow(mygo.WindowOptions{
+			Title:           model.WindowTitle(),
+			Width:           1180,
+			Height:          780,
+			MinWidth:        640,
+			MinHeight:       420,
+			AutoHideMenuBar: true,
+			BackgroundColor: "#0d1117",
+			Content:         ui.View(shell.Build),
+		})
+		winPtr.Store(w)
+		w.OnClosed(func() {
+			winPtr.Store(nil)
+			mygo.App.Quit()
+		})
+
+		if opts.targetPath != "" {
+			go func(target string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				loaded, loadErr := model.LoadFromPath(ctx, target)
+				if w := winPtr.Load(); w != nil {
+					w.Update(func() {
+						if loadErr != nil {
+							model.RecordError(loadErr.Error())
+							return
+						}
+						model.ApplyLoadedDocument(loaded)
+					})
+				}
+			}(opts.targetPath)
+		}
+	})
+
+	return mygo.App.Run()
+}
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runCLI(os.Args[1:], os.Getenv, os.Stdout, os.Stderr, launchGUI))
 }

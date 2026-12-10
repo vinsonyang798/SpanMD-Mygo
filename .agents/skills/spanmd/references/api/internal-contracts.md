@@ -214,23 +214,25 @@ func WithExplicitColor(svgBytes []byte, fgHex string) []byte
   - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,mermaid,cache,engine,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`、`mermaid_test.go`、`engine_test.go`、`visual_baseline_test.go`。
   - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`、`NewMermaidRenderer()` / `(*MermaidRenderer).RenderUncached(ctx, src, dark)`、`NewEngineService(opts ...EngineOption)`（统一 `RenderEngine` 实现，内置 `byteLRU` 默认 512 公式 / 128 图表、`WithMathCacheCapacity`、`WithMermaidCacheCapacity`、`ClearCache()`、`Stats() EngineStats`、`Close()` 幂等并返回 `ErrEngineClosed`），以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
 
-## 4. `internal/ui` 安全边界组件
+## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（已落地 M1：`PR-08`）
 
-- **`ThemeTypography`**：统一解析 `ProseFont()`、`MonoFont()`、`BaseFontSize()`、`CodeFontSize()`（`I5`）。
-- **`EditorController.SelectAndRefresh(start, end)`**：集中封装 `st.Select(...)` + `st.Refresh()`，所有搜索、大纲跳转与视图状态切换禁止直接裸调 `st.Select()`。
-- **`RenderBridge`**：
-  - 维护有限容量 GPU `*ui.SVG` LRU（建议 **256**），以 `(hash, display, fgHex)` 为键调用 `WithExplicitColor`；
-  - 行内公式构建 `markdown.InlineObject{Width: float32(m.WidthEm)*size, Height: float32(m.HeightEm)*size, Depth: float32(m.DepthEm)*size, Draw: ...}` 内调 `p.Image(expSVG, r, ui.Contain)`；
-  - 块级呈现 4 态：居中卡片 `ui.Image`、3 列对称 `ui.Row` 右对齐 `RowTags` + 底部柔和 `DegradeNotes`、中性深灰蓝 `TierSourcePill`、暗红边框 `TierErrorCard`。
+- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,workspace_model,read_pane,shell}.go` + `ui_m1_test.go`，以及 `cmd/spanmd/{main,main_test}.go`。
+- **静态红线（Gate 2/3）**：`internal/ui` 严禁直接导入 `gomathgo`/`go-mermaid`、`os.*` 读写或 `ui.Icon`/`p.Icon`；除 `editor_controller.go` 外严禁裸调 `.Select(`。
+- **关键符号与边界**：
+  - **`ThemeTypography` (`typography.go`, `I5`)**：`TypographyForOS(goos)`、`DefaultTypography()` 分别映射 Linux (`Noto Sans CJK SC`/`JetBrains Mono`)、Windows (`Microsoft YaHei UI`/`Cascadia Mono`)、macOS (`PingFang SC`/`SF Mono`)；
+  - **`SpanMDTheme` (`theme.go`)**：`NewSpanMDTheme(dark, typo)`、`MarkdownTheme()`、`EditorTheme()` 提供统一明暗色板、公式前景 `ForegroundHex` 与 H1–H6 排版；
+  - **`EditorController` (`editor_controller.go`, Pitfall 3)**：`SelectAndRefresh(start, end)` 与 `MoveCaretAndRefresh(offset)` 钳位范围并强制配对 `st.Select(...)` + `st.Refresh()`；
+  - **`RenderBridge` (`render_bridge.go`, `I6`)**：维护 256 上限 GPU `*ui.SVG` LRU（键 `(sha256, display, fgHex)`），提供 `ResolveExplicitSVG`、`RenderInlineMath`、`BuildDisplayMathBlock`（4 态含对称 3 列 `RowTags`、`DegradeNotes`、`TierSourcePill`、`TierErrorCard`）、`BuildMermaidBlock`、`LoadMarkdownImage`（全走 `WorkspaceFs.ResolveAsset` / `ReadBytes` 与 `data:` URI 解码，零 `Icon` 调用）及 `MarkdownOptions(ctx)`；
+  - **`Actions` & `WorkspaceModel` & `Shell`**：`BuildAppMenu` + `RegisterRootShortcuts` 在 Window/Root 挂载全局快捷键（Pitfall 5）；`WorkspaceModel.Dispatch` 执行 Read 模式写操作拦截、`window.force_repaint` 帧同步与 23 键 `automation.Registry` 状态推送；`BuildReadPane` + `Shell` 绑定 `editor.canvas`、`editor.preview_pane`、`editor.mode_badge`、`statusbar.root`；`cmd/spanmd` 通过 `BootstrapMyGoEnv` 与 `mygo.RunOnMain` 调度 IPC 请求。
 
-## 5. `internal/automation` & `cmd/spmdctl` 自省契约（已落地：`PR-07`）
+## 5. `internal/automation` & `cmd/spmdctl` 自省契约（已落地：`PR-07`，`PR-08` 加固）
 
 - **纯标准库约束**：`internal/automation` 与 `cmd/spmdctl` 严禁引入 `github.com/egoist/mygo`，以保证 `bin/spmdctl` 保持极小体积（实测 `3.30 MiB`）及跨三端 `CGO_ENABLED=0` 零依赖通信。
 - **源码落地**：`internal/automation/{semantic_ids,protocol,mygo_client,bridge,bootstrap_unix,bootstrap_other}.go` + `bridge_test.go`，以及 `cmd/spmdctl/{main,main_test}.go`。
 - **关键符号与边界**：
   - `semantic_ids.go`：`EnvAutomationSock = "SPANMD_SOCK"`、`EnvMyGoAutomation = "MYGO_AUTOMATION"`、`ProtocolVersion = 1`、全部 9 个标准 `SemanticId`（`SemanticWorkspaceSidebar` 等）+ `SemanticSearchBar`、`ActionWindowForceRepaint = "window.force_repaint"`、`CanonicalSemanticIDs()`、`IsCanonicalSemanticID()`；
   - `protocol.go`：`Request`/`Response`（`ping`/`get_state`/`list_bounds`/`get_bounds`/`dispatch_action`/`capture`）、23 键精确对齐 Rust 的 `AppStateSnapshot`（`MarshalJSON` 强制将 `nil OpenTabs` 规范化为 `[]`）、`DefaultAppStateSnapshot()`、`SendRequest(ctx, endpoint, req)`、`ParseAutomationSockArg`、`DeriveMyGoSocketPath`（超 98 字节哈希落盘 `/tmp` 规避 Unix `sun_path` 上限）；
-  - `mygo_client.go`：`MyGoBackend`、`NewMyGoClient(endpoint)`（`Windows`、`Tree`、`Idle`、`Capture`，持久化重连）、`ExtractSemanticBounds(tree)`；
-  - `bridge.go`：线程安全双缓冲 `Registry`（`BeginFrame`、`RecordBounds`、`CommitFrame`、`ReplaceBounds`、`ListBounds`、`GetBounds`、`UpdateState`、`SetState`、`DispatchAction` 锁外回调防死锁）与 `Bridge`（`StartBridge`、`HandleRequest`、归并 `Registry` 与实时 `MyGoBackend` 树、`window.force_repaint` 与 `capture` 前触发 `MyGo.Idle` / `Settle()`、`Close()` 同步清理连接与 Socket 文件）；
+  - `mygo_client.go`：`MyGoBackend`、`NewMyGoClient(endpoint)`（`Windows`、`Tree`、`Idle`、`Capture`，持久化重连）、`ExtractSemanticBounds(tree)`（含 `isSemanticKey` `[a-zA-Z0-9._-]` 白名单，过滤 `ui.For` 内部结构体字符串键）；
+  - `bridge.go`：线程安全双缓冲 `Registry`（`BeginFrame`、`RecordBounds`、`CommitFrame`、`ReplaceBounds`、`ListBounds`、`GetBounds`、`UpdateState`、`SetState`、`DispatchAction` 锁外回调防死锁）与 `Bridge`（`StartBridge`、`HandleRequest`、归并 `Registry` 与实时 `MyGoBackend` 树、`settleMyGo` 在隐藏工作区 `Idle` 250ms 超时时回落同步 `Tree` 完成 `Settle()`、`Close()` 同步清理连接与 Socket 文件）；
   - `bootstrap_unix.go` / `bootstrap_other.go`：`BootstrapMyGoEnv(args)` 在 Unix 上检测 `--automation-sock` / `SPANMD_SOCK` 后通过带防循环标记的 `syscall.Exec` 一次性注入 `MYGO_AUTOMATION`，确保先于 `plugins/automation.init()` 生效；
   - `cmd/spmdctl`：`--sock` 支持置前/置后与 `SPANMD_SOCK` 环境变量回退，支持 `ping`、`state`、`bounds [semantic_id]`、`action <name>`、`capture <out.png>`。

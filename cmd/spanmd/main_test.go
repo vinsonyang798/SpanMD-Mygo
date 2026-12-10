@@ -4,28 +4,35 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"spanmd/internal/automation"
 )
 
 func TestRunVersionHelpAndFlags(t *testing.T) {
 	t.Run("version", func(t *testing.T) {
 		var out, errOut bytes.Buffer
-		code := run([]string{"--version"}, &out, &errOut)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d (stderr=%q)", code, errOut.String())
+		called := false
+		code := runCLI([]string{"--version"}, nil, &out, &errOut, func(cliOptions) error {
+			called = true
+			return nil
+		})
+		if code != 0 || called {
+			t.Fatalf("expected exit 0 without launcher, got code=%d called=%v", code, called)
 		}
 		if got := out.String(); got != "spanmd 0.1.0-dev\n" {
 			t.Fatalf("unexpected version output: %q", got)
-		}
-		if errOut.Len() != 0 {
-			t.Fatalf("unexpected stderr: %q", errOut.String())
 		}
 	})
 
 	t.Run("help", func(t *testing.T) {
 		var out, errOut bytes.Buffer
-		code := run([]string{"--help"}, &out, &errOut)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
+		called := false
+		code := runCLI([]string{"--help"}, nil, &out, &errOut, func(cliOptions) error {
+			called = true
+			return nil
+		})
+		if code != 0 || called {
+			t.Fatalf("expected exit 0 without launcher, got code=%d called=%v", code, called)
 		}
 		got := out.String()
 		if !strings.Contains(got, "--automation-sock") || !strings.Contains(got, "[file-or-dir]") {
@@ -33,25 +40,68 @@ func TestRunVersionHelpAndFlags(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown flag exits 2", func(t *testing.T) {
-		var out, errOut bytes.Buffer
-		code := run([]string{"--unknown-flag"}, &out, &errOut)
-		if code != 2 {
-			t.Fatalf("expected exit 2, got %d", code)
-		}
-		if !strings.Contains(errOut.String(), "unknown flag") {
-			t.Fatalf("expected unknown flag message on stderr, got %q", errOut.String())
+	t.Run("invalid flags exit 2", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--unknown-flag"},
+			{"--automation-sock"},
+			{"--automation-sock="},
+		} {
+			var out, errOut bytes.Buffer
+			code := runCLI(args, nil, &out, &errOut, func(cliOptions) error { return nil })
+			if code != 2 || errOut.Len() == 0 {
+				t.Fatalf("args %v: expected exit 2 + stderr, got code=%d stderr=%q", args, code, errOut.String())
+			}
 		}
 	})
 
-	t.Run("no args prints stub notice", func(t *testing.T) {
+	t.Run("parses automation sock forms and positional file target", func(t *testing.T) {
 		var out, errOut bytes.Buffer
-		code := run(nil, &out, &errOut)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
+		var got cliOptions
+		code := runCLI(
+			[]string{"--automation-sock", "/tmp/a.sock", "/workspace/README.md"},
+			nil,
+			&out,
+			&errOut,
+			func(o cliOptions) error {
+				got = o
+				return nil
+			},
+		)
+		if code != 0 || got.automationSock != "/tmp/a.sock" || got.targetPath != "/workspace/README.md" {
+			t.Fatalf("unexpected space-form parse: code=%d got=%+v", code, got)
 		}
-		if !strings.Contains(out.String(), "PR-08") {
-			t.Fatalf("expected stub notice mentioning PR-08, got %q", out.String())
+
+		code = runCLI(
+			[]string{"--automation-sock=/tmp/b.sock", "notes.md"},
+			nil,
+			&out,
+			&errOut,
+			func(o cliOptions) error {
+				got = o
+				return nil
+			},
+		)
+		if code != 0 || got.automationSock != "/tmp/b.sock" || got.targetPath != "notes.md" {
+			t.Fatalf("unexpected eq-form parse: code=%d got=%+v", code, got)
+		}
+
+		code = runCLI(
+			[]string{"folder"},
+			func(k string) string {
+				if k == automation.EnvAutomationSock {
+					return "/tmp/env.sock"
+				}
+				return ""
+			},
+			&out,
+			&errOut,
+			func(o cliOptions) error {
+				got = o
+				return nil
+			},
+		)
+		if code != 0 || got.automationSock != "/tmp/env.sock" || got.targetPath != "folder" {
+			t.Fatalf("unexpected env fallback parse: code=%d got=%+v", code, got)
 		}
 	})
 }

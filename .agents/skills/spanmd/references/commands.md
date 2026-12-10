@@ -64,17 +64,19 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/spmdctl ./cmd/spmdctl
 | `spmdctl action <name>` | 触发任意 `Action`（如 `editor.cycle_mode`、`window.force_repaint`） | 同步可观测状态迁移 |
 | `spmdctl capture <out.png>` | 捕获窗口渲染图像 | 自动内部调用 `Settle()` 防止后台工作区滞后 |
 
-### `hypruse` 安全隔离原则（不抢占用户桌面焦点）
+### `hypruse` / Hyprland 0.57.2 安全隔离原则（不抢占用户桌面焦点）
 
 ```bash
-# 在后台隔离工作区（如 workspace 99..90）执行 GUI 验证
+# 在后台隔离工作区（如 workspace 99 silent）执行 GUI 验证，严禁抢占焦点
 export HYPRUSE_BACKGROUND=1
 export HYPRUSE_CONFINE=launched
-export MYGO_FRAME_STATS=all   # 可选：打印帧布局/paint/present与Vulkan DMA-BUF统计
+export MYGO_FRAME_STATS=all   # 打印帧布局/paint/present与Vulkan DMA-BUF统计
 
-# 向特定窗口发键与截图时务必指定 --window <addr>，避免误触前台窗口
-# 截图前先触发 Settle() 或 spmdctl action window.force_repaint
-# 退出时必须关闭拉起的隔离窗口并清理临时 Socket
+# Hyprland 0.57.2 Lua IPC 后台静默拉起：使用临时 run.sh 并经 hl.dsp.exec_cmd 派发
+hyprctl eval "hl.dispatch(hl.dsp.exec_cmd('[workspace 99 silent] /tmp/.../run.sh'))"
+
+# 截图/状态前先触发 Settle() 或 spmdctl action window.force_repaint，优先用 spmdctl capture 截取 settled 内容帧
+# 退出时优先 spmdctl action app.quit 或 kill -TERM <pid> 等价关闭，严禁残留进程与临时 Socket
 ```
 
 ## 3. 全平台 Action 与快捷键映射总表
