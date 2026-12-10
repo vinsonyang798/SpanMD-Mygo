@@ -39,9 +39,11 @@ func makeClipboardTestPNG(w, h int, c color.NRGBA) []byte {
 	return buf.Bytes()
 }
 
+const bench2MiBPNGDim = 900
+
 func makeIncompressible2MiBPNG(tb testing.TB) []byte {
 	tb.Helper()
-	const w, h = 768, 768
+	const w, h = bench2MiBPNGDim, bench2MiBPNGDim
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	rng := rand.New(rand.NewPCG(42, 99))
 	for i := 0; i < len(img.Pix); i += 8 {
@@ -629,6 +631,7 @@ func BenchmarkPaste2MiBPNGEndToEnd(b *testing.B) {
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		b.Fatalf("OpenPath: %v", err)
 	}
+	model.StopWatching()
 	model.SetMode(doc.ModeSplit)
 	model.SetCursorByte(len(initialMD))
 
@@ -664,7 +667,7 @@ func BenchmarkPaste2MiBPNGEndToEnd(b *testing.B) {
 	}
 	if bmp, ok := warmSrc.(*ui.Bitmap); !ok {
 		b.Fatalf("expected *ui.Bitmap, got %T", warmSrc)
-	} else if bw, bh := bmp.Size(); bw != 768 || bh != 768 {
+	} else if bw, bh := bmp.Size(); bw != bench2MiBPNGDim || bh != bench2MiBPNGDim {
 		b.Fatalf("unexpected bitmap size %dx%d", bw, bh)
 	}
 	resetDoc(warmRes.AbsPath)
@@ -688,7 +691,7 @@ func BenchmarkPaste2MiBPNGEndToEnd(b *testing.B) {
 			errCount++
 			b.Fatalf("iter %d expected *ui.Bitmap, got %T", i, src)
 		}
-		if bw, bh := bmp.Size(); bw != 768 || bh != 768 {
+		if bw, bh := bmp.Size(); bw != bench2MiBPNGDim || bh != bench2MiBPNGDim {
 			errCount++
 			b.Fatalf("iter %d unexpected bitmap size %dx%d", i, bw, bh)
 		}

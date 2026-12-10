@@ -234,7 +234,7 @@ func launchGUI(opts cliOptions) error {
 				model.RecordError("cannot paste in Read mode; switch to Source, Split, or LivePreview")
 				return
 			}
-			// Wayland send_shortcut keeps focus only across this key callback; read clipboard now on UI thread.
+			// GTK4 GdkClipboard reads must run on the UI main thread; SavePastedImage runs asynchronously off-thread.
 			payload, clipErr := uiapp.ReadClipboardPayload(model.ClipboardProvider())
 			if clipErr != nil {
 				model.RecordError(clipErr.Error())
