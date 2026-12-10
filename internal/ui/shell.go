@@ -60,6 +60,7 @@ func (s *Shell) Build() {
 	m := s.Model
 	th := m.Theme
 	ctx.SetTheme(th.UI)
+	m.SetFallbackClipboardProvider(NewContextClipboardProvider(ctx))
 
 	RegisterRootShortcutsWithMode(s.Dispatch, func() bool { return m.Mode().IsEditable() })
 

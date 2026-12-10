@@ -154,6 +154,7 @@ type WorkspaceModel struct {
 	imeMarkedText    *string
 	savingPaths      map[string]int
 	projector        doc.LivePreviewProjector
+	clipboard        ClipboardProvider
 	titleFn          func(string)
 	repaintFn        func()
 	quitFn           func()
@@ -269,6 +270,29 @@ func (m *WorkspaceModel) SetMainThreadRunner(fn func(func())) {
 	m.mu.Lock()
 	m.runOnMainFn = fn
 	m.mu.Unlock()
+}
+
+// SetClipboardProvider configures the clipboard source used by editor.paste.
+func (m *WorkspaceModel) SetClipboardProvider(p ClipboardProvider) {
+	m.mu.Lock()
+	m.clipboard = p
+	m.mu.Unlock()
+}
+
+// SetFallbackClipboardProvider configures a clipboard source only when none is already set.
+func (m *WorkspaceModel) SetFallbackClipboardProvider(p ClipboardProvider) {
+	m.mu.Lock()
+	if m.clipboard == nil {
+		m.clipboard = p
+	}
+	m.mu.Unlock()
+}
+
+// ClipboardProvider returns the configured clipboard source, if any.
+func (m *WorkspaceModel) ClipboardProvider() ClipboardProvider {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.clipboard
 }
 
 // SetMarkdownView stores the mounted markdown.ViewElement for anchor scrolling from outline jumps.
@@ -1456,6 +1480,12 @@ func (m *WorkspaceModel) ConfigureEditorState(sess *doc.DocumentSession, dispatc
 }
 
 func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
+	if ev.Kind == editor.InputCommand {
+		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
+			return ActionEditorPaste, true
+		}
+		return "", false
+	}
 	if ev.Kind != editor.InputKeyDown {
 		return "", false
 	}
@@ -1468,6 +1498,8 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 			return ActionEditorItalic, true
 		case ui.KeyE:
 			return ActionEditorCode, true
+		case ui.KeyV:
+			return ActionEditorPaste, true
 		case ui.KeyS:
 			return ActionEditorSave, true
 		case ui.KeyF:
@@ -1561,7 +1593,11 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 		},
 		RenderImage: func(dest, alt string) {
 			if m.Bridge != nil {
-				m.Bridge.BuildImageBlock(ctx, dest, alt)
+				m.Bridge.BuildImageBlock(ctx, dest, alt, func() {
+					if sess := m.ActiveSession(); sess != nil && sess.State != nil {
+						sess.State.Refresh()
+					}
+				})
 			}
 		},
 		RenderInlineMath: func(tex string, size float32) (float32, func(e ui.Element, r editor.Replacement)) {
@@ -1862,6 +1898,192 @@ func (m *WorkspaceModel) InsertText(text string) bool {
 		m.SyncFromEditor()
 	}
 	return changed
+}
+
+// PasteText inserts plain clipboard text at the active editor selection outside m.mu.
+func (m *WorkspaceModel) PasteText(text string) PasteResult {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return PasteResult{}
+	}
+	ctrl := m.Controller
+	st := sess.State
+	buf := sess.Buffer
+	m.mu.Unlock()
+
+	if text == "" {
+		return PasteResult{Kind: ClipboardText}
+	}
+
+	var changed bool
+	if ctrl != nil && ctrl.State() == st {
+		changed = ctrl.InsertAtSelectionAndRefresh(text)
+	} else {
+		var beforeVer uint64
+		if buf != nil {
+			beforeVer = buf.Version()
+		}
+		st.Insert(text)
+		st.Refresh()
+		changed = buf != nil && buf.Version() != beforeVer
+	}
+	if changed {
+		m.SyncFromEditor()
+	}
+	return PasteResult{
+		Kind:     ClipboardText,
+		Inserted: text,
+		Changed:  changed,
+	}
+}
+
+// PreparePasteImage validates editable state and a backing disk path before async PNG save.
+func (m *WorkspaceModel) PreparePasteImage() (PasteImageTarget, error) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil {
+		m.mu.Unlock()
+		err := fmt.Errorf("no active document")
+		m.RecordError(err.Error())
+		return PasteImageTarget{}, err
+	}
+	if !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		err := fmt.Errorf("cannot paste image in Read mode; switch to Source, Split, or LivePreview")
+		m.RecordError(err.Error())
+		return PasteImageTarget{}, err
+	}
+	if sess.FilePath == "" || sess.FilePath == WelcomeFileName {
+		m.mu.Unlock()
+		m.RecordError(ErrUnsavedDocument.Error())
+		return PasteImageTarget{}, ErrUnsavedDocument
+	}
+	target := PasteImageTarget{
+		DocPath: sess.FilePath,
+		Session: sess,
+	}
+	m.mu.Unlock()
+	return target, nil
+}
+
+// CompletePasteImage inserts the Markdown link for a saved PNG on the UI thread,
+// invalidates preview image caches, and triggers synchronized preview updates.
+func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, relLink string, saveErr error) (PasteResult, error) {
+	if saveErr != nil {
+		msg := fmt.Sprintf("failed to save pasted image: %v", saveErr)
+		m.RecordError(msg)
+		return PasteResult{}, fmt.Errorf("%s", msg)
+	}
+	if target.Session == nil || target.Session.State == nil {
+		err := fmt.Errorf("paste target session is unavailable")
+		m.RecordError(err.Error())
+		return PasteResult{}, err
+	}
+
+	m.mu.Lock()
+	current := m.tabs.sessions[target.DocPath]
+	if current != target.Session || !current.Mode.IsEditable() {
+		m.mu.Unlock()
+		err := fmt.Errorf("document changed or switched to Read mode before image paste completed")
+		m.RecordError(err.Error())
+		return PasteResult{}, err
+	}
+	activeSess := m.activeSessionLocked()
+	ctrl := m.Controller
+	m.mu.Unlock()
+
+	// Pitfall 10: read Selection() and mutate editor.State strictly outside m.mu.
+	sel := target.Session.State.Selection()
+	before, after := selectionContextAround(target.Session, sel)
+	mdText := FormatPastedImageMarkdown(before, after, relLink)
+
+	var changed bool
+	if activeSess == target.Session && ctrl != nil && ctrl.State() == target.Session.State {
+		changed = ctrl.InsertAtSelectionAndRefresh(mdText)
+	} else {
+		buf := target.Session.Buffer
+		var beforeVer uint64
+		if buf != nil {
+			beforeVer = buf.Version()
+		}
+		if mdText != "" {
+			target.Session.State.Insert(mdText)
+		}
+		target.Session.State.Refresh()
+		changed = buf != nil && buf.Version() != beforeVer
+	}
+
+	m.mu.Lock()
+	if cur := m.tabs.sessions[target.DocPath]; cur == target.Session && cur != m.activeSessionLocked() {
+		cur.SyncASTIfNeeded()
+	}
+	m.lastError = ""
+	bridge := m.Bridge
+	repaintCb := m.repaintFn
+	m.mu.Unlock()
+
+	if bridge != nil {
+		bridge.ClearImageCache()
+	}
+	m.AssetRevSig.Update(func(n uint64) uint64 { return n + 1 })
+	m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
+	m.SyncFromEditor()
+	if repaintCb != nil {
+		repaintCb()
+	}
+
+	return PasteResult{
+		Kind:            ClipboardImagePNG,
+		Inserted:        mdText,
+		AbsPath:         absPath,
+		RelMarkdownLink: relLink,
+		Changed:         changed,
+	}, nil
+}
+
+// PasteImageBytes validates pngBytes, saves them via WorkspaceFs.SavePastedImage, and inserts the link.
+func (m *WorkspaceModel) PasteImageBytes(ctx context.Context, pngBytes []byte) (PasteResult, error) {
+	if err := ValidatePNGPayload(pngBytes); err != nil {
+		m.RecordError(err.Error())
+		return PasteResult{}, err
+	}
+	target, err := m.PreparePasteImage()
+	if err != nil {
+		return PasteResult{}, err
+	}
+	if m.fs == nil {
+		fsErr := fmt.Errorf("workspace filesystem unavailable")
+		return m.CompletePasteImage(target, "", "", fsErr)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	absPath, relLink, saveErr := m.fs.SavePastedImage(ctx, target.DocPath, pngBytes)
+	return m.CompletePasteImage(target, absPath, relLink, saveErr)
+}
+
+// PasteFromClipboard negotiates PNG-over-text from ClipboardProvider and applies the paste.
+func (m *WorkspaceModel) PasteFromClipboard(ctx context.Context) (PasteResult, error) {
+	if !m.Mode().IsEditable() {
+		msg := "cannot paste in Read mode; switch to Source, Split, or LivePreview"
+		m.RecordError(msg)
+		return PasteResult{}, fmt.Errorf("%s", msg)
+	}
+	payload, err := ReadClipboardPayload(m.ClipboardProvider())
+	if err != nil {
+		m.RecordError(err.Error())
+		return PasteResult{}, err
+	}
+	switch payload.Kind {
+	case ClipboardImagePNG:
+		return m.PasteImageBytes(ctx, payload.PNG)
+	case ClipboardText:
+		return m.PasteText(payload.Text), nil
+	default:
+		return PasteResult{Kind: ClipboardEmpty}, nil
+	}
 }
 
 // SetCursorByte moves the primary caret to clamped byte offset off via EditorController.
@@ -2565,6 +2787,28 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"changed":    changed,
 			"dirty":      snap.Dirty,
 		}, nil
+
+	case trimmed == ActionEditorPaste:
+		res, err := m.PasteFromClipboard(ctx)
+		if err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return PasteDispatchPayload(trimmed, res, snap.Dirty), nil
+
+	case strings.HasPrefix(trimmed, ActionEditorPasteImageB64Prefix):
+		rawB64 := strings.TrimPrefix(trimmed, ActionEditorPasteImageB64Prefix)
+		pngBytes, err := DecodeBase64PNG(rawB64)
+		if err != nil {
+			m.RecordError(err.Error())
+			return nil, err
+		}
+		res, err := m.PasteImageBytes(ctx, pngBytes)
+		if err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return PasteDispatchPayload(trimmed, res, snap.Dirty), nil
 
 	case strings.HasPrefix(trimmed, ActionEditorSetCursorPrefix):
 		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorSetCursorPrefix))

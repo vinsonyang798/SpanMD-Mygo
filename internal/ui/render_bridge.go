@@ -582,7 +582,7 @@ func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
 }
 
 // BuildImageBlock emits a LivePreview image card, resolving and caching decoded assets via WorkspaceFs.
-func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string) {
+func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoaded func()) {
 	if ctx == nil {
 		ctx = ui.Current()
 	}
@@ -620,6 +620,9 @@ func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string) {
 				ctx.Post(func() {
 					if alive.Load() {
 						errSig.Set(msg)
+						if onLoaded != nil {
+							onLoaded()
+						}
 					}
 				})
 			}
@@ -632,6 +635,9 @@ func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string) {
 			ctx.Post(func() {
 				if alive.Load() {
 					sig.Set(src)
+					if onLoaded != nil {
+						onLoaded()
+					}
 				}
 			})
 		}
