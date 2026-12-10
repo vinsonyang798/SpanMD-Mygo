@@ -10,6 +10,12 @@ import (
 	"spanmd/internal/automation"
 )
 
+type outlineRowItem struct {
+	Index int
+	Level int
+	Title string
+}
+
 // BuildOutlinePanel mounts the document heading outline drawer under SemanticWorkspaceOutline.
 // Visibility is controlled reactively by m.OutlineOpenSig via ui.Show.
 func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
@@ -84,31 +90,48 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 					style.Grow(1),
 					style.MinHeight(0),
 					style.Width(style.Fill),
-					style.Overflow(style.Scroll),
+					style.Height(style.Fill),
+					style.Overflow(style.Clip),
 					style.Padding(4, 0, 8, 0),
 				).Children(func() {
-				ui.Dynamic(func() {
-					if m.OutlineSig == nil {
-						return
-					}
-					items := m.OutlineSig.Get()
-					if len(items) == 0 {
-						ui.Text("No headings").
-							Style(
-								style.Padding(8, 12, 8, 12),
-								style.Font(th.Typography.ProseFont),
-								style.FontSize(12),
-								style.TextColor(th.MutedText),
-							)
-						return
-					}
-					for i, h := range items {
-						idx := i
-						leftPad := float32(10 + max(0, h.Level-1)*12)
-						title := strings.TrimSpace(h.Title)
-						if title == "" {
-							title = "(untitled)"
+				ui.Show(func() bool {
+					return m.OutlineSig == nil || len(m.OutlineSig.Get()) == 0
+				}, func() {
+					ui.Text("No headings").
+						Style(
+							style.Padding(8, 12, 8, 12),
+							style.Font(th.Typography.ProseFont),
+							style.FontSize(12),
+							style.TextColor(th.MutedText),
+						)
+				})
+				ui.Show(func() bool {
+					return m.OutlineSig != nil && len(m.OutlineSig.Get()) > 0
+				}, func() {
+					ui.List(func() []outlineRowItem {
+						if m.OutlineSig == nil {
+							return nil
 						}
+						items := m.OutlineSig.Get()
+						out := make([]outlineRowItem, 0, len(items))
+						for i, h := range items {
+							title := strings.TrimSpace(h.Title)
+							if title == "" {
+								title = "(untitled)"
+							}
+							out = append(out, outlineRowItem{
+								Index: i,
+								Level: h.Level,
+								Title: title,
+							})
+						}
+						return out
+					}, func(it outlineRowItem) int {
+						return it.Index
+					}, func(it outlineRowItem, _ ui.ListRow) {
+						idx := it.Index
+						leftPad := float32(10 + max(0, it.Level-1)*12)
+						title := it.Title
 
 						ui.ButtonBase().
 							Key(fmt.Sprintf("workspace.outline.item.%d", idx)).
@@ -116,7 +139,8 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 							Label(title).
 							Style(
 								style.Width(style.Fill),
-								style.Padding(6, 10, 6, leftPad),
+								style.Height(28),
+								style.Padding(4, 10, 4, leftPad),
 								style.Justify(style.Start),
 								style.Align(style.Center),
 								style.Cursor(style.CursorPointer),
@@ -149,7 +173,16 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 										}),
 									)
 							})
-					}
+					}).
+						RowHeight(28).
+						Overscan(6).
+						RowStyle(style.Of(style.Padding(0), style.Background(style.Transparent))).
+						Style(
+							style.Grow(1),
+							style.MinHeight(0),
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+						)
 				})
 			})
 		})

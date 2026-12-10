@@ -1,7 +1,7 @@
 ---
 name: spanmd
 description: SpanMD（Go CGO_ENABLED=0 + MyGo 1.0 Native UI）项目知识库。当用户请求：(1) 了解 SpanMD 架构、不变量 I1-I7、包边界或 Phase G1-G4 路线；(2) 查询开发构建、零依赖门禁、spmdctl 自省或 hypruse 验收命令与快捷键；(3) 处理 4 级公式降级、gomathgo/Mermaid 渲染、RenderEngine 契约或 Plan B 触发阈值；(4) 排查 MyGo v1.0.0-beta.10 / gomathgo 已知框架坑（Icon 死锁、currentColor 退黑、Select+Refresh 等）；(5) 查询 Omarchy Wayland / Windows 11 WSL2 / macOS 跨平台规范、内部模块接口或归档 Rust 黄金基线时触发。
-version: "1.0.9"
+version: "1.0.10"
 created_at: "2026-12-10"
 updated_at: "2026-12-10"
 ---
@@ -11,7 +11,7 @@ updated_at: "2026-12-10"
 ## 项目概览
 
 - **项目名称**: SpanMD（主程序 `spanmd`，无头自省 CLI `spmdctl`）
-- **当前阶段**: **Phase G2 Active — PR-01..PR-09 已合入 `master`，推进 PR-10（M3 四模式编辑与双向同步）** —— `PR-01`–`PR-09` 已合入 `master`，当前在 `pr/10-ui-m3-editing-modes` 推进 `Source`、`Split`、`LivePreview`、`Ctrl+B/I/E`、`Ctrl+S` 与脏保护；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
+- **当前阶段**: **Phase G2 Active — PR-01..PR-09 已合入 `master`，`PR-10`（M3 四模式编辑与双向同步）待评审** —— 当前停在分支 `pr/10-ui-m3-editing-modes` Review gate，已落地 `Source`、`Split`、`LivePreview`、`Ctrl+B/I/E`、`Ctrl+Z/Shift+Z`、`Ctrl+S` 与脏保护；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
 - **锁定技术栈**: 纯 Go（`>= 1.27.4`，`CGO_ENABLED=0`）+ `github.com/egoist/mygo@v1.0.0-beta.10`（Native UI / Vulkan / Direct3D / Metal / `ui/editor` / `ui/markdown` / `plugins/automation`）+ `github.com/polestorm/gomathgo@v0.0.0-20261202113617-650a163ea8d8` + `github.com/zkrebbekx/go-mermaid@v0.1.6`（零 WebView、零运行期 JS VM / Wasm）
 - **核心权威文档**: [`AGENTS.md`](../../../AGENTS.md) · [`SPEC-MYGO.md`](../../../docs/spec/SPEC-MYGO.md) · [`PLAN-MYGO.md`](../../../docs/plans/PLAN-MYGO.md) · [`mygo-pure-go-spike-report.md`](../../../docs/research/mygo-pure-go-spike-report.md) · [`archive/rust-gpui/README.md`](../../../archive/rust-gpui/README.md)
 
@@ -29,6 +29,7 @@ updated_at: "2026-12-10"
 
 ## 更新日志
 
+- **v1.0.10 (2026-12-10)**: 完成 `PR-10`（评审门控分支 `pr/10-ui-m3-editing-modes` @ `4a932b2`），落地 M3 四模式编辑器与双向同步：`internal/ui/{source_pane,split_pane,live_preview_pane}.go`、`shell.go` 菜单/Canvas 切换焦点恢复、`actions.go`（`editor.save`/`undo`/`redo`/`bold`/`italic`/`inline_code`/`set_cursor`/`select_range`/`activate_block`/`ime_preedit`/`ime_commit`）与 `ui_m3_test.go`；修复 3 个实机坑位（Pitfall 9 `ui.Row()` 默认居中对齐需改 `Align(Stretch)`+`Height(Fill)` 防止 `0 px` 塌缩；Pitfall 10 `st.CursorPos()`/`Selection()`/`Refresh()` 同步触发 `notifyChanges()` 须在 `m.mu` 锁外读取缓存且禁止按值拷贝 `markdown.Options`；Pitfall 11 超 `64` 块文档在 `ReadPane`/`SplitPane`/`OutlinePanel` 改用 `ui.List` 虚拟化消除 Linux GTK4 `GtkATContext` 销毁 `47.3 s` 卡顿并限制 `LivePreview` `Rect` 窗口 `<= 128` 块）；通过 `./scripts/check-gates.sh` 全 6 项门禁与 `-race`（`bin/spanmd` **`17.63 MiB`**、`bin/spanmd.exe` **`18.42 MiB`**、`bin/spanmd-darwin-arm64` **`16.53 MiB`**、`bin/spmdctl` **`3.30 MiB`**）、Hyprland 实机 M3 验收（Read 只读门卫、Source/Split/LivePreview 全高布局与 3 张视觉截图、`Ctrl+B/Z/Shift+Z/S`、`CRLF` 保真、脏保护、204 KB 文档 30 帧稳态非 GC 中位 **`4.750 ms`**、全输入帧 `<= 8.3 ms`）及 `BenchmarkModeCycleAndEdit200KB` 5 轮中位 **`7.5816 ms/op`**（范围 `7.5425..7.7040 ms/op`，`pprof` 主瓶颈为 `RenderInlineMath` `crypto/sha256.Sum256` `51.93%` cum）。
 - **v1.0.9 (2026-12-10)**: 完成 `PR-09`（评审门控分支 `pr/09-ui-m2-workspace-chrome`），并行落地 `internal/ui/{sidebar,outline_panel,tabs_bar,search_bar}.go`、`tabBook`、`chromeState`、`WatchCoordinator`（干净缓冲区 `EditRemote` 热重载保留本地 Undo、脏缓冲区非破坏告警、`AssetRevSig` 失效触发 `markdown.View` 重绘本地图像）、M2 `Shell` 工具栏与全局/搜索键盘绑定；消除 `m.mu` 持锁期间同步 `Signal.Set` 导致的 `ReadPane.SetMarkdownView` 重入死锁（改用锁外 `collectSignalsAndSnapshotLocked` + `applySignals` 与 `atomic.Pointer`）；通过 `./scripts/check-gates.sh` 全 6 项门禁与 `-race`（三端体积 **`16.30 / 17.06 / 15.30 MiB`**，`spmdctl` **`3.30 MiB`**）、Hyprland 后台实机 M2 全链路验收（21 语义节点非零边界、`ctrl+shift+b/o`、`ctrl+f`/`BackSpace`/`F3`/`Esc` 裁剪、PNG 覆写蓝转橙 `7648` 像素、非 GC 稳态帧中位 **`1.85 ms`** / 最大 `7.8 ms <= 8.3 ms`）及 5 轮基准（500 文件+10k 忽略 **`3.0209 ms/op`**、200 KB 搜索更新 **`2.0330 ms/op <= 5.0 ms`**）。
 - **v1.0.8 (2026-12-10)**: 完成 `PR-07` 合入 `master` (`0bb8d3d`) 并经用户视觉门禁放行合入 `PR-08`（`pr/08-ui-m1-read-shell` @ `16cbe44`），落地 `internal/ui/{typography,theme,editor_controller,render_bridge,actions,workspace_model,read_pane,shell}.go` 与完整 `cmd/spanmd` GUI 壳及 `go mod tidy`；新增 `automation.Bridge.settleMyGo` 隐藏工作区超时降级与 `isSemanticKey` 过滤 `ui.For` 内部键；Hyprland 0.57.2 后台工作区 99 真机实测 `xwayland == false`、`class == "spanmd"`、Vulkan DMA-BUF 稳态无 GC 帧中位 **`0.90 ms`**，三端静态体积 **`15.87 / 16.64 / 14.93 MiB`**。
 - **v1.0.7 (2026-12-10)**: 完成 `PR-06` 视觉门禁批准合入 `master` 并完成 `PR-07`（`pr/07-automation-spmdctl`），落地零 `mygo` 依赖的 `internal/automation/{semantic_ids,protocol,mygo_client,bridge,bootstrap_unix,bootstrap_other}.go`（9 标准 `SemanticId`、23 键精确匹配 Rust `AppStateSnapshot`、双缓冲 `Registry`、`MyGoClient`、`syscall.Exec` 一次性环境变量引导 `MYGO_AUTOMATION`）与完整 `cmd/spmdctl`（`3.30 MiB`）及 `./scripts/verify-spmdctl-live.sh`（CLI 连续 `state`/`bounds` 5 轮中位 **`1.579 / 1.675 ms/op`**）。

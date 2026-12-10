@@ -10,7 +10,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"spanmd/internal/automation"
@@ -134,19 +136,30 @@ type WorkspaceModel struct {
 	TabsSig             *ui.Signal[[]TabItem]
 	WorkspaceRootSig    *ui.Signal[string]
 	AssetRevSig         *ui.Signal[uint64]
+	ActiveBlockSig      *ui.Signal[int]
+	PreviewSyncBlockSig *ui.Signal[int]
+	IMEMarkedTextSig    *ui.Signal[string]
 	ReadScroll          *ui.ScrollState
 
-	mu            sync.Mutex
-	tabs          tabBook
-	chrome        chromeState
-	scrollOffsetY float32
-	lastError     string
-	titleFn       func(string)
-	repaintFn     func()
-	quitFn        func()
-	focusRootFn   func()
-	runOnMainFn   func(func())
-	markdownView  atomic.Pointer[markdown.ViewElement]
+	mu               sync.Mutex
+	tabs             tabBook
+	chrome           chromeState
+	scrollOffsetY    float32
+	lastError        string
+	cursorState      *editor.State
+	cursorPos        editor.Pos
+	cursorSel        editor.Selection
+	activeBlockIdx   *int
+	previewSyncBlock *int
+	imeMarkedText    *string
+	savingPaths      map[string]int
+	projector        doc.LivePreviewProjector
+	titleFn          func(string)
+	repaintFn        func()
+	quitFn           func()
+	focusRootFn      func()
+	runOnMainFn      func(func())
+	markdownView     atomic.Pointer[markdown.ViewElement]
 
 	watchTarget string
 	watchStop   func()
@@ -190,7 +203,12 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		TabsSig:             ui.NewSignalFunc[[]TabItem](nil, slices.Equal),
 		WorkspaceRootSig:    ui.NewSignal(""),
 		AssetRevSig:         ui.NewSignal[uint64](0),
+		ActiveBlockSig:      ui.NewSignal(-1),
+		PreviewSyncBlockSig: ui.NewSignal(-1),
+		IMEMarkedTextSig:    ui.NewSignal(""),
 		ReadScroll:          ui.NewScrollState(),
+		savingPaths:         make(map[string]int),
+		projector:           doc.NewLivePreviewProjector(),
 		tabs: tabBook{
 			order:    []string{WelcomeFileName},
 			sessions: map[string]*doc.DocumentSession{WelcomeFileName: sess},
@@ -404,14 +422,17 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	if existing, ok := m.tabs.sessions[path]; ok && existing != nil {
 		m.tabs.active = path
 		m.Controller.Bind(existing.State)
+		m.resetCursorCacheLocked(existing)
 		m.Bridge.SetDocPath(path)
 		m.lastError = ""
+		m.imeMarkedText = nil
 		m.chrome.activeHeadingIdx = -1
 		if loaded.WorkspaceRoot != "" && m.chrome.workspaceRoot == "" {
 			m.chrome.workspaceRoot = loaded.WorkspaceRoot
 			m.chrome.tree = loaded.Tree
 		}
 		m.recomputeSearchLocked(existing)
+		m.syncModeBlocksOnSwitchLocked(existing, existing.Mode)
 		sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 		m.mu.Unlock()
 
@@ -420,6 +441,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 			titleCb(title)
 		}
 		m.syncWatchTarget()
+		m.syncSignalsOnly()
 		return
 	}
 
@@ -443,8 +465,10 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	m.tabs.sessions[path] = sess
 	m.tabs.active = path
 	m.Controller.Bind(sess.State)
+	m.resetCursorCacheLocked(sess)
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
+	m.imeMarkedText = nil
 	m.chrome.activeHeadingIdx = -1
 	m.scrollOffsetY = 0
 	if loaded.WorkspaceRoot != "" && m.chrome.workspaceRoot != loaded.WorkspaceRoot {
@@ -453,6 +477,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		m.chrome.collapsedDirs = make(map[string]bool)
 	}
 	m.recomputeSearchLocked(sess)
+	m.syncModeBlocksOnSwitchLocked(sess, sess.Mode)
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
@@ -481,6 +506,7 @@ func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 					titleCb(title)
 				}
 				m.syncWatchTarget()
+				m.syncSignalsOnly()
 				return nil
 			}
 			m.mu.Unlock()
@@ -499,11 +525,14 @@ func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 func (m *WorkspaceModel) activateExistingTabLocked(path string, sess *doc.DocumentSession) {
 	m.tabs.active = path
 	m.Controller.Bind(sess.State)
+	m.resetCursorCacheLocked(sess)
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
+	m.imeMarkedText = nil
 	m.chrome.activeHeadingIdx = -1
 	m.scrollOffsetY = 0
 	m.recomputeSearchLocked(sess)
+	m.syncModeBlocksOnSwitchLocked(sess, sess.Mode)
 }
 
 // PrepareReload checks active document state and reads fresh content off the UI thread.
@@ -544,6 +573,7 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 	}
 
 	m.mu.Lock()
+	syncActive := false
 	if sess := m.tabs.sessions[path]; sess != nil {
 		sess.ApplyExternalReload(loaded.RawContent, true)
 		if loaded.Ending != "" {
@@ -552,6 +582,7 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 		if sess == m.activeSessionLocked() {
 			m.lastError = ""
 			m.recomputeSearchLocked(sess)
+			syncActive = true
 		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
@@ -560,6 +591,9 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
+	}
+	if syncActive {
+		m.SyncFromEditor()
 	}
 }
 
@@ -637,6 +671,7 @@ func (m *WorkspaceModel) SelectTabIndex(idx int) bool {
 		titleCb(title)
 	}
 	m.syncWatchTarget()
+	m.syncSignalsOnly()
 	return true
 }
 
@@ -683,6 +718,7 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 		titleCb(title)
 	}
 	m.syncWatchTarget()
+	m.syncSignalsOnly()
 	return true
 }
 
@@ -726,12 +762,19 @@ func (m *WorkspaceModel) resolveTabIndex(arg string) (int, bool) {
 
 // SetMode switches EditorMode and synchronizes title, status, and automation snapshot.
 func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	needRefresh := false
+
 	m.mu.Lock()
 	if sess := m.activeSessionLocked(); sess != nil {
-		if mode == doc.ModeSplit && sess.Mode != doc.ModeSplit {
-			m.chrome.splitPrevMode = sess.Mode
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
+		prevMode := sess.Mode
+		if mode == doc.ModeSplit && prevMode != doc.ModeSplit {
+			m.chrome.splitPrevMode = prevMode
 		}
 		sess.SetMode(mode)
+		m.syncModeBlocksOnSwitchLocked(sess, prevMode)
+		needRefresh = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -739,19 +782,29 @@ func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
+	}
+	if needRefresh {
+		m.Controller.Refresh()
 	}
 }
 
 // CycleMode advances mode through Read -> Source -> Split -> LivePreview -> Read.
 func (m *WorkspaceModel) CycleMode() doc.EditorMode {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	needRefresh := false
+
 	m.mu.Lock()
 	next := doc.ModeRead
 	if sess := m.activeSessionLocked(); sess != nil {
-		next = sess.Mode.Next()
-		if next == doc.ModeSplit && sess.Mode != doc.ModeSplit {
-			m.chrome.splitPrevMode = sess.Mode
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
+		prevMode := sess.Mode
+		next = prevMode.Next()
+		if next == doc.ModeSplit && prevMode != doc.ModeSplit {
+			m.chrome.splitPrevMode = prevMode
 		}
 		sess.SetMode(next)
+		m.syncModeBlocksOnSwitchLocked(sess, prevMode)
+		needRefresh = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -759,26 +812,36 @@ func (m *WorkspaceModel) CycleMode() doc.EditorMode {
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
+	}
+	if needRefresh {
+		m.Controller.Refresh()
 	}
 	return next
 }
 
 // ToggleSplitPane toggles between ModeSplit and the previously active EditorMode (default ModeRead).
 func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	needRefresh := false
+
 	m.mu.Lock()
 	next := doc.ModeSplit
 	if sess := m.activeSessionLocked(); sess != nil {
-		if sess.Mode == doc.ModeSplit {
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
+		prevMode := sess.Mode
+		if prevMode == doc.ModeSplit {
 			prev := m.chrome.splitPrevMode
 			if prev == doc.ModeSplit {
 				prev = doc.ModeRead
 			}
 			next = prev
 		} else {
-			m.chrome.splitPrevMode = sess.Mode
+			m.chrome.splitPrevMode = prevMode
 			next = doc.ModeSplit
 		}
 		sess.SetMode(next)
+		m.syncModeBlocksOnSwitchLocked(sess, prevMode)
+		needRefresh = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -786,6 +849,9 @@ func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
+	}
+	if needRefresh {
+		m.Controller.Refresh()
 	}
 	return next
 }
@@ -920,11 +986,13 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	}
 	m.chrome.searchOpen = true
 	sess := m.activeSessionLocked()
+	var match doc.SearchMatch
+	hasMatch := false
 	if sess != nil && sess.Buffer != nil {
 		m.chrome.search.Update(sess.Buffer.Snapshot(), query, false)
-		if match, ok := m.chrome.search.Current(); ok {
-			m.Controller.SelectAndRefresh(match.Start, match.End)
-			m.Controller.ScrollToLine(match.Line)
+		if cur, ok := m.chrome.search.Current(); ok {
+			match = cur
+			hasMatch = true
 		}
 	} else {
 		m.chrome.search.Clear()
@@ -933,6 +1001,12 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	if hasMatch {
+		m.Controller.SelectAndRefresh(match.Start, match.End)
+		m.Controller.ScrollToLine(match.Line)
+		m.syncSignalsOnly()
+		return
+	}
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
@@ -942,13 +1016,21 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 // SearchNext advances to the next match (wrapping) and selects it via EditorController.
 func (m *WorkspaceModel) SearchNext() {
 	m.mu.Lock()
-	if match, ok := m.chrome.search.Next(); ok {
-		m.Controller.SelectAndRefresh(match.Start, match.End)
-		m.Controller.ScrollToLine(match.Line)
+	var match doc.SearchMatch
+	hasMatch := false
+	if cur, ok := m.chrome.search.Next(); ok {
+		match = cur
+		hasMatch = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	if hasMatch {
+		m.Controller.SelectAndRefresh(match.Start, match.End)
+		m.Controller.ScrollToLine(match.Line)
+		m.syncSignalsOnly()
+		return
+	}
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
@@ -958,13 +1040,21 @@ func (m *WorkspaceModel) SearchNext() {
 // SearchPrev steps to the previous match (wrapping) and selects it via EditorController.
 func (m *WorkspaceModel) SearchPrev() {
 	m.mu.Lock()
-	if match, ok := m.chrome.search.Prev(); ok {
-		m.Controller.SelectAndRefresh(match.Start, match.End)
-		m.Controller.ScrollToLine(match.Line)
+	var match doc.SearchMatch
+	hasMatch := false
+	if cur, ok := m.chrome.search.Prev(); ok {
+		match = cur
+		hasMatch = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	if hasMatch {
+		m.Controller.SelectAndRefresh(match.Start, match.End)
+		m.Controller.ScrollToLine(match.Line)
+		m.syncSignalsOnly()
+		return
+	}
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
@@ -999,30 +1089,28 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	}
 	h := sess.Outline[idx]
 	m.chrome.activeHeadingIdx = idx
-	m.Controller.MoveCaretAndRefresh(h.Start)
-	m.Controller.ScrollToLine(h.Line)
 	mv := m.markdownView.Load()
-	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
-	m.applySignals(sigSnap)
+	m.Controller.MoveCaretAndRefresh(h.Start)
+	m.Controller.ScrollToLine(h.Line)
+	m.SyncFromEditor()
 	if mv != nil {
 		mv.ScrollToAnchor(h.AnchorID)
-	}
-	if titleCb != nil {
-		titleCb(title)
 	}
 	return nil
 }
 
 // OutlineJumpNext jumps to the next outline heading (wrapping around).
 func (m *WorkspaceModel) OutlineJumpNext() bool {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
 	if sess == nil {
 		m.mu.Unlock()
 		return false
 	}
+	m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 	sess.SyncASTIfNeeded()
 	n := len(sess.Outline)
 	if n == 0 {
@@ -1032,7 +1120,8 @@ func (m *WorkspaceModel) OutlineJumpNext() bool {
 	cur := m.chrome.activeHeadingIdx
 	if cur < 0 || cur >= n {
 		if sess.State != nil {
-			cur = sess.OutlineIndexAtByte(sess.State.Selection().Head)
+			_, cachedSel := m.activeCursorLocked(sess)
+			cur = sess.OutlineIndexAtByte(cachedSel.Head)
 		}
 	}
 	next := 0
@@ -1045,12 +1134,14 @@ func (m *WorkspaceModel) OutlineJumpNext() bool {
 
 // OutlineJumpPrev jumps to the previous outline heading (wrapping around).
 func (m *WorkspaceModel) OutlineJumpPrev() bool {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
 	if sess == nil {
 		m.mu.Unlock()
 		return false
 	}
+	m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 	sess.SyncASTIfNeeded()
 	n := len(sess.Outline)
 	if n == 0 {
@@ -1060,7 +1151,8 @@ func (m *WorkspaceModel) OutlineJumpPrev() bool {
 	cur := m.chrome.activeHeadingIdx
 	if cur < 0 || cur >= n {
 		if sess.State != nil {
-			cur = sess.OutlineIndexAtByte(sess.State.Selection().Head)
+			_, cachedSel := m.activeCursorLocked(sess)
+			cur = sess.OutlineIndexAtByte(cachedSel.Head)
 		}
 	}
 	prev := n - 1
@@ -1213,7 +1305,8 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 							curSess.LineEnding = string(ending)
 						}
 						var repaintCb func()
-						if changed && evPath == m.tabs.active {
+						syncActive := changed && evPath == m.tabs.active
+						if syncActive {
 							m.lastError = ""
 							m.recomputeSearchLocked(curSess)
 							repaintCb = m.repaintFn
@@ -1225,30 +1318,40 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 						if titleCb != nil {
 							titleCb(title)
 						}
+						if syncActive {
+							m.SyncFromEditor()
+						}
 						if repaintCb != nil {
 							repaintCb()
 						}
 					})
 				}
-			} else if isActive && watchCtx.Err() == nil {
-				m.runOnMain(func() {
-					m.mu.Lock()
-					if m.watchGen != gen {
-						m.mu.Unlock()
-						return
-					}
-					if curSess := m.tabs.sessions[evPath]; curSess != nil && curSess.Dirty && evPath == m.tabs.active {
-						m.lastError = "file changed on disk while buffer has unsaved changes"
-						sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
-						m.mu.Unlock()
-						m.applySignals(sigSnap)
-						if titleCb != nil {
-							titleCb(title)
+			} else if isActive && watchCtx.Err() == nil && !m.isSavingPath(evPath) {
+				raw, _, _, readErr := m.fs.ReadDocument(watchCtx, evPath)
+				if readErr == nil && watchCtx.Err() == nil {
+					m.runOnMain(func() {
+						m.mu.Lock()
+						if m.watchGen != gen || m.isSavingPathLocked(evPath) {
+							m.mu.Unlock()
+							return
 						}
-						return
-					}
-					m.mu.Unlock()
-				})
+						if curSess := m.tabs.sessions[evPath]; curSess != nil && curSess.Dirty && evPath == m.tabs.active {
+							if raw == curSess.SerializedString() {
+								m.mu.Unlock()
+								return
+							}
+							m.lastError = "file changed on disk while buffer has unsaved changes"
+							sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+							m.mu.Unlock()
+							m.applySignals(sigSnap)
+							if titleCb != nil {
+								titleCb(title)
+							}
+							return
+						}
+						m.mu.Unlock()
+					})
+				}
 			}
 		}
 
@@ -1304,9 +1407,657 @@ func isWatchedAssetExt(ext string) bool {
 	}
 }
 
+// ActiveSession returns the currently active DocumentSession, if any.
+func (m *WorkspaceModel) ActiveSession() *doc.DocumentSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeSessionLocked()
+}
+
+// Projector returns the workspace LivePreviewProjector.
+func (m *WorkspaceModel) Projector() doc.LivePreviewProjector {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.projector == nil {
+		m.projector = doc.NewLivePreviewProjector()
+	}
+	return m.projector
+}
+
+// ConfigureEditorState applies SpanMD theme, typography, wrap, ReadOnly, and
+// OnInput shortcut interception (before editor DefaultBindings) to sess.State.
+func (m *WorkspaceModel) ConfigureEditorState(sess *doc.DocumentSession, dispatch func(string)) {
+	if sess == nil || sess.State == nil {
+		return
+	}
+	if dispatch == nil {
+		dispatch = func(action string) {
+			_, _ = m.Dispatch(context.Background(), action)
+		}
+	}
+	sess.State.Theme = m.Theme.EditorTheme()
+	sess.State.Font = editor.Font{
+		Family: m.Theme.Typography.MonoFont,
+		Size:   m.Theme.Typography.CodeFontSize,
+	}
+	sess.State.SoftWrap = true
+	sess.State.NoScrollPastEnd = true
+	sess.State.ReadOnly = !sess.Mode.IsEditable()
+	sess.State.OnInput = func(ev editor.InputEvent) bool {
+		if action, ok := matchEditorShortcut(ev); ok {
+			dispatch(action)
+			return true
+		}
+		return false
+	}
+}
+
+func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
+	if ev.Kind != editor.InputKeyDown {
+		return "", false
+	}
+	switch ev.Mods {
+	case ui.Cmd:
+		switch ev.Key {
+		case ui.KeyB:
+			return ActionEditorBold, true
+		case ui.KeyI:
+			return ActionEditorItalic, true
+		case ui.KeyE:
+			return ActionEditorCode, true
+		case ui.KeyS:
+			return ActionEditorSave, true
+		case ui.KeyF:
+			return ActionSearchFind, true
+		case ui.Key1:
+			return ActionModeRead, true
+		case ui.Key2:
+			return ActionModeSource, true
+		case ui.Key3:
+			return ActionModeSplit, true
+		case ui.Key4:
+			return ActionModeLivePreview, true
+		case ui.KeyBackslash:
+			return ActionToggleSplitPane, true
+		case ui.KeyW:
+			return ActionTabsClose, true
+		case ui.KeyR:
+			return ActionReloadDocument, true
+		}
+	case ui.Cmd | ui.Shift:
+		switch ev.Key {
+		case ui.KeyE:
+			return ActionCycleMode, true
+		case ui.KeyB:
+			return ActionToggleSidebar, true
+		case ui.KeyO:
+			return ActionToggleOutline, true
+		case ui.KeyR:
+			return ActionForceRepaint, true
+		}
+	case 0:
+		if ev.Key == ui.KeyF3 {
+			return ActionSearchNext, true
+		}
+	case ui.Shift:
+		if ev.Key == ui.KeyF3 {
+			return ActionSearchPrev, true
+		}
+	case ui.Alt:
+		switch ev.Key {
+		case ui.KeyDown:
+			return ActionOutlineJumpNext, true
+		case ui.KeyUp:
+			return ActionOutlineJumpPrev, true
+		}
+	case ui.Ctrl:
+		if ev.Key == ui.KeyTab {
+			return ActionTabsNext, true
+		}
+	case ui.Ctrl | ui.Shift:
+		if ev.Key == ui.KeyTab {
+			return ActionTabsPrev, true
+		}
+	}
+	return "", false
+}
+
+// LivePreviewRenderHooks builds doc.RenderHooks wired to RenderBridge and WorkspaceModel edits.
+func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx float32) doc.RenderHooks {
+	if tableWidthPx <= 0 {
+		tableWidthPx = doc.DefaultTableWidthPx
+	}
+	return doc.RenderHooks{
+		BaseFontSize:   m.Theme.Typography.BaseFontSize,
+		CodeFontFamily: m.Theme.Typography.MonoFont,
+		TableWidthPx:   tableWidthPx,
+		Dark:           m.Theme.Dark,
+		OnToggleTask: func(start, end int, nextText string) {
+			m.mu.Lock()
+			sess := m.activeSessionLocked()
+			if sess == nil || !sess.Mode.IsEditable() {
+				m.mu.Unlock()
+				return
+			}
+			applied := sess.ApplyEdit(start, end, nextText)
+			m.mu.Unlock()
+			if applied {
+				m.Controller.Refresh()
+				m.SyncFromEditor()
+			}
+		},
+		RenderMath: func(tex string) {
+			if m.Bridge != nil {
+				m.Bridge.BuildDisplayMathBlock(ctx, tex)
+			}
+		},
+		RenderMermaid: func(src string) {
+			if m.Bridge != nil {
+				m.Bridge.BuildMermaidBlock(src)
+			}
+		},
+		RenderInlineMath: func(tex string, size float32) (float32, func(e ui.Element, r editor.Replacement)) {
+			if m.Bridge == nil {
+				return 0, nil
+			}
+			obj, ok := m.Bridge.RenderInlineMath(ctx, tex, size)
+			if !ok || obj.Draw == nil || obj.Width <= 0 {
+				return 0, nil
+			}
+			return obj.Width, func(e ui.Element, _ editor.Replacement) {
+				// Invariant I6: obj.Draw paints via p.Image, NEVER ui.Icon/p.Icon.
+				e.Style(style.Width(style.Fill), style.Height(style.Fill)).
+					Draw(func(p *ui.Painter, rect ui.Rect) {
+						obj.Draw(p, rect)
+					})
+			}
+		},
+	}
+}
+
+// SyncFromEditor synchronizes AST, active/sync block indices, reactive signals,
+// automation snapshot, and window title after an editor buffer or cursor change.
+func (m *WorkspaceModel) SyncFromEditor() {
+	m.syncEditorState(true)
+}
+
+func (m *WorkspaceModel) syncSignalsOnly() {
+	m.syncEditorState(false)
+}
+
+func (m *WorkspaceModel) readActiveCursorOutsideLock() (*editor.State, editor.Pos, editor.Selection, bool) {
+	m.mu.Lock()
+	var st *editor.State
+	if sess := m.activeSessionLocked(); sess != nil {
+		st = sess.State
+	}
+	m.mu.Unlock()
+	if st == nil {
+		return nil, editor.Pos{}, editor.Selection{}, false
+	}
+	return st, st.CursorPos(), st.Selection(), true
+}
+
+func (m *WorkspaceModel) storeCursorCacheLocked(sess *doc.DocumentSession, st *editor.State, pos editor.Pos, sel editor.Selection, ok bool) {
+	if !ok || sess == nil || sess.State == nil {
+		if sess == nil || sess.State == nil {
+			m.cursorState = nil
+			m.cursorPos = editor.Pos{}
+			m.cursorSel = editor.Selection{}
+		}
+		return
+	}
+	if sess.State == st {
+		m.cursorState = st
+		m.cursorPos = pos
+		m.cursorSel = sel
+	}
+}
+
+func (m *WorkspaceModel) resetCursorCacheLocked(sess *doc.DocumentSession) {
+	if sess == nil || sess.State == nil {
+		m.cursorState = nil
+		m.cursorPos = editor.Pos{}
+		m.cursorSel = editor.Selection{}
+		return
+	}
+	if m.cursorState != sess.State {
+		m.cursorState = sess.State
+		m.cursorPos = editor.Pos{}
+		m.cursorSel = editor.Selection{}
+	}
+}
+
+func (m *WorkspaceModel) activeCursorLocked(sess *doc.DocumentSession) (editor.Pos, editor.Selection) {
+	if sess == nil || sess.State == nil || m.cursorState != sess.State {
+		return editor.Pos{}, editor.Selection{}
+	}
+	return m.cursorPos, m.cursorSel
+}
+
+func (m *WorkspaceModel) syncEditorState(allowRecomputeSearch bool) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+
+	m.mu.Lock()
+	if sess := m.activeSessionLocked(); sess != nil {
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
+		astChanged := sess.SyncASTIfNeeded()
+		if allowRecomputeSearch && astChanged {
+			m.recomputeSearchLocked(sess)
+		}
+		m.syncBlocksFromCursorLocked(sess)
+	} else {
+		m.cursorState = nil
+		m.cursorPos = editor.Pos{}
+		m.cursorSel = editor.Selection{}
+		m.activeBlockIdx = nil
+		m.previewSyncBlock = nil
+	}
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+}
+
+// RecordPreviewBlockBounds publishes element bounds into the automation registry.
+func (m *WorkspaceModel) RecordPreviewBlockBounds(recs []automation.ElementRecord) {
+	if m.registry != nil {
+		m.registry.ReplaceBounds(recs)
+	}
+}
+
+// ClearPreviewBlockBounds clears published bounds from the automation registry.
+func (m *WorkspaceModel) ClearPreviewBlockBounds() {
+	if m.registry != nil {
+		m.registry.ReplaceBounds(nil)
+	}
+}
+
+func lineEndingFromString(s string) spanfs.LineEnding {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "CRLF":
+		return spanfs.LineEndingCRLF
+	case "MIXED":
+		return spanfs.LineEndingMixed
+	default:
+		return spanfs.LineEndingLF
+	}
+}
+
+func (m *WorkspaceModel) isSavingPathLocked(path string) bool {
+	return m.savingPaths != nil && m.savingPaths[path] > 0
+}
+
+func (m *WorkspaceModel) isSavingPath(path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.isSavingPathLocked(path)
+}
+
+// PrepareSave snapshots the active document's serialized bytes and line ending (Invariant I2)
+// and marks the path as in-flight so WatchCoordinator suppresses self-triggered dirty warnings.
+func (m *WorkspaceModel) PrepareSave() (path, content string, ending spanfs.LineEnding, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.FilePath == "" || sess.FilePath == WelcomeFileName {
+		return "", "", "", false
+	}
+	path = sess.FilePath
+	content = sess.SerializedString()
+	ending = lineEndingFromString(sess.LineEnding)
+	if m.savingPaths == nil {
+		m.savingPaths = make(map[string]int)
+	}
+	m.savingPaths[path]++
+	return path, content, ending, true
+}
+
+// CompleteSave finalizes an in-flight async save on the UI thread, clearing Dirty/lastError
+// on success or recording writeErr without mutating buffer content.
+func (m *WorkspaceModel) CompleteSave(path string, writeErr error) {
+	m.mu.Lock()
+	if m.savingPaths != nil && path != "" {
+		if c := m.savingPaths[path]; c <= 1 {
+			delete(m.savingPaths, path)
+		} else {
+			m.savingPaths[path] = c - 1
+		}
+	}
+	if writeErr != nil {
+		m.mu.Unlock()
+		m.RecordError(writeErr.Error())
+		return
+	}
+	if sess := m.tabs.sessions[path]; sess != nil {
+		sess.MarkSaved()
+		m.lastError = ""
+	}
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+}
+
+// SaveCurrent persists the active disk document through WorkspaceFs preserving line endings (Invariant I2).
+func (m *WorkspaceModel) SaveCurrent(ctx context.Context) error {
+	path, content, ending, ok := m.PrepareSave()
+	if !ok {
+		return nil
+	}
+	if m.fs == nil {
+		err := fmt.Errorf("workspace filesystem unavailable")
+		m.CompleteSave(path, err)
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	err := m.fs.WriteDocument(ctx, path, content, ending)
+	m.CompleteSave(path, err)
+	return err
+}
+
+func (m *WorkspaceModel) formatInline(toggle func(s *doc.DocumentSession, start, end int) (int, int, bool)) bool {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil || !sess.Mode.IsEditable() || !hasCursor {
+		m.mu.Unlock()
+		return false
+	}
+	m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
+	_, cachedSel := m.activeCursorLocked(sess)
+	ns, ne, changed := toggle(sess, cachedSel.Start(), cachedSel.End())
+	m.mu.Unlock()
+	if changed {
+		m.Controller.SelectAndRefresh(ns, ne)
+		m.SyncFromEditor()
+	}
+	return changed
+}
+
+// FormatBold toggles Markdown bold (`**...**`) around the active editor selection.
+func (m *WorkspaceModel) FormatBold() bool {
+	return m.formatInline((*doc.DocumentSession).ToggleBold)
+}
+
+// FormatItalic toggles Markdown italic (`*...*`) around the active editor selection.
+func (m *WorkspaceModel) FormatItalic() bool {
+	return m.formatInline((*doc.DocumentSession).ToggleItalic)
+}
+
+// FormatInlineCode toggles Markdown inline code ("`...`") around the active editor selection.
+func (m *WorkspaceModel) FormatInlineCode() bool {
+	return m.formatInline((*doc.DocumentSession).ToggleInlineCode)
+}
+
+// Undo reverts the latest edit transaction in the active editable document.
+func (m *WorkspaceModel) Undo() bool {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return false
+	}
+	ok := sess.Undo()
+	m.mu.Unlock()
+	if ok {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ok
+}
+
+// Redo reapplies the last undone edit transaction in the active editable document.
+func (m *WorkspaceModel) Redo() bool {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return false
+	}
+	ok := sess.Redo()
+	m.mu.Unlock()
+	if ok {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ok
+}
+
+// InsertText inserts text at the active editor selection when in an editable mode.
+func (m *WorkspaceModel) InsertText(text string) bool {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return false
+	}
+	st := sess.State
+	buf := sess.Buffer
+	var beforeVer uint64
+	if buf != nil {
+		beforeVer = buf.Version()
+	}
+	m.mu.Unlock()
+
+	st.Insert(text)
+	changed := buf != nil && buf.Version() != beforeVer
+	if changed || text != "" {
+		m.SyncFromEditor()
+	}
+	return changed
+}
+
+// SetCursorByte moves the primary caret to clamped byte offset off via EditorController.
+func (m *WorkspaceModel) SetCursorByte(off int) bool {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil {
+		m.mu.Unlock()
+		return false
+	}
+	clamped := sess.ClampByte(off)
+	m.mu.Unlock()
+
+	m.Controller.MoveCaretAndRefresh(clamped)
+	m.SyncFromEditor()
+	return true
+}
+
+// SelectByteRange selects [start, end) clamped to UTF-8 boundaries via EditorController.
+func (m *WorkspaceModel) SelectByteRange(start, end int) bool {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil {
+		m.mu.Unlock()
+		return false
+	}
+	s := sess.ClampByte(start)
+	e := sess.ClampByte(end)
+	m.mu.Unlock()
+
+	m.Controller.SelectAndRefresh(s, e)
+	m.SyncFromEditor()
+	return true
+}
+
+// ActivateBlock moves the caret to top-level block idx and updates active/sync block tracking.
+func (m *WorkspaceModel) ActivateBlock(idx int) error {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("no active document")
+	}
+	sess.SyncASTIfNeeded()
+	targetByte, ok := sess.ActivateBlock(idx)
+	if !ok {
+		n := sess.BlockCount()
+		m.mu.Unlock()
+		return fmt.Errorf("block index %d out of range (len=%d)", idx, n)
+	}
+	line := sess.LineForBlockIndex(idx)
+	m.mu.Unlock()
+
+	m.Controller.MoveCaretAndRefresh(targetByte)
+	m.Controller.ScrollToLine(line)
+
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+
+	m.mu.Lock()
+	if cur := m.activeSessionLocked(); cur == sess {
+		m.storeCursorCacheLocked(cur, st, pos, sel, hasCursor)
+		switch sess.Mode {
+		case doc.ModeLivePreview:
+			m.activeBlockIdx = intPtr(idx)
+		case doc.ModeSplit:
+			m.activeBlockIdx = nil
+			m.previewSyncBlock = intPtr(idx)
+		default:
+			m.activeBlockIdx = nil
+			m.previewSyncBlock = nil
+		}
+	}
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+	return nil
+}
+
+// SetIMEPreedit records active IME composition preedit text without modifying the buffer.
+func (m *WorkspaceModel) SetIMEPreedit(text string) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	m.mu.Lock()
+	m.storeCursorCacheLocked(m.activeSessionLocked(), st, pos, sel, hasCursor)
+	if text == "" {
+		m.imeMarkedText = nil
+	} else {
+		cp := text
+		m.imeMarkedText = &cp
+	}
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+}
+
+// CommitIME clears IME preedit state and inserts text into the active editable buffer.
+func (m *WorkspaceModel) CommitIME(text string) bool {
+	m.mu.Lock()
+	m.imeMarkedText = nil
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.State == nil || !sess.Mode.IsEditable() {
+		sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+		m.mu.Unlock()
+		m.applySignals(sigSnap)
+		if titleCb != nil {
+			titleCb(title)
+		}
+		return false
+	}
+	st := sess.State
+	buf := sess.Buffer
+	var beforeVer uint64
+	if buf != nil {
+		beforeVer = buf.Version()
+	}
+	m.mu.Unlock()
+
+	if text != "" {
+		st.Insert(text)
+	}
+	changed := buf != nil && buf.Version() != beforeVer
+	m.SyncFromEditor()
+	return changed
+}
+
+func intPtr(v int) *int {
+	return &v
+}
+
+func (m *WorkspaceModel) syncModeBlocksOnSwitchLocked(sess *doc.DocumentSession, prevMode doc.EditorMode) {
+	if sess == nil {
+		m.activeBlockIdx = nil
+		m.previewSyncBlock = nil
+		return
+	}
+	sess.SyncASTIfNeeded()
+	_, sel := m.activeCursorLocked(sess)
+	head := sess.ClampByte(sel.Head)
+	switch sess.Mode {
+	case doc.ModeLivePreview:
+		if bi, ok := sess.BlockIndexForByte(head); ok {
+			m.activeBlockIdx = intPtr(bi)
+		} else {
+			m.activeBlockIdx = nil
+		}
+		if prevMode != doc.ModeSplit || m.previewSyncBlock == nil || *m.previewSyncBlock < 0 || *m.previewSyncBlock >= sess.BlockCount() {
+			m.previewSyncBlock = nil
+		}
+	case doc.ModeSplit:
+		m.activeBlockIdx = nil
+		if bi, ok := sess.BlockIndexForByte(head); ok {
+			m.previewSyncBlock = intPtr(bi)
+		} else {
+			m.previewSyncBlock = nil
+		}
+	default:
+		m.activeBlockIdx = nil
+		m.previewSyncBlock = nil
+	}
+}
+
+func (m *WorkspaceModel) syncBlocksFromCursorLocked(sess *doc.DocumentSession) {
+	if sess == nil {
+		m.activeBlockIdx = nil
+		m.previewSyncBlock = nil
+		return
+	}
+	_, sel := m.activeCursorLocked(sess)
+	head := sess.ClampByte(sel.Head)
+	switch sess.Mode {
+	case doc.ModeLivePreview:
+		if bi, ok := sess.BlockIndexForByte(head); ok {
+			m.activeBlockIdx = intPtr(bi)
+		} else {
+			m.activeBlockIdx = nil
+		}
+		if m.previewSyncBlock != nil && (*m.previewSyncBlock < 0 || *m.previewSyncBlock >= sess.BlockCount()) {
+			m.previewSyncBlock = nil
+		}
+	case doc.ModeSplit:
+		m.activeBlockIdx = nil
+		if bi, ok := sess.BlockIndexForByte(head); ok {
+			m.previewSyncBlock = intPtr(bi)
+		} else {
+			m.previewSyncBlock = nil
+		}
+	default:
+		m.activeBlockIdx = nil
+		m.previewSyncBlock = nil
+	}
+}
+
 // RecordError updates last_error in signals and Registry without flipping Dirty.
 func (m *WorkspaceModel) RecordError(msg string) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
+	m.storeCursorCacheLocked(m.activeSessionLocked(), st, pos, sel, hasCursor)
 	m.lastError = msg
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -1318,8 +2069,10 @@ func (m *WorkspaceModel) RecordError(msg string) {
 
 // SyncSnapshot pushes all 23 canonical fields to automation.Registry and returns the snapshot.
 func (m *WorkspaceModel) SyncSnapshot() automation.AppStateSnapshot {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.storeCursorCacheLocked(m.activeSessionLocked(), st, pos, sel, hasCursor)
 	return m.buildAndPublishSnapshotLocked()
 }
 
@@ -1341,10 +2094,25 @@ type signalSnapshot struct {
 	workspaceRoot    string
 	treeRows         []SidebarRow
 	tabs             []TabItem
+	activeBlockIdx   int
+	previewSyncBlock int
+	imeMarkedText    string
 }
 
 func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, string, func(string)) {
 	snap := m.buildAndPublishSnapshotLocked()
+	activeBlock := -1
+	if snap.ActiveBlockIndex != nil {
+		activeBlock = *snap.ActiveBlockIndex
+	}
+	previewSync := -1
+	if snap.PreviewSyncBlock != nil {
+		previewSync = *snap.PreviewSyncBlock
+	}
+	imeText := ""
+	if snap.IMEMarkedText != nil {
+		imeText = *snap.IMEMarkedText
+	}
 	out := signalSnapshot{
 		title:            snap.WindowTitle,
 		lastError:        m.lastError,
@@ -1357,6 +2125,9 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 		workspaceRoot:    m.chrome.workspaceRoot,
 		treeRows:         flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs),
 		tabs:             m.buildTabItemsLocked(),
+		activeBlockIdx:   activeBlock,
+		previewSyncBlock: previewSync,
+		imeMarkedText:    imeText,
 	}
 	if sess := m.activeSessionLocked(); sess != nil {
 		out.hasSess = true
@@ -1392,6 +2163,9 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 	m.WorkspaceRootSig.Set(s.workspaceRoot)
 	m.TreeSig.Set(s.treeRows)
 	m.TabsSig.Set(s.tabs)
+	m.ActiveBlockSig.Set(s.activeBlockIdx)
+	m.PreviewSyncBlockSig.Set(s.previewSyncBlock)
+	m.IMEMarkedTextSig.Set(s.imeMarkedText)
 }
 
 func (m *WorkspaceModel) buildTabItemsLocked() []TabItem {
@@ -1477,10 +2251,9 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 			snap.CanRedo = sess.Buffer.CanRedo()
 		}
 		if sess.State != nil {
-			pos := sess.State.CursorPos()
+			pos, sel := m.activeCursorLocked(sess)
 			snap.CursorLine = pos.Line
 			snap.CursorCol = pos.Col
-			sel := sess.State.Selection()
 			if sel.Head >= sel.Anchor {
 				snap.SelectionLen = sel.Head - sel.Anchor
 			} else {
@@ -1504,6 +2277,18 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 		errCopy := m.lastError
 		snap.LastError = &errCopy
 	}
+	if m.activeBlockIdx != nil {
+		v := *m.activeBlockIdx
+		snap.ActiveBlockIndex = &v
+	}
+	if m.previewSyncBlock != nil {
+		v := *m.previewSyncBlock
+		snap.PreviewSyncBlock = &v
+	}
+	if m.imeMarkedText != nil {
+		v := *m.imeMarkedText
+		snap.IMEMarkedText = &v
+	}
 	if m.registry != nil {
 		m.registry.SetState(snap)
 		snap.FrameSeq = m.registry.Snapshot().FrameSeq
@@ -1513,7 +2298,20 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 
 // Dispatch executes a named SpanMD or IPC automation action synchronously on the active thread.
 func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, error) {
-	if strings.HasPrefix(action, ActionSearchQueryPrefix) {
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty action")
+	}
+
+	if IsMutationAction(action) && m.Mode() == doc.ModeRead {
+		msg := "cannot mutate document in Read mode; switch to Source, Split, or LivePreview"
+		m.RecordError(msg)
+		return nil, fmt.Errorf("%s", msg)
+	}
+
+	// Preserve exact leading/trailing spaces for text/query payloads.
+	switch {
+	case strings.HasPrefix(action, ActionSearchQueryPrefix):
 		query := strings.TrimPrefix(action, ActionSearchQueryPrefix)
 		m.UpdateSearchQuery(query)
 		snap := m.SyncSnapshot()
@@ -1524,17 +2322,40 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"match_count":  snap.SearchMatchCount,
 			"active_match": snap.SearchActiveMatch,
 		}, nil
-	}
 
-	trimmed := strings.TrimSpace(action)
-	if trimmed == "" {
-		return nil, fmt.Errorf("empty action")
-	}
+	case strings.HasPrefix(action, ActionEditorInsertPrefix):
+		payload := strings.TrimPrefix(action, ActionEditorInsertPrefix)
+		changed := m.InsertText(payload)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":  action,
+			"inserted":    payload,
+			"changed":     changed,
+			"dirty":       snap.Dirty,
+			"cursor_line": snap.CursorLine,
+			"cursor_col":  snap.CursorCol,
+		}, nil
 
-	if IsMutationAction(trimmed) && m.Mode() == doc.ModeRead {
-		msg := "cannot mutate document in Read mode; switch to Source, Split, or LivePreview"
-		m.RecordError(msg)
-		return nil, fmt.Errorf("%s", msg)
+	case strings.HasPrefix(action, ActionEditorIMEPreeditPrefix):
+		payload := strings.TrimPrefix(action, ActionEditorIMEPreeditPrefix)
+		m.SetIMEPreedit(payload)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":      action,
+			"ime_marked_text": snap.IMEMarkedText,
+		}, nil
+
+	case strings.HasPrefix(action, ActionEditorIMECommitPrefix):
+		payload := strings.TrimPrefix(action, ActionEditorIMECommitPrefix)
+		committed := m.CommitIME(payload)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":      action,
+			"committed":       payload,
+			"changed":         committed,
+			"ime_marked_text": snap.IMEMarkedText,
+			"dirty":           snap.Dirty,
+		}, nil
 	}
 
 	switch {
@@ -1676,6 +2497,123 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			return nil, err
 		}
 		return map[string]any{"dispatched": trimmed, "jumped_to_outline": idx}, nil
+
+	case trimmed == ActionEditorSave:
+		if err := m.SaveCurrent(ctx); err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"saved":      true,
+			"dirty":      snap.Dirty,
+		}, nil
+
+	case trimmed == ActionEditorUndo:
+		ok := m.Undo()
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"undone":     ok,
+			"dirty":      snap.Dirty,
+			"can_undo":   snap.CanUndo,
+			"can_redo":   snap.CanRedo,
+		}, nil
+
+	case trimmed == ActionEditorRedo:
+		ok := m.Redo()
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"redone":     ok,
+			"dirty":      snap.Dirty,
+			"can_undo":   snap.CanUndo,
+			"can_redo":   snap.CanRedo,
+		}, nil
+
+	case trimmed == ActionEditorBold:
+		changed := m.FormatBold()
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"changed":    changed,
+			"dirty":      snap.Dirty,
+		}, nil
+
+	case trimmed == ActionEditorItalic:
+		changed := m.FormatItalic()
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"changed":    changed,
+			"dirty":      snap.Dirty,
+		}, nil
+
+	case trimmed == ActionEditorCode:
+		changed := m.FormatInlineCode()
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": trimmed,
+			"changed":    changed,
+			"dirty":      snap.Dirty,
+		}, nil
+
+	case strings.HasPrefix(trimmed, ActionEditorSetCursorPrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorSetCursorPrefix))
+		off, err := strconv.Atoi(arg)
+		if err != nil || off < 0 {
+			return nil, fmt.Errorf("invalid cursor byte offset %q", arg)
+		}
+		ok := m.SetCursorByte(off)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":         trimmed,
+			"moved":              ok,
+			"cursor_line":        snap.CursorLine,
+			"cursor_col":         snap.CursorCol,
+			"active_block_index": snap.ActiveBlockIndex,
+			"preview_sync_block": snap.PreviewSyncBlock,
+		}, nil
+
+	case strings.HasPrefix(trimmed, ActionEditorSelectRangePrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorSelectRangePrefix))
+		startStr, endStr, found := strings.Cut(arg, ":")
+		if !found {
+			return nil, fmt.Errorf("expected start:end range, got: %q", arg)
+		}
+		start, err1 := strconv.Atoi(strings.TrimSpace(startStr))
+		end, err2 := strconv.Atoi(strings.TrimSpace(endStr))
+		if err1 != nil || err2 != nil || start < 0 || end < 0 {
+			return nil, fmt.Errorf("invalid selection range %q", arg)
+		}
+		ok := m.SelectByteRange(start, end)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":    trimmed,
+			"selected":      ok,
+			"selection_len": snap.SelectionLen,
+			"cursor_line":   snap.CursorLine,
+			"cursor_col":    snap.CursorCol,
+		}, nil
+
+	case strings.HasPrefix(trimmed, ActionEditorActivateBlockPrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorActivateBlockPrefix))
+		idx, err := strconv.Atoi(arg)
+		if err != nil || idx < 0 {
+			return nil, fmt.Errorf("invalid block index %q", arg)
+		}
+		if err := m.ActivateBlock(idx); err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":         trimmed,
+			"block_index":        idx,
+			"active_block_index": snap.ActiveBlockIndex,
+			"preview_sync_block": snap.PreviewSyncBlock,
+			"cursor_line":        snap.CursorLine,
+			"cursor_col":         snap.CursorCol,
+		}, nil
 
 	case trimmed == ActionReloadDocument:
 		if err := m.ReloadCurrent(ctx); err != nil {

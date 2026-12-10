@@ -54,6 +54,21 @@
 - **触发条件**：向含混合行尾的 `editor.Buffer` 用 `EditRemote` 提交跨完整行尾（包含 `\r\n` + 后面 `\n` 行）的整行替换时，`lineEnds.made()`（`ui/editor/lineends.go:133`）会忽略 `own` 而读取 `e.at(endLine)`。
 - **强制规避**：外部热重载diff切片对含尾换行的替换块收敛至末换行符之前（`endOff--` 并剥离替换末行尾符），避免跨越邻行尾；写盘一律调 `SerializedBytes()`/`Buffer.WriteTo`，`MIXED` 文件未修改行严格保持原始换行字节。
 
+### Pitfall 9：`ui.Row()` 默认 `Align(Center)` 导致零固有高 `editor.View` 塌缩为空白画布
+- **触发条件**：将 `editor.View(st)` 放在 `ui.Row()` 内的画布列中而未显式设置 `style.Align(style.Stretch)` 与 `style.Height(style.Fill)` 时（`mygo@v1.0.0-beta.10/ui/engine.go:2004` 默认 `Align(Center)`）。
+- **一手根因**：`editor.View` 的固有测量高度为 `0 px`，在 `Align(Center)` 父容器下不会纵向拉伸，`Source`/`LivePreview` 塌缩为 `0 px` 全黑空白，`Split` 则按右侧 Markdown 实际高度居中浮空。
+- **强制规避**：`Shell` 主工作区 `ui.Row()` 必须设置 `style.Align(style.Stretch)`，且 `SemanticEditorCanvas`、`SemanticEditorSourcePane`、`SemanticEditorActiveBlock` 及各 `editor.View(st)` 均须声明 `style.Height(style.Fill)`；由 `TestM3PanesFillCanvasHeightTopAligned` 锁定回归断言（`Bounds.H >= 500 && Bounds.Y <= 120`）。
+
+### Pitfall 10：`st.CursorPos()`/`Selection()`/`Refresh()` 持锁重入死锁与 `markdown.Options` 锁值拷贝
+- **触发条件**：在持有 `WorkspaceModel.mu` 时调用 `sess.State.CursorPos()`/`Selection()`/`Controller.Refresh()`，或在构造分块渲染配置时按值拷贝 `*mdOpts`（`cp := *mdOpts`）。
+- **一手根因**：`mygo/ui/editor/state.go:314-350` 中 `CursorPos()`/`Selection()` 会先调 `st.ensure()` → `ed.notifyChanges()`，同步触发 `ui.WatchFunc` 里的 `m.SyncFromEditor()` 再抢 `m.mu` 形成自死锁；同时 `markdown.Options` 内嵌 `sync.Map`（含 `sync.noCopy`），按值拷贝触发 `go vet` `copylocks` 报错。
+- **强制规避**：一律在释放 `m.mu` 之前通过 `readActiveCursorOutsideLock()` 采样 `CursorPos`/`Selection` 并缓存至 `cursorPos`/`cursorSel`，锁内只读 `activeCursorLocked(sess)`；`Controller.Refresh()` 一律放锁外执行；直接原地修改新分配的 `*markdown.Options` 指针字段，禁止解引用拷贝。
+
+### Pitfall 11：Linux GTK4 `GtkATContext` 销毁风暴使 200 KB 非虚拟化预览卡顿 `47 s`
+- **触发条件**：超过 `64` 块的文档直接挂载全量 `markdown.View` 或循环展开 1,800 行 `OutlinePanel` 按钮，且放在无界 `Overflow(Scroll)` 内并在 `ui.Dynamic` 顶部读取 `ContentSig.Get()`。
+- **一手根因**：`mygo/internal/linux/surface_access.go:795` 为每个挂载的 `ui.Element` 创建 `GtkATContext`（`accessNode`）；每次模式切换或按键重建并卸载 ~29,000 个元素时，`g_object_run_dispose` 与 AT-SPI 同步注销在 GTK 主线程累积耗时 **`47,296.7 ms`**。
+- **强制规避**：`ReadPane`、`SplitPane`（`len(spans) > splitPerBlockThreshold`，当前阈值 `64`）与 `OutlinePanel` 一律在外层有界 `style.Overflow(style.Clip)` 容器内改用虚拟化 `ui.List` 按可见视口按需挂载行，并将 `LivePreview` 的 `RecordPreviewBlockBounds` 裁剪至活动块邻域 `<= 128` 块（`active-32 .. active+96`）。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）
