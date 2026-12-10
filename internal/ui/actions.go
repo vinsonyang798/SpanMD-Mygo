@@ -37,15 +37,22 @@ const (
 	ActionOutlineJumpPrev        = "outline.jump_prev"
 	ActionOutlineJumpPrefix      = "outline.jump:"
 
-	ActionEditorSave   = "editor.save"
-	ActionEditorUndo   = "editor.undo"
-	ActionEditorRedo   = "editor.redo"
-	ActionEditorBold   = "editor.bold"
-	ActionEditorItalic = "editor.italic"
-	ActionEditorCode   = "editor.inline_code"
-	ActionEditorCut    = "editor.cut"
-	ActionEditorPaste  = "editor.paste"
-	ActionQuit         = "app.quit"
+	ActionEditorSave                 = "editor.save"
+	ActionEditorUndo                 = "editor.undo"
+	ActionEditorRedo                 = "editor.redo"
+	ActionEditorBold                 = "editor.bold"
+	ActionEditorItalic               = "editor.italic"
+	ActionEditorCode                 = "editor.inline_code"
+	ActionEditorCut                  = "editor.cut"
+	ActionEditorPaste                = "editor.paste"
+	ActionEditorInsertPrefix         = "editor.insert:"
+	ActionEditorSetCursorPrefix      = "editor.set_cursor:"
+	ActionEditorSelectRangePrefix    = "editor.select_range:"
+	ActionEditorActivateBlockPrefix  = "editor.activate_block:"
+	ActionEditorIMEPreeditPrefix     = "editor.ime_preedit:"
+	ActionEditorIMECommitPrefix      = "editor.ime_commit:"
+	ActionEditorPasteImageB64Prefix  = "editor.paste_image_b64:"
+	ActionQuit                       = "app.quit"
 )
 
 // IsMutationAction reports whether action modifies document buffer text and must be rejected in Read mode.
@@ -62,10 +69,10 @@ func IsMutationAction(action string) bool {
 		return true
 	}
 	for _, prefix := range []string{
-		"editor.insert:",
-		"editor.ime_preedit:",
-		"editor.ime_commit:",
-		"editor.paste_image_b64:",
+		ActionEditorInsertPrefix,
+		ActionEditorIMEPreeditPrefix,
+		ActionEditorIMECommitPrefix,
+		ActionEditorPasteImageB64Prefix,
 	} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return true
@@ -110,6 +117,7 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 	}
 
 	fileSubmenu := []*mygo.MenuItem{
+		{ID: ActionEditorSave, Label: "Save Document", Accelerator: "CmdOrCtrl+S", Click: trigger(ActionEditorSave)},
 		{ID: ActionReloadDocument, Label: "Reload Document", Accelerator: "CmdOrCtrl+R", Click: trigger(ActionReloadDocument)},
 		{ID: ActionTabsClose, Label: "Close Tab", Accelerator: "CmdOrCtrl+W", Click: trigger(ActionTabsClose)},
 		mygo.Separator(),
@@ -130,23 +138,49 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 // RegisterRootShortcuts binds global UI shortcuts directly onto the root view tree for both
 // native execution and headless ui.Tester runs (Pitfall 5).
 func RegisterRootShortcuts(dispatch func(action string)) {
+	RegisterRootShortcutsWithMode(dispatch, nil)
+}
+
+// RegisterRootShortcutsWithMode binds global UI shortcuts and mode-aware editor shortcuts
+// (such as Cmd/Ctrl+B toggling bold in editable modes and sidebar in Read mode) on the root view.
+func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func() bool) {
 	if dispatch == nil {
 		return
 	}
 	fire := func(action string) func() {
 		return func() { dispatch(action) }
 	}
+	fireEditable := func(action string) func() {
+		return func() {
+			if isEditable != nil && isEditable() {
+				dispatch(action)
+			}
+		}
+	}
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyE, fire(ActionCycleMode))
 	ui.Shortcut(ui.Cmd, ui.Key1, fire(ActionModeRead))
 	ui.Shortcut(ui.Cmd, ui.Key2, fire(ActionModeSource))
 	ui.Shortcut(ui.Cmd, ui.Key3, fire(ActionModeSplit))
 	ui.Shortcut(ui.Cmd, ui.Key4, fire(ActionModeLivePreview))
+	ui.Shortcut(ui.Cmd, ui.KeyS, fire(ActionEditorSave))
 	ui.Shortcut(ui.Cmd, ui.KeyR, fire(ActionReloadDocument))
 	ui.Shortcut(0, ui.KeyF5, fire(ActionReloadDocument))
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyR, fire(ActionForceRepaint))
 
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+		if isEditable != nil && isEditable() {
+			dispatch(ActionEditorBold)
+			return
+		}
+		dispatch(ActionToggleSidebar)
+	})
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyB, fire(ActionToggleSidebar))
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, fire(ActionToggleOutline))
+	ui.Shortcut(ui.Cmd, ui.KeyI, fireEditable(ActionEditorItalic))
+	ui.Shortcut(ui.Cmd, ui.KeyE, fireEditable(ActionEditorCode))
+	ui.Shortcut(ui.Cmd, ui.KeyZ, fireEditable(ActionEditorUndo))
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, fireEditable(ActionEditorRedo))
+	ui.Shortcut(ui.Cmd, ui.KeyY, fireEditable(ActionEditorRedo))
 	ui.Shortcut(ui.Cmd, ui.KeyF, fire(ActionSearchFind))
 	ui.Shortcut(0, ui.KeyF3, fire(ActionSearchNext))
 	ui.Shortcut(ui.Shift, ui.KeyF3, fire(ActionSearchPrev))

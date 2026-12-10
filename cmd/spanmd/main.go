@@ -175,7 +175,26 @@ func launchGUI(opts cliOptions) error {
 			}()
 			return
 		}
-		_, _ = model.Dispatch(context.Background(), trimmed)
+		if trimmed == uiapp.ActionEditorSave {
+			path, content, ending, ok := model.PrepareSave()
+			if !ok {
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				writeErr := workspaceFS.WriteDocument(ctx, path, content, ending)
+				if w := winPtr.Load(); w != nil {
+					w.Update(func() {
+						model.CompleteSave(path, writeErr)
+					})
+				} else {
+					model.CompleteSave(path, writeErr)
+				}
+			}()
+			return
+		}
+		_, _ = model.Dispatch(context.Background(), action)
 	}
 
 	dispatchFromIPC := func(ctx context.Context, action string) (any, error) {
@@ -209,11 +228,35 @@ func launchGUI(opts cliOptions) error {
 			})
 			return map[string]any{"dispatched": trimmed, "reloaded": true}, nil
 		}
+		if trimmed == uiapp.ActionEditorSave {
+			var (
+				path    string
+				content string
+				ending  spanfs.LineEnding
+				ok      bool
+			)
+			mygo.RunOnMain(func() {
+				path, content, ending, ok = model.PrepareSave()
+			})
+			if !ok {
+				return map[string]any{"dispatched": trimmed, "saved": false}, nil
+			}
+			writeErr := workspaceFS.WriteDocument(ctx, path, content, ending)
+			var dirty bool
+			mygo.RunOnMain(func() {
+				model.CompleteSave(path, writeErr)
+				dirty = reg.Snapshot().Dirty
+			})
+			if writeErr != nil {
+				return nil, writeErr
+			}
+			return map[string]any{"dispatched": trimmed, "saved": true, "path": path, "dirty": dirty}, nil
+		}
 
 		var res any
 		var dispatchErr error
 		mygo.RunOnMain(func() {
-			res, dispatchErr = model.Dispatch(ctx, trimmed)
+			res, dispatchErr = model.Dispatch(ctx, action)
 		})
 		return res, dispatchErr
 	}
