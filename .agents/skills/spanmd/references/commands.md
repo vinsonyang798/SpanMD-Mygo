@@ -4,11 +4,15 @@
 
 ## 1. Go 测试、基准与依赖纯净门禁（Phase G1 起适用）
 
-> 注：Phase G1 初始化 `go.mod` 后，在仓库根目录执行下列命令；当前尚处于 Spike 完成态。
-
 ```bash
-# 全量单元测试与竞态检查（严格 CGO_ENABLED=0）
-CGO_ENABLED=0 go test -race ./...
+# 一键全量静态门禁（I3/I6/I7/DAG/Pitfall 3&4 + go vet + 纯 Go/Race 测试 + 三端体积 SLA + 归档只读检查）
+./scripts/check-gates.sh
+
+# 全量纯 Go 单元测试（严格 CGO_ENABLED=0）
+CGO_ENABLED=0 go test -count=1 ./...
+
+# 竞态检测单元测试（Go -race 依赖 CGo，故独立拆为 CGO_ENABLED=1）
+CGO_ENABLED=1 go test -race -count=1 ./...
 
 # 关键零分配 Precheck 与渲染基准
 CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPrecheck -benchmem ./internal/render

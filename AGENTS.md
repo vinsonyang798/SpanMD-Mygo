@@ -57,15 +57,18 @@ Check [`docs/spec/SPEC-MYGO.md`](docs/spec/SPEC-MYGO.md#L448-L460) before touchi
 ## 4. Background `hypruse` & Verification Commands
 
 - Never steal user focus on Omarchy: run Hyprland checks with `HYPRUSE_BACKGROUND=1`, `HYPRUSE_CONFINE=launched`, and pass `--window <addr>` on `hypruse keyboard` / `screenshot`; always close launched windows on exit.
-- Verification commands (once `go.mod` is initialized in Phase G1):
+- Verification commands (`go.mod` and `./scripts/check-gates.sh` landed in PR-01):
   ```bash
-  CGO_ENABLED=0 go test -race ./...
+  ./scripts/check-gates.sh
+  CGO_ENABLED=0 go test -count=1 ./...
+  CGO_ENABLED=1 go test -race -count=1 ./...
   CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPrecheck -benchmem ./internal/render
   go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter' # MUST return empty
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/spanmd ./cmd/spanmd
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/spanmd.exe ./cmd/spanmd
   CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/spanmd-darwin-arm64 ./cmd/spanmd
   ```
+- Every completed PR MUST perform a project knowledge base write-back (`kb u` updating `.agents/skills/spanmd/`).
 - Read-only validation of the archived Rust Golden Oracle:
   ```bash
   cargo metadata --manifest-path archive/rust-gpui/Cargo.toml --no-deps --format-version 1 > /dev/null
