@@ -7,7 +7,7 @@
 **SpanMD（MyGo 版）** 是从原 Rust + GPUI（M1–M3）净室重构（Clean-Room Port）的跨平台原生 GPU Markdown 查看与编辑器：
 - **核心路线**：**纯 Go（`CGO_ENABLED=0`）+ MyGo 1.0 Native UI**，零 WebView、零 Electron、零运行期 JS VM / Wasm。
 - **首发与目标平台**：首发 **Omarchy (Arch Linux + Hyprland)** 原生 Wayland（Vulkan DMA-BUF），同步面向 **Windows 11 + WSL2**（Win32 + Direct3D + DirectWrite）与 **macOS (`darwin/arm64`)**（Metal + CoreText），并支持从 Linux 单机直接交叉编译三端静态产物。
-- **阶段定位**：**Phase G2 Underway（PR-01..PR-06 已合入 `master`）**。`PR-01`–`PR-04` 已完成基线地基、`internal/fs` 与完整 `internal/render`（Phase G1 全绿放行）；`PR-05`–`PR-06` 已落地完整 `internal/doc`（会话、增量 AST、大纲、检索、滚动同步、格式开关、`LivePreviewProjector` 与固定列宽 `BuildFixedWidthTableBlock`）并通过门禁合并，下一步推进 `PR-07`（`internal/automation` 与 `cmd/spmdctl`）。原 Rust + GPUI 实现（M1–M3，42/42 全量闭环测试）只读保留于 [`archive/rust-gpui/`](../../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）。
+- **阶段定位**：**Phase G2 Underway（PR-01..PR-07 已合入 `master`）**。`PR-01`–`PR-04` 已完成基线地基、`internal/fs` 与完整 `internal/render`（Phase G1 全绿放行）；`PR-05`–`PR-06` 已落地完整 `internal/doc` 与 `LivePreviewProjector`；`PR-07` 已落地纯 Go 标准库 `internal/automation` IPC 桥接与 `cmd/spmdctl`，下一步进入视觉门禁级 **`PR-08`**（`internal/ui` `RenderBridge`、`ThemeTypography`、`EditorController` 与 `cmd/spanmd` M1 Read 壳）。原 Rust + GPUI 实现（M1–M3，42/42 全量闭环测试）只读保留于 [`archive/rust-gpui/`](../../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）。
 
 | 类别 | 依赖模块 / 工具链 | 锁定版本 / 约束 | 职责说明 |
 | :--- | :--- | :--- | :--- |
