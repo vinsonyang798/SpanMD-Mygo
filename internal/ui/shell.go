@@ -16,6 +16,11 @@ type Shell struct {
 	Dispatch func(action string)
 }
 
+type canvasViewKey struct {
+	mode    doc.EditorMode
+	docPath string
+}
+
 // NewShell constructs a Shell around model and an optional custom dispatcher
 // (defaulting to synchronous model.Dispatch).
 func NewShell(model *WorkspaceModel, dispatch func(action string)) *Shell {
@@ -56,7 +61,7 @@ func (s *Shell) Build() {
 	th := m.Theme
 	ctx.SetTheme(th.UI)
 
-	RegisterRootShortcuts(s.Dispatch)
+	RegisterRootShortcutsWithMode(s.Dispatch, func() bool { return m.Mode().IsEditable() })
 
 	root := ui.Column().
 		Focusable().
@@ -165,23 +170,26 @@ func (s *Shell) Build() {
 					style.MinHeight(0),
 					style.Background(th.CanvasBg),
 				).Children(func() {
-				ui.Show(func() bool {
-					return m.ModeSig.Get() != doc.ModeRead
-				}, func() {
-					ui.Row().Style(
-						style.Width(style.Fill),
-						style.Background(th.PillBg),
-						style.BorderWidth(0, 0, 1, 0),
-						style.BorderColor(th.PillBorder),
-						style.Padding(4, 14, 4, 14),
-						style.Shrink(0),
-					).Children(func() {
-						ui.Text(func() string {
-							return m.ModeSig.Get().String() + " view selected · Full editing panes land in PR-10"
-						}).Style(style.TextColor(th.PillText), style.FontSize(12))
-					})
+				ui.DynamicOn(func() canvasViewKey {
+					return canvasViewKey{
+						mode:    m.ModeSig.Get(),
+						docPath: m.DocPathSig.Get(),
+					}
+				}, func(k canvasViewKey) {
+					switch k.mode {
+					case doc.ModeSource:
+						BuildSourcePane(ctx, m, s.Dispatch)
+					case doc.ModeSplit:
+						BuildSplitPane(ctx, m, s.Dispatch)
+					case doc.ModeLivePreview:
+						BuildLivePreviewPane(ctx, m, s.Dispatch)
+					default:
+						m.ClearPreviewBlockBounds()
+						BuildReadPane(ctx, m)
+						// Pitfall 5: restore root focus when unmounting editable panes back to Read.
+						root.Focus()
+					}
 				})
-				BuildReadPane(ctx, m)
 			})
 
 			BuildOutlinePanel(m, s.Dispatch)
