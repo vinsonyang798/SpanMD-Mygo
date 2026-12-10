@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -24,84 +25,90 @@ import (
 // DefaultHandleCacheCapacity bounds parsed GPU *ui.SVG handles retained across repaints.
 const DefaultHandleCacheCapacity = 256
 
+// DefaultImageCacheCapacity bounds decoded LivePreview image sources retained across repaints.
+const DefaultImageCacheCapacity = 64
+
 type svgCacheKey struct {
 	hash    [32]byte
 	display bool
 	fgHex   string
 }
 
-type svgCacheEntry struct {
-	key svgCacheKey
-	svg *ui.SVG
+type imageCacheKey struct {
+	docPath string
+	rawLink string
 }
 
-type svgHandleLRU struct {
+type lruEntry[K comparable, V any] struct {
+	key K
+	val V
+}
+
+type lruCache[K comparable, V any] struct {
 	mu        sync.Mutex
 	cap       int
 	ll        *list.List
-	items     map[svgCacheKey]*list.Element
+	items     map[K]*list.Element
 	evictions uint64
 }
 
-func newSVGHandleLRU(capacity int) *svgHandleLRU {
+func newLRUCache[K comparable, V any](capacity int) *lruCache[K, V] {
 	if capacity <= 0 {
-		capacity = DefaultHandleCacheCapacity
+		capacity = 1
 	}
-	return &svgHandleLRU{
+	return &lruCache[K, V]{
 		cap:   capacity,
 		ll:    list.New(),
-		items: make(map[svgCacheKey]*list.Element, min(capacity, 64)),
+		items: make(map[K]*list.Element, min(capacity, 64)),
 	}
 }
 
-func (c *svgHandleLRU) get(key svgCacheKey) (*ui.SVG, bool) {
+func (c *lruCache[K, V]) get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
 		c.ll.MoveToFront(el)
-		return el.Value.(*svgCacheEntry).svg, true
+		return el.Value.(*lruEntry[K, V]).val, true
 	}
-	return nil, false
+	var zero V
+	return zero, false
 }
 
-func (c *svgHandleLRU) put(key svgCacheKey, val *ui.SVG) {
-	if val == nil {
-		return
-	}
+func (c *lruCache[K, V]) put(key K, val V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
-		el.Value.(*svgCacheEntry).svg = val
+		el.Value.(*lruEntry[K, V]).val = val
 		c.ll.MoveToFront(el)
 		return
 	}
-	el := c.ll.PushFront(&svgCacheEntry{key: key, svg: val})
+	el := c.ll.PushFront(&lruEntry[K, V]{key: key, val: val})
 	c.items[key] = el
 	for c.ll.Len() > c.cap {
 		tail := c.ll.Back()
 		if tail == nil {
 			break
 		}
-		entry := tail.Value.(*svgCacheEntry)
+		entry := tail.Value.(*lruEntry[K, V])
 		c.ll.Remove(tail)
 		delete(c.items, entry.key)
 		c.evictions++
 	}
 }
 
-func (c *svgHandleLRU) len() int {
+func (c *lruCache[K, V]) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.ll.Len()
 }
 
-func (c *svgHandleLRU) evictionsCount() uint64 {
+func (c *lruCache[K, V]) evictionsCount() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.evictions
 }
 
-func (c *svgHandleLRU) clear() {
+func (c *lruCache[K, V]) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ll.Init()
@@ -119,7 +126,8 @@ type RenderBridge struct {
 	docPath string
 	epoch   uint64
 
-	handles *svgHandleLRU
+	handles *lruCache[svgCacheKey, *ui.SVG]
+	images  *lruCache[imageCacheKey, ui.ImageSource]
 }
 
 // NewRenderBridge constructs a RenderBridge with a bounded GPU *ui.SVG handle LRU.
@@ -132,7 +140,8 @@ func NewRenderBridge(engine render.RenderEngine, workspaceFS spanfs.WorkspaceFs,
 		fs:      workspaceFS,
 		theme:   theme,
 		epoch:   1,
-		handles: newSVGHandleLRU(handleCap),
+		handles: newLRUCache[svgCacheKey, *ui.SVG](handleCap),
+		images:  newLRUCache[imageCacheKey, ui.ImageSource](DefaultImageCacheCapacity),
 	}
 }
 
@@ -184,6 +193,13 @@ func (b *RenderBridge) HandleCacheEvictions() uint64 { return b.handles.eviction
 
 // ClearHandleCache empties the cached *ui.SVG handles.
 func (b *RenderBridge) ClearHandleCache() { b.handles.clear() }
+
+// ClearImageCache empties the cached LivePreview ui.ImageSource entries.
+func (b *RenderBridge) ClearImageCache() {
+	if b != nil && b.images != nil {
+		b.images.clear()
+	}
+}
 
 // MeasureTextFunc binds ctx.ShapeText into a render.TextMeasureFunc for slot measurement.
 func (b *RenderBridge) MeasureTextFunc(ctx *ui.Context, fontSizePx float32) render.TextMeasureFunc {
@@ -563,6 +579,144 @@ func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
 		return ui.ParseSVG(render.WithExplicitColor(data, fgHex))
 	}
 	return ui.DecodeBitmap(data)
+}
+
+// BuildImageBlock emits a LivePreview image card, resolving and caching decoded assets via WorkspaceFs.
+func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoaded func()) {
+	if ctx == nil {
+		ctx = ui.Current()
+	}
+	th := b.Theme()
+	if strings.TrimSpace(dest) == "" {
+		return
+	}
+	key := imageCacheKey{
+		docPath: b.DocPath(),
+		rawLink: dest,
+	}
+	if b.images != nil {
+		if cached, ok := b.images.get(key); ok && cached != nil {
+			renderImageCard(cached, alt, th)
+			return
+		}
+	}
+
+	placeholderLabel := alt
+	if placeholderLabel == "" {
+		placeholderLabel = dest
+	}
+
+	sig := ui.NewSignal[ui.ImageSource](nil)
+	errSig := ui.NewSignal("")
+	var alive atomic.Bool
+	alive.Store(true)
+	ui.OnCleanup(func() { alive.Store(false) })
+
+	go func() {
+		src, err := b.LoadMarkdownImage(dest)
+		if err != nil {
+			msg := err.Error()
+			if ctx != nil {
+				ctx.Post(func() {
+					if alive.Load() {
+						errSig.Set(msg)
+						if onLoaded != nil {
+							onLoaded()
+						}
+					}
+				})
+			}
+			return
+		}
+		if src != nil && b.images != nil {
+			b.images.put(key, src)
+		}
+		if ctx != nil {
+			ctx.Post(func() {
+				if alive.Load() {
+					sig.Set(src)
+					if onLoaded != nil {
+						onLoaded()
+					}
+				}
+			})
+		}
+	}()
+
+	ui.Show(func() bool {
+		return sig.Get() != nil
+	}, func() {
+		renderImageCard(sig.Peek(), alt, th)
+	}, func() {
+		ui.Row().
+			Role(ui.RoleImage).
+			Label(placeholderLabel).
+			Style(
+				style.Background(th.CardBg),
+				style.BorderWidth(1),
+				style.BorderColor(th.CardBorder),
+				style.Radius(6),
+				style.Padding(6, 10, 6, 10),
+				style.Width(style.Percent(100)),
+			).
+			Children(func() {
+				ui.Text(func() string {
+					if e := errSig.Get(); e != "" {
+						return "[Image error: " + e + "]"
+					}
+					return placeholderLabel
+				}).Style(style.TextColor(th.MutedText), style.FontSize(12))
+			})
+	})
+}
+
+func renderImageCard(src ui.ImageSource, alt string, th SpanMDTheme) {
+	if src == nil {
+		return
+	}
+	w, h := ui.ImageSize(src)
+	if w <= 0 || h <= 0 {
+		w, h = 240, 120
+	}
+	const maxW, maxH float32 = 720, 440
+	scale := float32(1.0)
+	if w > maxW {
+		scale = min(scale, maxW/w)
+	}
+	if h > maxH {
+		scale = min(scale, maxH/h)
+	}
+	drawW := max(w*scale, 24)
+	drawH := max(h*scale, 24)
+
+	label := alt
+	if label == "" {
+		label = "Image"
+	}
+
+	ui.Column().Style(
+		style.Background(th.CardBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.CardBorder),
+		style.Radius(6),
+		style.Padding(8, 12, 8, 12),
+		style.Gap(4),
+		style.Width(style.Percent(100)),
+		style.Align(style.Start),
+	).Children(func() {
+		ui.Image(func() ui.ImageSource { return src }).
+			Fit(ui.Contain).
+			Label(label).
+			Style(
+				style.Width(drawW),
+				style.Height(drawH),
+				style.MaxWidth(style.Percent(100)),
+				style.Radius(4),
+			)
+		if alt != "" {
+			ui.Text(alt).Style(style.TextColor(th.MutedText), style.FontSize(11))
+		}
+	})
 }
 
 // MarkdownOptions builds a markdown.Options backed by RenderBridge and WorkspaceFs.

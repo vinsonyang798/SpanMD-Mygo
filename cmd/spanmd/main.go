@@ -128,6 +128,7 @@ func launchGUI(opts cliOptions) error {
 	reg := automation.NewRegistry()
 	model := uiapp.NewWorkspaceModel(workspaceFS, engine, reg)
 	model.SetMainThreadRunner(mygo.RunOnMain)
+	model.SetClipboardProvider(uiapp.NewMyGoClipboardProvider())
 	defer model.StopWatching()
 
 	var mygoClient *automation.MyGoClient
@@ -137,6 +138,40 @@ func launchGUI(opts cliOptions) error {
 	}
 
 	var winPtr atomic.Pointer[mygo.Window]
+
+	saveAndCompleteImageAsync := func(pngBytes []byte) {
+		target, prepErr := model.PreparePasteImage()
+		if prepErr != nil {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			absPath, relLink, saveErr := workspaceFS.SavePastedImage(ctx, target.DocPath, pngBytes)
+			if w := winPtr.Load(); w != nil {
+				w.Update(func() {
+					_, _ = model.CompletePasteImage(target, absPath, relLink, saveErr)
+				})
+			}
+		}()
+	}
+
+	finishIPCPasteImage := func(ctx context.Context, action string, target uiapp.PasteImageTarget, pngBytes []byte) (any, error) {
+		absPath, relLink, saveErr := workspaceFS.SavePastedImage(ctx, target.DocPath, pngBytes)
+		var (
+			res     uiapp.PasteResult
+			compErr error
+			dirty   bool
+		)
+		mygo.RunOnMain(func() {
+			res, compErr = model.CompletePasteImage(target, absPath, relLink, saveErr)
+			dirty = reg.Snapshot().Dirty
+		})
+		if compErr != nil {
+			return nil, compErr
+		}
+		return uiapp.PasteDispatchPayload(action, res, dirty), nil
+	}
 
 	dispatchFromUI := func(action string) {
 		trimmed := strings.TrimSpace(action)
@@ -192,6 +227,38 @@ func launchGUI(opts cliOptions) error {
 					model.CompleteSave(path, writeErr)
 				}
 			}()
+			return
+		}
+		if trimmed == uiapp.ActionEditorPaste {
+			if !model.Mode().IsEditable() {
+				model.RecordError("cannot paste in Read mode; switch to Source, Split, or LivePreview")
+				return
+			}
+			// GTK4 GdkClipboard reads must run on the UI main thread; SavePastedImage runs asynchronously off-thread.
+			payload, clipErr := uiapp.ReadClipboardPayload(model.ClipboardProvider())
+			if clipErr != nil {
+				model.RecordError(clipErr.Error())
+				return
+			}
+			switch payload.Kind {
+			case uiapp.ClipboardText:
+				model.PasteText(payload.Text)
+			case uiapp.ClipboardImagePNG:
+				saveAndCompleteImageAsync(payload.PNG)
+			}
+			return
+		}
+		if strings.HasPrefix(trimmed, uiapp.ActionEditorPasteImageB64Prefix) {
+			if !model.Mode().IsEditable() {
+				model.RecordError("cannot paste image in Read mode; switch to Source, Split, or LivePreview")
+				return
+			}
+			pngBytes, decErr := uiapp.DecodeBase64PNG(strings.TrimPrefix(trimmed, uiapp.ActionEditorPasteImageB64Prefix))
+			if decErr != nil {
+				model.RecordError(decErr.Error())
+				return
+			}
+			saveAndCompleteImageAsync(pngBytes)
 			return
 		}
 		_, _ = model.Dispatch(context.Background(), action)
@@ -251,6 +318,80 @@ func launchGUI(opts cliOptions) error {
 				return nil, writeErr
 			}
 			return map[string]any{"dispatched": trimmed, "saved": true, "path": path, "dirty": dirty}, nil
+		}
+		if trimmed == uiapp.ActionEditorPaste {
+			var (
+				editable bool
+				payload  uiapp.ClipboardPayload
+				clipErr  error
+				target   uiapp.PasteImageTarget
+				prepErr  error
+				textRes  uiapp.PasteResult
+				dirty    bool
+			)
+			mygo.RunOnMain(func() {
+				editable = model.Mode().IsEditable()
+				if !editable {
+					model.RecordError("cannot paste in Read mode; switch to Source, Split, or LivePreview")
+					return
+				}
+				payload, clipErr = uiapp.ReadClipboardPayload(model.ClipboardProvider())
+				if clipErr != nil {
+					model.RecordError(clipErr.Error())
+					return
+				}
+				switch payload.Kind {
+				case uiapp.ClipboardText:
+					textRes = model.PasteText(payload.Text)
+					dirty = reg.Snapshot().Dirty
+				case uiapp.ClipboardImagePNG:
+					target, prepErr = model.PreparePasteImage()
+				default:
+					dirty = reg.Snapshot().Dirty
+				}
+			})
+			if !editable {
+				return nil, fmt.Errorf("cannot paste in Read mode; switch to Source, Split, or LivePreview")
+			}
+			if clipErr != nil {
+				return nil, clipErr
+			}
+			if payload.Kind != uiapp.ClipboardImagePNG {
+				return uiapp.PasteDispatchPayload(trimmed, textRes, dirty), nil
+			}
+			if prepErr != nil {
+				return nil, prepErr
+			}
+			return finishIPCPasteImage(ctx, trimmed, target, payload.PNG)
+		}
+		if strings.HasPrefix(trimmed, uiapp.ActionEditorPasteImageB64Prefix) {
+			pngBytes, decErr := uiapp.DecodeBase64PNG(strings.TrimPrefix(trimmed, uiapp.ActionEditorPasteImageB64Prefix))
+			if decErr != nil {
+				mygo.RunOnMain(func() {
+					model.RecordError(decErr.Error())
+				})
+				return nil, decErr
+			}
+			var (
+				editable bool
+				target   uiapp.PasteImageTarget
+				prepErr  error
+			)
+			mygo.RunOnMain(func() {
+				editable = model.Mode().IsEditable()
+				if !editable {
+					model.RecordError("cannot paste image in Read mode; switch to Source, Split, or LivePreview")
+					return
+				}
+				target, prepErr = model.PreparePasteImage()
+			})
+			if !editable {
+				return nil, fmt.Errorf("cannot paste image in Read mode; switch to Source, Split, or LivePreview")
+			}
+			if prepErr != nil {
+				return nil, prepErr
+			}
+			return finishIPCPasteImage(ctx, trimmed, target, pngBytes)
 		}
 
 		var res any

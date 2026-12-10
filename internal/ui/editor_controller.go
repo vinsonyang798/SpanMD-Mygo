@@ -48,6 +48,25 @@ func (c *EditorController) MoveCaretAndRefresh(offset int) {
 	c.SelectAndRefresh(offset, offset)
 }
 
+// InsertAtSelectionAndRefresh inserts text at the active selection via st.Insert
+// and refreshes editor state so reactive listeners stay synchronized.
+func (c *EditorController) InsertAtSelectionAndRefresh(text string) bool {
+	if c == nil || c.state == nil {
+		return false
+	}
+	st := c.state
+	buf := st.Buffer
+	var beforeVer uint64
+	if buf != nil {
+		beforeVer = buf.Version()
+	}
+	if text != "" {
+		st.Insert(text)
+	}
+	st.Refresh()
+	return buf != nil && buf.Version() != beforeVer
+}
+
 // Selection returns the active selection range.
 func (c *EditorController) Selection() editor.Selection {
 	if c == nil || c.state == nil {

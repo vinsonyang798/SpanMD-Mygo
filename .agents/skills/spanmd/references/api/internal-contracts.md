@@ -64,10 +64,10 @@ type WorkspaceFs interface {
 }
 ```
 
-- **已落地实现（`PR-02`）**：
+- **已落地实现（`PR-02`，`PR-11` 并发加固）**：
   - 源码目录：`internal/fs/{types,line_ending,path,gitignore,local,wsl,poll_watcher}.go`，测试 `fs_test.go`、`bench_test.go`。
   - 哨兵错误：`ErrNotFound`、`ErrInvalidPath`、`ErrInvalidUTF8`、`ErrWatch`（经 `FsError.Unwrap()` 支持 `errors.Is`）。
-  - 构造与 WSL 助手：`NewDefaultFs()`、`NewLocalFs()`、`NewWinUncWslFs(pollInterval)`、`WatchByPoll(ctx, path, interval)`、`ResolveWslRootRelativeAsset(docPath, relFromRoot)`、`ListWslDistros(ctx)`、`DecodeWslOutput(raw)`、`DefaultListDirOptions()`、`SingleFileParentListDirOptions()`。
+  - 构造与 WSL 助手：`NewDefaultFs()`、`NewLocalFs()`、`NewWinUncWslFs(pollInterval)`、`WatchByPoll(ctx, path, interval)`、`ResolveWslRootRelativeAsset(docPath, relFromRoot)`、`ListWslDistros(ctx)`、`DecodeWslOutput(raw)`、`DefaultListDirOptions()`、`SingleFileParentListDirOptions()`；`SavePastedImage` 经 `writeSyncedTempFile` + 原子 `os.Link`（失败回落 `pasteNameMu` + `os.Lstat`/`os.Rename`）保证并发双贴 `paste-<ts>-<hash>[-<suffix>].png` 唯一命名且落盘完整。
 
 ## 2. `internal/doc`：`DocumentSession` & `LivePreviewProjector`（不变量 `I2`）
 
@@ -111,10 +111,10 @@ type LivePreviewProjector interface {
   - 外部磁盘热重载必须经 `Buffer.EditRemote(...)` 提交，不可清空/污染本地 Undo 栈；
   - **盘面序列化唯一通道**：`SerializedBytes()` / `SerializedString()`（内部走 `Buffer.WriteTo`）才能写回真实 `LF`/`CRLF`/`MIXED`；`Buffer.String()` 返回内部 `\n` 规范串，严禁用于存盘；
   - `LivePreview` 内表格 `editor.Block` 必须定宽列布局（见 [mygo-pitfalls.md](../mygo-pitfalls.md#L25-L29)）。
-- **已落地实现（`PR-05` + `PR-06`）**：
+- **已落地实现（`PR-05` + `PR-06`，`PR-11` 图像扩展）**：
   - 源码目录：`internal/doc/{mode,session,outline,search,scroll_sync,formatting,live_preview,table_block}.go`，测试 `session_test.go`、`live_preview_test.go`、`bench_test.go`。
   - `PR-05` 核心：`EditorMode` 4 态切换与 JSON、`NewDocumentSession` / `BufferLineEnding` / `SerializedString()`、`ClampByte`（4 字节栈缓冲 `snap.Chunks` 零分配对齐 UTF-8 边界）、`ApplyEdit`（直驱 `AST.Edit` + `\r` 局部规范化）、`SyncASTIfNeeded`、`ApplyExternalReload`（Myers 行 diff + 共享尾换行缩边，保真多行 `CRLF` 替换与本地 `CanUndo`）、`HeadingItem` / `SlugifyHeading` / `NextHeading` / `PrevHeading`、`SearchState` / `FindMatches`（`unicode.SimpleFold` 字节精确检索）、`BlockSpans` `O(log N)` 单调同步，以及 `ToggleBold` / `ToggleItalic` / `ToggleInlineCode` / `ToggleStrikethrough`。
-  - `PR-06` 实时预览：`RenderHooks`、`ProjectionResult`、`LivePreviewProjector` (`DefaultLivePreviewProjector` / `NewLivePreviewProjector()`) 经 `advanceLineCursor` 单调扫描支持标题/代码块 `LineStyles`+`LineBackgrounds`、内联分隔符折叠与行内 `$...$` 原子步进、块级 `$$`/`mermaid` 替换与可点击 `[ ]`/`[x]` 任务项、Enter 空行稳定块追踪与 `ActivateBlock` / `StepPrevBlock` / `StepNextBlock`；`TableColumnWidths`（CJK 2x/ASCII 1x 权重、最小列宽 `72 px`）+ `BuildFixedWidthTableBlock` 全程显式定宽（零 `Width(0)+Grow(1)`，实测 GFM 表格高 **`133.00 px`**）。
+  - `PR-06` + `PR-11` 实时预览：`RenderHooks`（含 `RenderImage func(dest, alt string)`）、`ProjectionResult`、`LivePreviewProjector` (`DefaultLivePreviewProjector` / `NewLivePreviewProjector()`) 经 `advanceLineCursor` 单调扫描支持标题/代码块 `LineStyles`+`LineBackgrounds`、内联分隔符折叠与行内 `$...$` 原子步进、块级 `$$`/`mermaid` 与纯图像段落卡片替换（光标离开隐藏源码、光标落行保留可编辑源码并于下一块展示预览）、可点击 `[ ]`/`[x]` 任务项、Enter 空行稳定块追踪与 `ActivateBlock` / `StepPrevBlock` / `StepNextBlock`；`TableColumnWidths`（CJK 2x/ASCII 1x 权重、最小列宽 `72 px`）+ `BuildFixedWidthTableBlock` 全程显式定宽（零 `Width(0)+Grow(1)`，实测 GFM 表格高 **`133.00 px`**）。
 
 ## 3. `internal/render`：`RenderEngine` & 4 级降级产物（不变量 `I6`/`I7`）
 
@@ -214,20 +214,21 @@ func WithExplicitColor(svgBytes []byte, fgHex string) []byte
   - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,mermaid,cache,engine,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`、`mermaid_test.go`、`engine_test.go`、`visual_baseline_test.go`。
   - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`、`NewMermaidRenderer()` / `(*MermaidRenderer).RenderUncached(ctx, src, dark)`、`NewEngineService(opts ...EngineOption)`（统一 `RenderEngine` 实现，内置 `byteLRU` 默认 512 公式 / 128 图表、`WithMathCacheCapacity`、`WithMermaidCacheCapacity`、`ClearCache()`、`Stats() EngineStats`、`Close()` 幂等并返回 `ErrEngineClosed`），以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
 
-## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（已落地 M1：`PR-08`；M2：`PR-09`；M3：`PR-10` 待审）
+## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（已落地 M1–M3：`PR-08`..`PR-10` 已合并；`PR-11` 待审）
 
-- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,workspace_model,read_pane,source_pane,split_pane,live_preview_pane,sidebar,outline_panel,tabs_bar,search_bar,shell}.go` + `{ui_m1,sidebar,outline_panel,tabs_bar,search_bar,source_pane,split_pane,live_preview_pane,ui_m2,ui_m3}_test.go`，以及 `cmd/spanmd/{main,main_test}.go`。
+- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,clipboard,workspace_model,read_pane,source_pane,split_pane,live_preview_pane,sidebar,outline_panel,tabs_bar,search_bar,shell}.go` + `{ui_m1,clipboard,sidebar,outline_panel,tabs_bar,search_bar,source_pane,split_pane,live_preview_pane,ui_m2,ui_m3}_test.go`，以及 `cmd/spanmd/{main,main_test}.go`。
 - **静态红线（Gate 2/3）**：`internal/ui` 严禁直接导入 `gomathgo`/`go-mermaid`、`os.*` 读写或 `ui.Icon`/`p.Icon`；除 `editor_controller.go` 外严禁裸调 `.Select(`。
 - **关键符号与边界**：
   - **`ThemeTypography` (`typography.go`, `I5`)**：`TypographyForOS(goos)`、`DefaultTypography()` 分别映射 Linux (`Noto Sans CJK SC`/`JetBrains Mono`)、Windows (`Microsoft YaHei UI`/`Cascadia Mono`)、macOS (`PingFang SC`/`SF Mono`)；
   - **`SpanMDTheme` (`theme.go`)**：`NewSpanMDTheme(dark, typo)`、`MarkdownTheme()`、`EditorTheme()` 提供统一明暗色板、公式前景 `ForegroundHex` 与 H1–H6 排版；
-  - **`EditorController` (`editor_controller.go`, Pitfall 3)**：`SelectAndRefresh(start, end)` 与 `MoveCaretAndRefresh(offset)` 钳位范围并强制配对 `st.Select(...)` + `st.Refresh()`；
-  - **`RenderBridge` (`render_bridge.go`, `I6`)**：维护 256 上限 GPU `*ui.SVG` LRU（键 `(sha256, display, fgHex)`），提供 `ResolveExplicitSVG`、`RenderInlineMath`、`BuildDisplayMathBlock`（4 态含对称 3 列 `RowTags`、`DegradeNotes`、`TierSourcePill`、`TierErrorCard`）、`BuildMermaidBlock`、`LoadMarkdownImage`（全走 `WorkspaceFs.ResolveAsset` / `ReadBytes` 与 `data:` URI 解码，零 `Icon` 调用）及 `MarkdownOptions(ctx)`；
-  - **M3 编辑面板与虚拟化（`PR-10`）**：
+  - **`EditorController` (`editor_controller.go`, Pitfall 3)**：`SelectAndRefresh(start, end)`、`MoveCaretAndRefresh(offset)` 与 `InsertAtSelectionAndRefresh(text string) bool`（强绑定 `st.Select`/`st.Insert` + `st.Refresh()`）；
+  - **`RenderBridge` (`render_bridge.go`, `I6`)**：维护 256 上限 GPU `*ui.SVG` LRU（键 `(sha256, display, fgHex)`）及 64 上限 `DefaultImageCacheCapacity` 图像源缓存（`ClearImageCache()`），提供 `ResolveExplicitSVG`、`RenderInlineMath`、`BuildDisplayMathBlock`（4 态含对称 3 列 `RowTags`、`DegradeNotes`、`TierSourcePill`、`TierErrorCard`）、`BuildMermaidBlock`、`LoadMarkdownImage`（全走 `WorkspaceFs.ResolveAsset` / `ReadBytes` 与 `data:` URI 解码，零 `Icon` 调用）、`BuildImageBlock(ctx *ui.Context, dest, alt string, onLoaded func())` 及 `MarkdownOptions(ctx)`；
+  - **`Clipboard` 粘贴管道（`clipboard.go`, `PR-11`）**：`ClipboardProvider` 接口及其三种实现（`NewMyGoClipboardProvider()`、`NewContextClipboardProvider(ctx)`、`MemoryClipboardProvider`）、`ValidatePNGPayload`、`DecodeBase64PNG`、`ReadClipboardPayload`（严格 `transfer.PNG` 优先于 `transfer.Text`，空/损坏 PNG 返回 `ErrEmptyPNGPayload`/`ErrInvalidPNGPayload`）、`FormatPastedImageMarkdown`（按 `mygo/ui/markdown` `imagesOnly` 规则隔离独立图像段落）及 `PasteDispatchPayload`；
+  - **M3 编辑面板与虚拟化（`PR-10` + `PR-11`）**：
     - `BuildSourcePane` (`editor.source_pane`)：切换时清空 LivePreview 行内装饰并同步 `editor.View(st)` 变更，顶部显示 IME preedit 横幅；
     - `BuildSplitPane`：左 `editor.source_pane` + 右 `editor.preview_pane` 等分全高（`Align(Stretch)` + `Height(Fill)`）；`<= 64` 块（`splitPerBlockThreshold`）渲染可点击同步高亮块 `editor.preview.block.<n>`，超过 `64` 块时 `ReadPane` / `SplitPane` 与 `OutlinePanel` 在外层 `Overflow(Clip)` 容器内统一改用 `ui.List` 虚拟化按需挂载；
-    - `BuildLivePreviewPane` (`editor.active_block`)：通过 `ui.WatchFunc` 驱动 `DefaultLivePreviewProjector` 并发布窗口裁剪（`<= 128` 块）后的非活动块边界 `editor.preview.block.<n>`；
-  - **`Actions` & `WorkspaceModel` & `Shell`（含 M2 + M3 扩展）**：`BuildAppMenu` + `RegisterRootShortcuts` 在 Window/Menu 挂载全局快捷键（Pitfall 5）；`WorkspaceModel` 内含 `tabBook`、`chromeState`、`WatchCoordinator`（本地目录/WSL UNC 监听、干净缓冲区 `EditRemote` 热重载保留本地 Undo、脏缓冲区非破坏告警 `last_error` 含 `"unsaved changes"`、`AssetRevSig` 触发重绘）、无锁/锁外同步规范：`collectSignalsAndSnapshotLocked` + `applySignals`（禁止在 `m.mu` 内调 `Signal.Set`）以及 `readActiveCursorOutsideLock` / `activeCursorLocked`（禁止在 `m.mu` 内调 `st.CursorPos()`/`Selection()`/`Controller.Refresh()`，防止 `notifyChanges()` 重入自死锁）；支持 M3 `editor.save`/`undo`/`redo`/`bold`/`italic`/`inline_code`/`set_cursor`/`select_range`/`activate_block`/`ime_preedit`/`ime_commit` 等动作；`cmd/spanmd` 通过 `BootstrapMyGoEnv` 与 `mygo.RunOnMain` 调度 IPC 与文件监听回调。
+    - `BuildLivePreviewPane` (`editor.active_block`)：通过 `ui.WatchFunc` 驱动 `DefaultLivePreviewProjector` 并发布窗口裁剪（`<= 128` 块）后的非活动块边界 `editor.preview.block.<n>`，并在 `AssetRevSig` 变更与 `BuildImageBlock` 异步解码完成时经 `ctx.Post(st.Refresh)` 重排占位块高度；
+  - **`Actions` & `WorkspaceModel` & `Shell`（含 M2 + M3 + PR-11 扩展）**：`BuildAppMenu` + `RegisterRootShortcuts` 在 Window/Menu 挂载全局快捷键（Pitfall 5）；`Ctrl/Cmd+V` 通过 `EditorCanvas` `OnInput` 派发 `editor.paste`（故意不进全局 Menu 栏以保留 `SearchBar` 原生文本粘贴）；`WorkspaceModel` 内含 `tabBook`、`chromeState`、`WatchCoordinator`（监听同步刷新 `Bridge.ClearImageCache()` + `AssetRevSig`）、无锁/锁外同步规范：`collectSignalsAndSnapshotLocked` + `applySignals`（禁止在 `m.mu` 内调 `Signal.Set`）以及 `readActiveCursorOutsideLock` / `activeCursorLocked`（禁止在 `m.mu` 内调 `st.CursorPos()`/`Selection()`/`Controller.Refresh()`）；支持 `editor.save`/`undo`/`redo`/`bold`/`italic`/`inline_code`/`paste`/`paste_image_b64:<b64>`/`set_cursor`/`select_range`/`activate_block`/`ime_preedit`/`ime_commit` 等动作；`cmd/spanmd` 在 UI 线程同步读取 `mygo.Clipboard` 后异步调用 `WorkspaceFs.SavePastedImage` 并在完成时通过 `w.Update` / `mygo.RunOnMain` 回填链接。
 
 ## 5. `internal/automation` & `cmd/spmdctl` 自省契约（已落地：`PR-07`，`PR-08` 加固）
 

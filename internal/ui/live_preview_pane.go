@@ -61,7 +61,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				sels:     st.Selections(),
 				assetRev: assetRev,
 			}
-		}, func(v, _ livePreviewWatchKey) {
+		}, func(v, prev livePreviewWatchKey) {
 			if proj == nil {
 				return
 			}
@@ -71,6 +71,11 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			st.SetReplacements(res.Replacements)
 			st.SetBlocks(res.Blocks)
 			m.SyncFromEditor()
+			if v.assetRev != prev.assetRev {
+				ctx.Post(func() {
+					st.Refresh()
+				})
+			}
 
 			spans := sess.BlockSpans()
 			boundsSpans := spans

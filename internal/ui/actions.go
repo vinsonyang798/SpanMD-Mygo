@@ -181,6 +181,7 @@ func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func
 	ui.Shortcut(ui.Cmd, ui.KeyZ, fireEditable(ActionEditorUndo))
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, fireEditable(ActionEditorRedo))
 	ui.Shortcut(ui.Cmd, ui.KeyY, fireEditable(ActionEditorRedo))
+	ui.Shortcut(ui.Cmd, ui.KeyV, fireEditable(ActionEditorPaste))
 	ui.Shortcut(ui.Cmd, ui.KeyF, fire(ActionSearchFind))
 	ui.Shortcut(0, ui.KeyF3, fire(ActionSearchNext))
 	ui.Shortcut(ui.Shift, ui.KeyF3, fire(ActionSearchPrev))
