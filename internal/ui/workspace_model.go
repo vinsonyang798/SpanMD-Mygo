@@ -2020,14 +2020,13 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 		cur.SyncASTIfNeeded()
 	}
 	m.lastError = ""
-	bridge := m.Bridge
 	repaintCb := m.repaintFn
 	m.mu.Unlock()
 
-	if bridge != nil {
-		bridge.ClearImageCache()
-	}
-	m.AssetRevSig.Update(func(n uint64) uint64 { return n + 1 })
+	// SavePastedImage writes a brand-new unique path, so ContentSig and SyncFromEditor
+	// refresh Split/LivePreview/Read without bumping AssetRevSig (which would tear down
+	// SplitPane's ui.DynamicOn subtree) or evicting unrelated cached images; external
+	// overwrites of existing images continue to bump AssetRevSig in WatchCoordinator.
 	m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
 	m.SyncFromEditor()
 	if repaintCb != nil {

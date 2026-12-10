@@ -12,8 +12,9 @@ import (
 
 // Shell renders the top header bar, M2 workspace chrome, main canvas, and statusbar of SpanMD.
 type Shell struct {
-	Model    *WorkspaceModel
-	Dispatch func(action string)
+	Model       *WorkspaceModel
+	Dispatch    func(action string)
+	fontsWarmed bool
 }
 
 type canvasViewKey struct {
@@ -32,6 +33,46 @@ func NewShell(model *WorkspaceModel, dispatch func(action string)) *Shell {
 	return &Shell{
 		Model:    model,
 		Dispatch: dispatch,
+	}
+}
+
+// warmEditorFonts pre-shapes monospace and prose font faces with CJK fallback
+// during startup frame 1 so the first switch into Source/Split or tab open
+// does not stall layout.
+func warmEditorFonts(ctx *ui.Context, th SpanMDTheme) {
+	if ctx == nil || (th.Typography.MonoFont == "" && th.Typography.ProseFont == "") {
+		return
+	}
+	var faces []style.Attr
+	if th.Typography.MonoFont != "" {
+		base := style.Of(
+			style.Font(th.Typography.MonoFont),
+			style.FontSize(th.Typography.CodeFontSize),
+		)
+		faces = append(faces,
+			base,
+			style.Of(base, style.FontWeight(style.Bold)),
+			style.Of(base, style.Italic(true)),
+			style.Of(base, style.FontWeight(style.Bold), style.Italic(true)),
+		)
+	}
+	if th.Typography.ProseFont != "" {
+		p12 := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(12))
+		pImg := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(th.Typography.BaseFontSize*0.875))
+		p14 := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(14))
+		pBase := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(th.Typography.BaseFontSize))
+		faces = append(faces,
+			p12,
+			style.Of(p12, style.FontWeight(style.Semibold)),
+			pImg,
+			p14,
+			style.Of(p14, style.FontWeight(style.Bold)),
+			pBase,
+			style.Of(pBase, style.FontWeight(style.Bold)),
+		)
+	}
+	for _, face := range faces {
+		_ = ctx.ShapeText("0Aa中·×…▸▾", face, 0)
 	}
 }
 
@@ -60,6 +101,10 @@ func (s *Shell) Build() {
 	m := s.Model
 	th := m.Theme
 	ctx.SetTheme(th.UI)
+	if !s.fontsWarmed {
+		s.fontsWarmed = true
+		warmEditorFonts(ctx, th)
+	}
 	m.SetFallbackClipboardProvider(NewContextClipboardProvider(ctx))
 
 	RegisterRootShortcutsWithMode(s.Dispatch, func() bool { return m.Mode().IsEditable() })
