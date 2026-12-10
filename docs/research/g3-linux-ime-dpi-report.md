@@ -1,9 +1,9 @@
 # Phase G3 Report — Linux Hyprland `fcitx5` IME & Heterogeneous DPI Verification (`PR-13`)
 
 **Date:** 2026-12-10  
-**Branch:** `pr/13-linux-ime-dpi` (from `master` @ `79c9e81`)  
+**Branch:** `pr/13-linux-ime-dpi` (`16d50f8`, merged into `master` @ `473c481` from `79c9e81`)  
 **Closes:** [`docs/research/mygo-pure-go-spike-report.md`](mygo-pure-go-spike-report.md) §9.4 Deferred Verification Gap #4  
-**Status:** Verified in unit tests (`CGO_ENABLED=0` and `-race`) and isolated live Hyprland + `fcitx5` + multi-monitor DPI E2E (awaiting PR-13 Review Gate)
+**Status:** Approved & merged to `master` (PR-13 Review Gate passed; closes Spike report §9.4 gap #4)
 
 ---
 
