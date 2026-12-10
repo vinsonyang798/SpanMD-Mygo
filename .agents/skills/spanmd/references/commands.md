@@ -1,0 +1,96 @@
+# 开发、构建、验收命令与快捷键速查
+
+> 相关来源：[`AGENTS.md`](../../../../AGENTS.md) · [`SPEC-MYGO.md`](../../../../docs/spec/SPEC-MYGO.md) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md#L575-L597)
+
+## 1. Go 测试、基准与依赖纯净门禁（Phase G1 起适用）
+
+> 注：Phase G1 初始化 `go.mod` 后，在仓库根目录执行下列命令；当前尚处于 Spike 完成态。
+
+```bash
+# 全量单元测试与竞态检查（严格 CGO_ENABLED=0）
+CGO_ENABLED=0 go test -race ./...
+
+# 关键零分配 Precheck 与渲染基准
+CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPrecheck -benchmem ./internal/render
+
+# 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
+go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
+```
+
+### 单机三端 `CGO_ENABLED=0` 交叉编译（`-trimpath -ldflags="-s -w"`）
+
+```bash
+# Linux (Omarchy / Hyprland 原生 Wayland + Vulkan，依赖目标机 libgtk-4.so.1 >= 4.14 与 libvulkan.so.1)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/spanmd ./cmd/spanmd
+
+# Windows 11 + WSL2（零 MinGW / MSVC）
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/spanmd.exe ./cmd/spanmd
+
+# macOS Apple Silicon（零 Xcode / osxcross）
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/spanmd-darwin-arm64 ./cmd/spanmd
+
+# 无头自动化 CLI
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/spmdctl ./cmd/spmdctl
+```
+
+- **二进制命名红线**：Linux 主二进制必须命名为 `spanmd`（或启动前显式设置 `g_set_prgname("spanmd")`），使 MyGo GLib `prgname` 与 Wayland `app_id` / Hyprland `class` 严格等于 `spanmd`（不变量 `I1`）。
+
+## 2. `spmdctl` 与 `hypruse` 后台实机验证规范
+
+### `spmdctl` 自动化接口（`SPANMD_SOCK` + `MYGO_AUTOMATION`）
+
+| 命令 / 端点 | 用途 | 备注 |
+| :--- | :--- | :--- |
+| `SPANMD_SOCK` | `/tmp/spanmd-<id>.sock` (Linux/macOS) / Named Pipe `spanmd-<pid>` (Windows) | 兼容原 Rust IPC 协议语义 |
+| `MYGO_AUTOMATION` | MyGo `plugins/automation` 运行时无障碍树端口 | 由 `internal/automation` 桥接至 `spmdctl` |
+| `spmdctl ping` | 健康探测 | 返回进程与服务存活态 |
+| `spmdctl state` | 读取完整 `AppStateSnapshot` JSON | 含 `window_title`, `active_file`, `line_ending`, `editor_mode`, `cursor_line/col`, `block_count`, `dirty`, `frame_seq` 等 |
+| `spmdctl bounds [semantic_id]` | 查询全部或指定 `SemanticId` 的逻辑坐标框 | 基于 MyGo `plugins/automation` 唯一真源 |
+| `spmdctl action <name>` | 触发任意 `Action`（如 `editor.cycle_mode`、`window.force_repaint`） | 同步可观测状态迁移 |
+| `spmdctl capture <out.png>` | 捕获窗口渲染图像 | 自动内部调用 `Settle()` 防止后台工作区滞后 |
+
+### `hypruse` 安全隔离原则（不抢占用户桌面焦点）
+
+```bash
+# 在后台隔离工作区（如 workspace 99..90）执行 GUI 验证
+export HYPRUSE_BACKGROUND=1
+export HYPRUSE_CONFINE=launched
+export MYGO_FRAME_STATS=all   # 可选：打印帧布局/paint/present与Vulkan DMA-BUF统计
+
+# 向特定窗口发键与截图时务必指定 --window <addr>，避免误触前台窗口
+# 截图前先触发 Settle() 或 spmdctl action window.force_repaint
+# 退出时必须关闭拉起的隔离窗口并清理临时 Socket
+```
+
+## 3. 全平台 Action 与快捷键映射总表
+
+与归档黄金基线 [`archive/rust-gpui/crates/spanmd-app/src/actions.rs`](../../../../archive/rust-gpui/crates/spanmd-app/src/actions.rs) 保持 100% 对等：
+
+| Action / IPC 名称 | Linux / Windows | macOS | 作用域 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `editor.cycle_mode` | `Ctrl+Shift+E` | `Cmd+Shift+E` / `Ctrl+Shift+E` | 全局 | `Read -> Source -> Split -> LivePreview` 循环 |
+| `editor.mode.read` | `Ctrl+1` | `Cmd+1` | 全局 | 切换只读视图 |
+| `editor.mode.source` | `Ctrl+2` | `Cmd+2` | 全局 | 切换纯源码编辑 |
+| `editor.mode.split` | `Ctrl+3` | `Cmd+3` | 全局 | 切换分栏源码+预览 |
+| `editor.mode.live_preview` | `Ctrl+4` | `Cmd+4` | 全局 | 切换所见即所得实时预览 |
+| `file.open_dialog` / `editor.save` / `document.reload` | `Ctrl+O` / `Ctrl+S` / `Ctrl+R` (`F5`) | `Cmd+O` / `Cmd+S` / `Cmd+R` | 全局 | 全部走 `WorkspaceFs` 异步通道 |
+| `search.find` / `next` / `prev` / `close` | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` / `Esc` | 全局/搜索栏 | 驱动查找条并经 `SelectAndRefresh()` 跳转 |
+| `workspace.toggle_sidebar` / `toggle_outline` | `Ctrl+Shift+B` (`Ctrl+B` 非编辑态) / `Ctrl+Shift+O` | `Cmd+Shift+B` / `Cmd+Shift+O` | 全局 | 开关侧栏文件树 / 大纲树 |
+| `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏开关与多标签导航 |
+| `outline.jump_next` / `jump_prev` | `Alt+Down` / `Alt+Up` | `Alt+Down` / `Alt+Up` | 全局 | 标题大纲上下节跳转 |
+| `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除 Hyprland 隐藏工作区 VSync `idle` 节流 |
+| `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 PNG 落盘 `./assets/` |
+
+> **全局挂载约束**：全局快捷键必须挂载于 Window / 应用菜单栏（Menu Shortcuts），防止 `ui.Dynamic` 切换视图销毁获焦控件后丢失快捷键响应。
+
+## 4. 归档 Rust 黄金基线（Golden Oracle）与 Spike 复跑索引
+
+```bash
+# 只读校验归档的 Rust workspace 结构（无需编辑 archive/rust-gpui/）
+cargo metadata --manifest-path archive/rust-gpui/Cargo.toml --no-deps --format-version 1 > /dev/null
+
+# 如需运行原版 Rust M1-M3 L1 测试以核对行为基准
+cargo test --manifest-path archive/rust-gpui/Cargo.toml --workspace
+```
+
+- Spike 1–6 全套隔离代码、体积探针、Benchmark 命令与日志/截图目录索引（位于 conversation `$SCRATCH/mygo-spikes`）详见：[`mygo-pure-go-spike-report.md` 第 10 节](../../../../docs/research/mygo-pure-go-spike-report.md#L575-L602)。

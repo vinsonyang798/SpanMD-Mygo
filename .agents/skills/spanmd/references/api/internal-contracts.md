@@ -1,0 +1,216 @@
+# 内部模块核心 Go 接口与自动化契约
+
+> 权威来源：[`SPEC-MYGO.md` §4](../../../../../docs/spec/SPEC-MYGO.md#L126-L430)
+
+## 1. `internal/fs`：`WorkspaceFs`（不变量 `I3`）
+
+```go
+package fs
+
+import "context"
+
+type LineEnding string
+
+const (
+	LineEndingLF    LineEnding = "LF"
+	LineEndingCRLF  LineEnding = "CRLF"
+	LineEndingMixed LineEnding = "MIXED" // editor.Buffer 按行原样保留并上报状态栏
+)
+
+type ListDirOptions struct {
+	MaxDepth   int // 默认 6
+	MaxEntries int // 默认 5000
+}
+
+type AssetKind uint8
+
+const (
+	AssetLocal AssetKind = iota
+	AssetDataURI
+	AssetExternal
+)
+
+type ResolvedAsset struct {
+	Kind      AssetKind
+	LocalPath string // 已做归一化 / WSL 根映射 / symlink 解析
+	RawURI    string
+}
+
+type WatchOp uint8
+
+const (
+	WatchCreated WatchOp = iota
+	WatchModified
+	WatchRemoved
+)
+
+type WatchEvent struct {
+	Path string
+	Op   WatchOp
+}
+
+// WorkspaceFs 是 UI 与磁盘 / WSL2 交互的唯一异步边界。
+type WorkspaceFs interface {
+	NormalizePath(ctx context.Context, path string) string
+	Metadata(ctx context.Context, path string) (isDir bool, size int64, err error)
+	ReadDocument(ctx context.Context, path string) (content string, ending LineEnding, normalizedPath string, err error)
+	WriteDocument(ctx context.Context, path string, content string, expectedEnding LineEnding) error
+	ReadBytes(ctx context.Context, path string) ([]byte, error)
+	WriteBytes(ctx context.Context, path string, data []byte) error
+	SavePastedImage(ctx context.Context, docPath string, pngBytes []byte) (absPath, relMarkdownLink string, err error)
+	ListDir(ctx context.Context, root string, opts ListDirOptions) ([]DirEntry, error)
+	ResolveAsset(ctx context.Context, docPath string, rawLink string) (ResolvedAsset, error)
+	Watch(ctx context.Context, path string) (events <-chan WatchEvent, stop func(), err error)
+}
+```
+
+## 2. `internal/doc`：`DocumentSession` & `LivePreviewProjector`（不变量 `I2`）
+
+```go
+package doc
+
+import (
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown/parser"
+)
+
+type EditorMode uint8
+
+const (
+	ModeRead EditorMode = iota
+	ModeSource
+	ModeSplit
+	ModeLivePreview
+)
+
+type DocumentSession struct {
+	FilePath   string
+	LineEnding string // "LF" | "CRLF" | "MIXED"
+	Dirty      bool
+	Mode       EditorMode
+
+	Buffer  *editor.Buffer
+	State   *editor.State
+	AST     *parser.Document // Extensions: parser.Default | parser.ExtDollarMath | parser.ExtFrontmatter
+	LastVer uint64
+	Outline []HeadingItem
+}
+
+type LivePreviewProjector interface {
+	SyncASTIfNeeded(s *DocumentSession) bool
+	Project(s *DocumentSession, sels []editor.Selection, hooks RenderHooks) ProjectionResult
+}
+```
+
+- **不可打破的编辑契约**：
+  - 外部磁盘热重载必须经 `Buffer.EditRemote(...)` 提交，不可清空/污染本地 Undo 栈；
+  - `LivePreview` 内表格 `editor.Block` 必须定宽列布局（见 [mygo-pitfalls.md](../mygo-pitfalls.md#L25-L29)）。
+
+## 3. `internal/render`：`RenderEngine` & 4 级降级产物（不变量 `I6`/`I7`）
+
+```go
+package render
+
+import (
+	"context"
+	"time"
+)
+
+type Tier uint8
+
+const (
+	TierDirect Tier = iota
+	TierDegradeRender
+	TierSourcePill
+	TierErrorCard
+)
+
+type PrecheckReason uint16
+
+const (
+	ReasonNone PrecheckReason = 0
+	ReasonNonASCII PrecheckReason = 1 << 0
+	ReasonTag PrecheckReason = 1 << 1
+	ReasonUnsupportedColor PrecheckReason = 1 << 2
+	ReasonWrapperMacro PrecheckReason = 1 << 3
+	ReasonSemanticDSL PrecheckReason = 1 << 4
+	ReasonEmptyInput PrecheckReason = 1 << 5
+)
+
+type RenderMethod string
+
+const (
+	MethodGoMathGoDirect  RenderMethod = "gomathgo-direct"
+	MethodGoMathGoSlotSVG RenderMethod = "gomathgo+cjk-slot-text"
+	MethodGoMathGoRewrite RenderMethod = "gomathgo+macro-rewrite"
+	MethodSourcePill      RenderMethod = "degrade-source-pill"
+	MethodErrorCard       RenderMethod = "degrade-error-card"
+	MethodPlanBSobek      RenderMethod = "mathjax-sobek-purego" // //go:build math_sobek_planb
+)
+
+type TextMeasureFunc func(text string, bold, italic, mono bool) (widthEm float64, ok bool)
+
+type MathRequest struct {
+	LaTeX       string
+	Display     bool
+	FontSizePx  float32
+	MeasureText TextMeasureFunc
+}
+
+type MathMetrics struct {
+	WidthEm  float64
+	HeightEm float64 // Ascent above baseline
+	DepthEm  float64 // Descent below baseline
+	Display  bool
+}
+
+type MathArtifact struct {
+	Tier           Tier
+	Reason         PrecheckReason
+	Method         RenderMethod
+	SVG            []byte
+	HasTextElement bool     // true 时严禁进 Icon()
+	RowTags        []string // \tag / align 标签序列，无标签行以 "" 占位
+	DegradeNotes   []string // 剥离装饰宏或未知色提示
+	Metrics        MathMetrics
+	RawLaTeX       string
+	ErrorCode      string
+	ErrorDetail    string
+	Duration       time.Duration
+	CacheHit       bool
+}
+
+type DiagramArtifact struct {
+	SVG        []byte
+	WidthPx    float32
+	HeightPx   float32
+	IsFallback bool
+	ErrorMsg   string
+	Duration   time.Duration
+}
+
+type RenderEngine interface {
+	RenderMath(ctx context.Context, req MathRequest) (*MathArtifact, error)
+	RenderMermaid(ctx context.Context, src string, dark bool) (*DiagramArtifact, error)
+	Close() error
+}
+
+// WithExplicitColor 将 fill="currentColor" 转换为主题前景色 fgHex，同时保留多色 hex 属性。
+func WithExplicitColor(svgBytes []byte, fgHex string) []byte
+```
+
+## 4. `internal/ui` 安全边界组件
+
+- **`ThemeTypography`**：统一解析 `ProseFont()`、`MonoFont()`、`BaseFontSize()`、`CodeFontSize()`（`I5`）。
+- **`EditorController.SelectAndRefresh(start, end)`**：集中封装 `st.Select(...)` + `st.Refresh()`，所有搜索、大纲跳转与视图状态切换禁止直接裸调 `st.Select()`。
+- **`RenderBridge`**：
+  - 维护有限容量 GPU `*ui.SVG` LRU（建议 **256**），以 `(hash, display, fgHex)` 为键调用 `WithExplicitColor`；
+  - 行内公式构建 `markdown.InlineObject{Width: float32(m.WidthEm)*size, Height: float32(m.HeightEm)*size, Depth: float32(m.DepthEm)*size, Draw: ...}` 内调 `p.Image(expSVG, r, ui.Contain)`；
+  - 块级呈现 4 态：居中卡片 `ui.Image`、3 列对称 `ui.Row` 右对齐 `RowTags` + 底部柔和 `DegradeNotes`、中性深灰蓝 `TierSourcePill`、暗红边框 `TierErrorCard`。
+
+## 5. `internal/automation` & `cmd/spmdctl` 自省契约
+
+- **通信端点**：`SPANMD_SOCK`（`/tmp/spanmd-<id>.sock` / Named Pipe `spanmd-<pid>`）桥接 MyGo `plugins/automation` (`MYGO_AUTOMATION`)。
+- **`AppStateSnapshot` 核心字段**（保持与归档 [`archive/rust-gpui/crates/spanmd-automation`](../../../../../archive/rust-gpui/crates/spanmd-automation) 对齐）：
+  - `window_title`（格式 `<filename>[*] [<Mode>] - SpanMD`）、`active_file`、`line_ending`、`editor_mode`、`cursor_line`、`cursor_col`、`block_count`、`dirty`、`frame_seq`、`open_tabs`、`outline_count`、`scroll_offset_y`、`search_query/match_count/active_match`、`can_undo`、`can_redo`、`active_block_index`、`last_error`。
+- **帧同步**：`spmdctl action window.force_repaint` 与 `spmdctl capture` 必须驱动 `automation.Settle()`，破除 Hyprland 隐藏工作区帧回调停滞问题。

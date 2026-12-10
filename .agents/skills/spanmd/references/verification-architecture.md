@@ -1,0 +1,60 @@
+# 分层验证体系、SLA 预算与 Phase G1–G4 路线
+
+> 权威来源：[`SPEC-MYGO.md` §4.5, §5 & §7](../../../../docs/spec/SPEC-MYGO.md#L420-L497) · [`mygo-pure-go-spike-report.md` §9–§10](../../../../docs/research/mygo-pure-go-spike-report.md#L540-L602)
+
+## 1. 三层自动化验证金字塔（L1 / L2 / L3）
+
+| 层级 | 技术栈与工具 | 执行耗时 | 核心验证内容 |
+| :--- | :--- | :--- | :--- |
+| **L1：进程内 & 无头 GPU 测试** | `CGO_ENABLED=0 go test ./...` + `ui.NewTesterWith(..., TesterOptions{Dark: true})` | 秒级（全端 CI） | `WorkspaceFs`（`LF`/`CRLF`/`MIXED`、symlink、`.gitignore` 剪枝、`PollWatcher`）、`Precheck` 零分配基准、4 级降级与 `0.00 px` 基线断言、暗色画布像素与 **15s 防死锁看门狗**、`SelectAndRefresh` + `LivePreview` 按键步进 |
+| **L2：语义树与 `spmdctl` IPC 自省** | `spmdctl` + MyGo `plugins/automation` (`MYGO_AUTOMATION`) | 毫秒~百毫秒 | 全部 9 个标准 `SemanticId` 非零边界、`AppStateSnapshot` JSON 状态（标题/行尾/行列/脏位/`frame_seq`）、无头 Action 切换模式/大纲跳转/`Settle()` |
+| **L3：实机合成器与端到端脚本** | `hypruse` (Omarchy Hyprland 工作区 `99..90`) + Win11/WSL2 & macOS 真机 | 数秒 | `xwayland: false`、`class == "spanmd"`、Vulkan DMA-BUF、`hypruse keyboard` + `window.force_repaint` + 实拍截图视觉审校 |
+
+## 2. 规范 `SemanticId` 全量清单（不变量 `I4`）
+
+与已归档 Rust `crates/spanmd-automation` 对齐的核心控件 ID（MyGo 构建阶段必须绑定 `.Key(<ID>)` + `.Role(...)`）：
+
+| SemanticId | 对应模块与控件 | 用途 |
+| :--- | :--- | :--- |
+| `workspace.sidebar` | 左侧文件树导航栏 | 目录展开、切换活动文件、边界与焦点断言 |
+| `workspace.outline` | 文档标题大纲树 | 标题层级跳转与活跃章节跟踪 |
+| `tabs.bar` | 顶部多文档标签栏 | 标签切换、关闭与脏标记检查 |
+| `editor.canvas` | 主编辑/查看器容器（含模式状态视图） | 光标定位、文本输入、选区与滚动控制 |
+| `editor.mode_badge` | 模式状态徽章 / 切换触发按钮 | 当前模式读数与点击切模式验收 |
+| `statusbar.root` | 底部状态栏 | 行列号、行尾类型（`LF`/`CRLF`/`MIXED`）、总行数与降级提示 |
+| `editor.source_pane` | 分栏模式左窗格（源码编辑器） | 分屏几何比例与源码滚轮/滚动同步验证 |
+| `editor.preview_pane` | 分栏模式右窗格 / `Read` 预览画布 | `markdown.View` 公式、Mermaid 图表与 `Block` 边界采集 |
+| `editor.active_block` | `LivePreview` 当前光标所在块 / 激活替换块 | 验证进入展码、离开折叠与定宽表格块高度 |
+
+## 3. SLA 性能、体积与内存硬门槛（一票否决线）
+
+以下指标均锚定 Spike 1–6 在 `Intel i5-9300H` / `Go 1.27.4` (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) 的实测数据：
+
+| 指标项 | Spike 实测基准 | **规格硬上限 / SLA** | 测量条件 |
+| :--- | :--- | :--- | :--- |
+| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`) | **`<= 18.00 MiB`**（严禁迫近 `sobek` `27.23 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
+| **`windows/amd64` 体积** | `17.22 MiB` (`18,054,144 B`) | **`<= 19.00 MiB`** | 同上 |
+| **`darwin/arm64` 体积** | `15.41 MiB` (`16,153,922 B`) | **`<= 17.00 MiB`** | 同上 |
+| **`Precheck` 纯 ASCII 开销** | `12.70–108.3 ns/op` (`0 allocs`) | **`<= 200 ns/op` 且严格 `0 B/op, 0 allocs/op`** | `go test -bench` |
+| **直出纯 ASCII 公式** | `73.28 µs` (`E=mc^2`) / `168.5 µs` (`\sum`) | **`<= 300 µs/op`** | 无缓存单次实测 |
+| **Tier 1 降级公式** | `71.81–564.14 µs` | **单行 `<= 500 µs/op`；多行 `aligned <= 1.5 ms/op`** | 无缓存单次实测 |
+| **缓存命中延迟** | `311.4 ns/op` (`1 alloc`) | **`<= 1 µs/op`** | LRU Hit |
+| **200 KB 文档解析与增量** | 冷 `3.515 ms`，中段 `0.515 ms` (`5 allocs`) | **冷开 `<= 5 ms`；增量 `<= 1 ms` (`<= 10 allocs`)** | 200 KB 中英混合文档 |
+| **UI 稳态无 GC 帧耗时** | `1.1–4.8 ms`（首帧含 2 次 GC `145.3 ms`） | **稳态无 GC 帧 `<= 8.3 ms` (120 Hz)** | Hyprland `MYGO_FRAME_STATS=all` |
+| **渲染核心 `VmRSS` / 冷启** | `degrade-bench` `12.42–12.47 MiB RSS`，冷 init `1.23–1.33 ms` | **`degrade-bench` `VmRSS <= 20 MiB`；冷 init `<= 5 ms`** | `/proc/self/status` |
+
+## 4. 分阶段实施路线（Phases G1–G4）与待真机验证清单
+
+| 阶段 | 对标 Rust 里程碑 | 核心交付范围与退出门槛 |
+| :--- | :--- | :--- |
+| **Phase G1（当前准入）** | 地基 + `spanmd-fs` + `spanmd-render` | ① 仓库根初始化 `go.mod` 与 CI `CGO_ENABLED=0` 交叉构建 + `go list -deps` 零 JS 门禁；② 完整实现 `internal/fs`（平移 [`archive/rust-gpui/crates/spanmd-fs/tests/integration.rs`](../../../../archive/rust-gpui/crates/spanmd-fs/tests/integration.rs) 全集 + `PollWatcher`）；③ 完整实现 `internal/render`（`RenderEngine` + `Precheck` + 4 级降级 + `go-mermaid` + `ByteLRU`）与 L1 暗色基线回归集 |
+| **Phase G2** | `M1` + `M2` + `M3` | 落地 `internal/doc`（`DocumentSession`、`LivePreview` 定宽表格、大纲/搜索、滚动同步）、`internal/automation` + `spmdctl` 及 `internal/ui`（`EditorController`、`RenderBridge`、**系统剪贴板 PNG 粘贴落盘隔离 E2E**） |
+| **Phase G3** | `M1/M3 L3` + `M4` | 用 `hypruse` + `spmdctl` 重建 `verify-m{1,2,3}-hypruse.sh` 等效 L3 脚本；完成 **Linux `fcitx5` 候选框/多屏 DPI**、**Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
+| **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
+
+### 当前显式标注的 5 项待真机验证缺口（`SPEC-MYGO.md` §7.2 / 调研 §9.4）
+1. **Windows 11 + WSL2 真机**（`Win32+D3D+DirectWrite`、冷启枚举、`\\wsl.localhost\` 根路径与 9P `Stat` 轮询实测）→ Phase G3
+2. **macOS (`darwin/arm64`) 真机**（Metal / CoreText 排版与 Cmd/IME）→ Phase G3
+3. **系统剪贴板 PNG 图片读写与粘贴落盘 E2E**（Spike 3 因保护宿主剪贴板进程而跳过 `wl-copy` 实写）→ Phase G2/G3
+4. **Hyprland 真机 `fcitx5` 中文候选框光标坐标跟随与多屏异构 DPI** → Phase G3
+5. **200 KB+ 长文高频率混合滚动与 GC 稳态压测** → Phase G4

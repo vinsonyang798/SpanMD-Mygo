@@ -1,0 +1,15 @@
+# Build & artifact outputs (Go v1 + archived Rust target)
+/bin/
+/archive/rust-gpui/target/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Editor / OS / IPC runtime noise
+**/*.rs.bk
+*.swp
+*.swo
+.DS_Store
+*.sock
+/tmp/

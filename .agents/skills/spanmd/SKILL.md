@@ -1,0 +1,32 @@
+---
+name: spanmd
+description: SpanMD（Go CGO_ENABLED=0 + MyGo 1.0 Native UI）项目知识库。当用户请求：(1) 了解 SpanMD 架构、不变量 I1-I7、包边界或 Phase G1-G4 路线；(2) 查询开发构建、零依赖门禁、spmdctl 自省或 hypruse 验收命令与快捷键；(3) 处理 4 级公式降级、gomathgo/Mermaid 渲染、RenderEngine 契约或 Plan B 触发阈值；(4) 排查 MyGo v1.0.0-beta.10 / gomathgo 已知框架坑（Icon 死锁、currentColor 退黑、Select+Refresh 等）；(5) 查询 Omarchy Wayland / Windows 11 WSL2 / macOS 跨平台规范、内部模块接口或归档 Rust 黄金基线时触发。
+version: "1.0.0"
+created_at: "2026-12-10"
+updated_at: "2026-12-10"
+---
+
+# SpanMD 项目知识库
+
+## 项目概览
+
+- **项目名称**: SpanMD（主程序 `spanmd`，无头自省 CLI `spmdctl`）
+- **当前阶段**: **Approved for Phase G1 Entry（有条件 Go）** —— 完成 Spike 1–6 全量实证与 [`SPEC-MYGO-v1.0`](../../../docs/spec/SPEC-MYGO.md)；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
+- **锁定技术栈**: 纯 Go（`>= 1.27.4`，`CGO_ENABLED=0`）+ `github.com/egoist/mygo@v1.0.0-beta.10`（Native UI / Vulkan / Direct3D / Metal / `ui/editor` / `ui/markdown` / `plugins/automation`）+ `github.com/polestorm/gomathgo@v0.0.0-20261202113617-650a163ea8d8` + `github.com/zkrebbekx/go-mermaid@v0.1.6`（零 WebView、零运行期 JS VM / Wasm）
+- **核心权威文档**: [`AGENTS.md`](../../../AGENTS.md) · [`SPEC-MYGO.md`](../../../docs/spec/SPEC-MYGO.md) · [`mygo-pure-go-spike-report.md`](../../../docs/research/mygo-pure-go-spike-report.md) · [`archive/rust-gpui/README.md`](../../../archive/rust-gpui/README.md)
+
+## 参考文档
+
+| 文档 | 说明 |
+|------|------|
+| [overview.md](references/overview.md) | 架构定位、7 大不变量（`I1`–`I7`）、3 项 `$architect` 选型、状态归属、依赖 DAG 与 Rust 黄金基线关系 |
+| [commands.md](references/commands.md) | `CGO_ENABLED=0` 构建/测试/基准、零 JS 依赖门禁、`spmdctl`、`hypruse` 后台规范、全平台快捷键与 Rust 基线校验命令 |
+| [math-render-pipeline.md](references/math-render-pipeline.md) | `ADR-2026-12-10` 决策与代价对照、零分配 `Precheck`、4 级公式降级、槽位 `<text>` 注入、`go-mermaid`、体验损失与 Plan B 触发阈值 |
+| [mygo-pitfalls.md](references/mygo-pitfalls.md) | MyGo `v1.0.0-beta.10` 与 `gomathgo` 6 大实机坑位根因及强制规避规范，外加已证伪路径（`wazero+qjs`、`gotreesitter`）记录 |
+| [cross-platform-wsl.md](references/cross-platform-wsl.md) | Linux Omarchy/Hyprland、Windows 11 + WSL2（UNC/9P 轮询）与 macOS `darwin/arm64` 跨平台规则、`ThemeTypography` 与行尾保真 |
+| [verification-architecture.md](references/verification-architecture.md) | L1/L2/L3 验证金字塔、9 个标准 `SemanticId`、SLA 硬指标预算、Phase G1–G4 准出门槛与待真机验证清单 |
+| [api/internal-contracts.md](references/api/internal-contracts.md) | 核心内部模块 Go 接口与协议契约：`WorkspaceFs`、`DocumentSession`、`RenderEngine`、`EditorController`/`RenderBridge`、`AppStateSnapshot` |
+
+## 更新日志
+
+- **v1.0.0 (2026-12-10)**: 围绕 [`SPEC-MYGO-v1.0`](../../../docs/spec/SPEC-MYGO.md) 与 Spike 1–6 / `ADR-2026-12-10` 净室重建 Go (`CGO_ENABLED=0`) + MyGo 1.0 原生 UI 项目知识库，取代已归档至 [`archive/rust-gpui/.agents/skills/spanmd/`](../../../archive/rust-gpui/.agents/skills/spanmd/SKILL.md) 的 Rust + GPUI `v0.3.0` 旧版知识库。

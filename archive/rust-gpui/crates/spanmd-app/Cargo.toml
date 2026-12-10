@@ -1,0 +1,38 @@
+[package]
+name = "spanmd-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "spanmd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arboard.workspace = true
+blake3.workspace = true
+clap.workspace = true
+futures-lite.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+resvg.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smol.workspace = true
+spanmd-automation.workspace = true
+spanmd-core.workspace = true
+spanmd-fs.workspace = true
+spanmd-render.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+usvg.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { workspace = true, features = ["wayland-data-control"] }

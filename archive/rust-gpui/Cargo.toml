@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/spanmd-fs",
+    "crates/spanmd-core",
+    "crates/spanmd-render",
+    "crates/spanmd-automation",
+    "crates/spanmd-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["SpanMD Contributors"]
+
+[workspace.dependencies]
+# Internal workspace crates
+spanmd-fs = { path = "crates/spanmd-fs" }
+spanmd-core = { path = "crates/spanmd-core" }
+spanmd-render = { path = "crates/spanmd-render" }
+spanmd-automation = { path = "crates/spanmd-automation" }
+
+# UI framework (native Wayland on Linux via gpui-pre-platform; X11 omitted by default)
+gpui-kit = { version = "0.11", default-features = false, features = ["component", "assets"] }
+
+# Document engine & parsing
+ropey = "1.6"
+pulldown-cmark = "0.13"
+tree-sitter = "0.27"
+tree-sitter-md = "0.5"
+syntect = "5.3"
+
+# Browserless math & diagram rendering
+typst = "0.15"
+typst-svg = "0.15"
+typst-assets = "0.15"
+mitex = "0.2"
+mermaid-rs-renderer = "0.3"
+resvg = "0.47"
+usvg = "0.47"
+image = "0.25"
+blake3 = "1.8"
+lru = "0.19"
+
+# Virtual filesystem & OS integration
+notify = "8.2"
+ignore = "0.4"
+dunce = "1.0"
+arboard = "3.7"
+rfd = "0.18"
+
+# Async, IPC, CLI, serialization & logging
+interprocess = "2.4"
+smol = "2.0"
+futures-lite = "2.6"
+async-trait = "0.1"
+parking_lot = "0.13"
+clap = { version = "4.6", features = ["derive", "env"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3.27"
