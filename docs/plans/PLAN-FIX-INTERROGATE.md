@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :---: | :---: | :--- | :---: |
 | **Batch 1** | `fix/batch-1-p1-data-loss-and-pr15` | `master` (`e5c3faf`) | 7 | `3 P1, 4 P2` | `PR-05.2`, `PR-08.2`, `PR-10.1` (P1 data/line-ending loss) + `PR-15.1`..`PR-15.4` (LivePreview refresh/wheel/Read jump/Plan B telemetry) | [x] (`6160193`, 7/50) |
 | **Batch 2** | `fix/batch-2-fs-gitignore-wsl-poll` | Batch 1 merged | 5 | `5 P2` | `internal/fs`: `PR-02.1`..`PR-02.5` (`.gitignore` negation/ancestors, WSL2 UNC `ResolveAsset`, `PollWatcher`, file mode preservation) | [x] (`c7b77b3`, 12/50) |
-| **Batch 3** | `fix/batch-3-render-math-cache-mermaid` | Batch 1 merged | 12 | `12 P2` | `internal/render`: `PR-03.1`..`PR-03.8` (sentinels, `\ref`, `%` comments, macro pass ordering, color pool/models/`NaN`, `\bm`/`aligned` tags) + `PR-04.1`..`PR-04.4` (slice clone, `MeasureEpoch`, `Close()` race, Mermaid validation) | [ ] |
+| **Batch 3** | `fix/batch-3-render-math-cache-mermaid` | Batch 1 merged | 12 | `12 P2` | `internal/render`: `PR-03.1`..`PR-03.8` (sentinels, `\ref`, `%` comments, macro pass ordering, color pool/models/`NaN`, `\bm`/`aligned` tags) + `PR-04.1`..`PR-04.4` (slice clone, `MeasureEpoch`, `Close()` race, Mermaid validation) | [x] (`0bbf488`, 24/50) |
 | **Batch 4** | `fix/batch-4-doc-session-livepreview` | Batch 1 merged | 4 | `4 P2` | `internal/doc`: `PR-05.1` (AST sync on direct `Buffer`/`State` edits), `PR-06.1`..`PR-06.3` (table AST snapshot, EOF blocks without `\n`, nested list/task overlapping replacements) | [ ] |
 | **Batch 5** | `fix/batch-5-ui-actions-search-focus-nav` | Batch 1 & 2 merged | 8 | `8 P2` | `internal/ui` M1/M2: `PR-08.1` (`file.open_dialog`/`Ctrl+O`/`editor.cut` — verify MyGo native dialog API first), `PR-08.3`, `PR-08.4`, `PR-09.1`..`PR-09.5` | [ ] |
 | **Batch 6** | `fix/batch-6-ui-split-virtualization-paste-bounds` | Batch 1 & 5 merged | 10 | `10 P2` | `internal/ui` M3/PR-11/PR-12: `PR-10.2`..`PR-10.6`, `PR-11.1`..`PR-11.4`, `PR-12.1` | [ ] |
@@ -258,7 +258,7 @@ Branch: `fix/batch-3-render-math-cache-mermaid` (after Batch 1 merged into `mast
 - [x] `BenchmarkPrecheck_*` (`0 B/op, 0 allocs/op`), `BenchmarkRender_CacheHit` (`773.8–781.1 ns/op`, `2 allocs/op`), `BenchmarkMermaid_FlowchartCJK` (`100.7–107.1 µs/op`), `./scripts/verify-render-rss.sh` (`post_100_rss_mib=11.34 <= 20 MiB`, `errors=0`) PASS
 - [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, 7/7 pure-Go & `-race`, `bin/spanmd 17.82 MiB` / `bin/spanmd.exe 18.63 MiB` / `bin/spanmd-darwin-arm64 16.71 MiB` / `bin/spmdctl 3.30 MiB`, Rust archive clean)
 - [x] `kb u` write-back (`SKILL.md` `v1.0.18`, `references/math-render-pipeline.md`)
-- [ ] **Batch 3 Review Gate** (awaiting review/approval on `fix/batch-3-render-math-cache-mermaid` before merging to `master`)
+- [x] **Batch 3 Review Gate** (approved & merged to `master` as `0bbf488`; progress `24/50`)
 
 ---
 
