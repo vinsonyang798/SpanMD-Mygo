@@ -146,6 +146,9 @@ type WorkspaceModel struct {
 	chrome           chromeState
 	scrollOffsetY    float32
 	lastError        string
+	cursorState      *editor.State
+	cursorPos        editor.Pos
+	cursorSel        editor.Selection
 	activeBlockIdx   *int
 	previewSyncBlock *int
 	imeMarkedText    *string
@@ -419,6 +422,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	if existing, ok := m.tabs.sessions[path]; ok && existing != nil {
 		m.tabs.active = path
 		m.Controller.Bind(existing.State)
+		m.resetCursorCacheLocked(existing)
 		m.Bridge.SetDocPath(path)
 		m.lastError = ""
 		m.imeMarkedText = nil
@@ -437,6 +441,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 			titleCb(title)
 		}
 		m.syncWatchTarget()
+		m.syncSignalsOnly()
 		return
 	}
 
@@ -460,6 +465,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	m.tabs.sessions[path] = sess
 	m.tabs.active = path
 	m.Controller.Bind(sess.State)
+	m.resetCursorCacheLocked(sess)
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
 	m.imeMarkedText = nil
@@ -500,6 +506,7 @@ func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 					titleCb(title)
 				}
 				m.syncWatchTarget()
+				m.syncSignalsOnly()
 				return nil
 			}
 			m.mu.Unlock()
@@ -518,6 +525,7 @@ func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 func (m *WorkspaceModel) activateExistingTabLocked(path string, sess *doc.DocumentSession) {
 	m.tabs.active = path
 	m.Controller.Bind(sess.State)
+	m.resetCursorCacheLocked(sess)
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
 	m.imeMarkedText = nil
@@ -565,6 +573,7 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 	}
 
 	m.mu.Lock()
+	syncActive := false
 	if sess := m.tabs.sessions[path]; sess != nil {
 		sess.ApplyExternalReload(loaded.RawContent, true)
 		if loaded.Ending != "" {
@@ -573,6 +582,7 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 		if sess == m.activeSessionLocked() {
 			m.lastError = ""
 			m.recomputeSearchLocked(sess)
+			syncActive = true
 		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
@@ -581,6 +591,9 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
+	}
+	if syncActive {
+		m.SyncFromEditor()
 	}
 }
 
@@ -658,6 +671,7 @@ func (m *WorkspaceModel) SelectTabIndex(idx int) bool {
 		titleCb(title)
 	}
 	m.syncWatchTarget()
+	m.syncSignalsOnly()
 	return true
 }
 
@@ -704,6 +718,7 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 		titleCb(title)
 	}
 	m.syncWatchTarget()
+	m.syncSignalsOnly()
 	return true
 }
 
@@ -747,15 +762,19 @@ func (m *WorkspaceModel) resolveTabIndex(arg string) (int, bool) {
 
 // SetMode switches EditorMode and synchronizes title, status, and automation snapshot.
 func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	needRefresh := false
+
 	m.mu.Lock()
 	if sess := m.activeSessionLocked(); sess != nil {
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 		prevMode := sess.Mode
 		if mode == doc.ModeSplit && prevMode != doc.ModeSplit {
 			m.chrome.splitPrevMode = prevMode
 		}
 		sess.SetMode(mode)
 		m.syncModeBlocksOnSwitchLocked(sess, prevMode)
-		m.Controller.Refresh()
+		needRefresh = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -764,13 +783,20 @@ func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
 	if titleCb != nil {
 		titleCb(title)
 	}
+	if needRefresh {
+		m.Controller.Refresh()
+	}
 }
 
 // CycleMode advances mode through Read -> Source -> Split -> LivePreview -> Read.
 func (m *WorkspaceModel) CycleMode() doc.EditorMode {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	needRefresh := false
+
 	m.mu.Lock()
 	next := doc.ModeRead
 	if sess := m.activeSessionLocked(); sess != nil {
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 		prevMode := sess.Mode
 		next = prevMode.Next()
 		if next == doc.ModeSplit && prevMode != doc.ModeSplit {
@@ -778,7 +804,7 @@ func (m *WorkspaceModel) CycleMode() doc.EditorMode {
 		}
 		sess.SetMode(next)
 		m.syncModeBlocksOnSwitchLocked(sess, prevMode)
-		m.Controller.Refresh()
+		needRefresh = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -787,14 +813,21 @@ func (m *WorkspaceModel) CycleMode() doc.EditorMode {
 	if titleCb != nil {
 		titleCb(title)
 	}
+	if needRefresh {
+		m.Controller.Refresh()
+	}
 	return next
 }
 
 // ToggleSplitPane toggles between ModeSplit and the previously active EditorMode (default ModeRead).
 func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+	needRefresh := false
+
 	m.mu.Lock()
 	next := doc.ModeSplit
 	if sess := m.activeSessionLocked(); sess != nil {
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 		prevMode := sess.Mode
 		if prevMode == doc.ModeSplit {
 			prev := m.chrome.splitPrevMode
@@ -808,7 +841,7 @@ func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
 		}
 		sess.SetMode(next)
 		m.syncModeBlocksOnSwitchLocked(sess, prevMode)
-		m.Controller.Refresh()
+		needRefresh = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -816,6 +849,9 @@ func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
+	}
+	if needRefresh {
+		m.Controller.Refresh()
 	}
 	return next
 }
@@ -1067,12 +1103,14 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 
 // OutlineJumpNext jumps to the next outline heading (wrapping around).
 func (m *WorkspaceModel) OutlineJumpNext() bool {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
 	if sess == nil {
 		m.mu.Unlock()
 		return false
 	}
+	m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 	sess.SyncASTIfNeeded()
 	n := len(sess.Outline)
 	if n == 0 {
@@ -1082,7 +1120,8 @@ func (m *WorkspaceModel) OutlineJumpNext() bool {
 	cur := m.chrome.activeHeadingIdx
 	if cur < 0 || cur >= n {
 		if sess.State != nil {
-			cur = sess.OutlineIndexAtByte(sess.State.Selection().Head)
+			_, cachedSel := m.activeCursorLocked(sess)
+			cur = sess.OutlineIndexAtByte(cachedSel.Head)
 		}
 	}
 	next := 0
@@ -1095,12 +1134,14 @@ func (m *WorkspaceModel) OutlineJumpNext() bool {
 
 // OutlineJumpPrev jumps to the previous outline heading (wrapping around).
 func (m *WorkspaceModel) OutlineJumpPrev() bool {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
 	if sess == nil {
 		m.mu.Unlock()
 		return false
 	}
+	m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 	sess.SyncASTIfNeeded()
 	n := len(sess.Outline)
 	if n == 0 {
@@ -1110,7 +1151,8 @@ func (m *WorkspaceModel) OutlineJumpPrev() bool {
 	cur := m.chrome.activeHeadingIdx
 	if cur < 0 || cur >= n {
 		if sess.State != nil {
-			cur = sess.OutlineIndexAtByte(sess.State.Selection().Head)
+			_, cachedSel := m.activeCursorLocked(sess)
+			cur = sess.OutlineIndexAtByte(cachedSel.Head)
 		}
 	}
 	prev := n - 1
@@ -1263,7 +1305,8 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 							curSess.LineEnding = string(ending)
 						}
 						var repaintCb func()
-						if changed && evPath == m.tabs.active {
+						syncActive := changed && evPath == m.tabs.active
+						if syncActive {
 							m.lastError = ""
 							m.recomputeSearchLocked(curSess)
 							repaintCb = m.repaintFn
@@ -1274,6 +1317,9 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 						m.applySignals(sigSnap)
 						if titleCb != nil {
 							titleCb(title)
+						}
+						if syncActive {
+							m.SyncFromEditor()
 						}
 						if repaintCb != nil {
 							repaintCb()
@@ -1539,15 +1585,71 @@ func (m *WorkspaceModel) syncSignalsOnly() {
 	m.syncEditorState(false)
 }
 
+func (m *WorkspaceModel) readActiveCursorOutsideLock() (*editor.State, editor.Pos, editor.Selection, bool) {
+	m.mu.Lock()
+	var st *editor.State
+	if sess := m.activeSessionLocked(); sess != nil {
+		st = sess.State
+	}
+	m.mu.Unlock()
+	if st == nil {
+		return nil, editor.Pos{}, editor.Selection{}, false
+	}
+	return st, st.CursorPos(), st.Selection(), true
+}
+
+func (m *WorkspaceModel) storeCursorCacheLocked(sess *doc.DocumentSession, st *editor.State, pos editor.Pos, sel editor.Selection, ok bool) {
+	if !ok || sess == nil || sess.State == nil {
+		if sess == nil || sess.State == nil {
+			m.cursorState = nil
+			m.cursorPos = editor.Pos{}
+			m.cursorSel = editor.Selection{}
+		}
+		return
+	}
+	if sess.State == st {
+		m.cursorState = st
+		m.cursorPos = pos
+		m.cursorSel = sel
+	}
+}
+
+func (m *WorkspaceModel) resetCursorCacheLocked(sess *doc.DocumentSession) {
+	if sess == nil || sess.State == nil {
+		m.cursorState = nil
+		m.cursorPos = editor.Pos{}
+		m.cursorSel = editor.Selection{}
+		return
+	}
+	if m.cursorState != sess.State {
+		m.cursorState = sess.State
+		m.cursorPos = editor.Pos{}
+		m.cursorSel = editor.Selection{}
+	}
+}
+
+func (m *WorkspaceModel) activeCursorLocked(sess *doc.DocumentSession) (editor.Pos, editor.Selection) {
+	if sess == nil || sess.State == nil || m.cursorState != sess.State {
+		return editor.Pos{}, editor.Selection{}
+	}
+	return m.cursorPos, m.cursorSel
+}
+
 func (m *WorkspaceModel) syncEditorState(allowRecomputeSearch bool) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+
 	m.mu.Lock()
 	if sess := m.activeSessionLocked(); sess != nil {
+		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
 		astChanged := sess.SyncASTIfNeeded()
 		if allowRecomputeSearch && astChanged {
 			m.recomputeSearchLocked(sess)
 		}
 		m.syncBlocksFromCursorLocked(sess)
 	} else {
+		m.cursorState = nil
+		m.cursorPos = editor.Pos{}
+		m.cursorSel = editor.Selection{}
 		m.activeBlockIdx = nil
 		m.previewSyncBlock = nil
 	}
@@ -1663,14 +1765,16 @@ func (m *WorkspaceModel) SaveCurrent(ctx context.Context) error {
 }
 
 func (m *WorkspaceModel) formatInline(toggle func(s *doc.DocumentSession, start, end int) (int, int, bool)) bool {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
-	if sess == nil || sess.State == nil || !sess.Mode.IsEditable() {
+	if sess == nil || sess.State == nil || !sess.Mode.IsEditable() || !hasCursor {
 		m.mu.Unlock()
 		return false
 	}
-	sel := sess.State.Selection()
-	ns, ne, changed := toggle(sess, sel.Start(), sel.End())
+	m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
+	_, cachedSel := m.activeCursorLocked(sess)
+	ns, ne, changed := toggle(sess, cachedSel.Start(), cachedSel.End())
 	m.mu.Unlock()
 	if changed {
 		m.Controller.SelectAndRefresh(ns, ne)
@@ -1806,8 +1910,11 @@ func (m *WorkspaceModel) ActivateBlock(idx int) error {
 	m.Controller.MoveCaretAndRefresh(targetByte)
 	m.Controller.ScrollToLine(line)
 
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+
 	m.mu.Lock()
 	if cur := m.activeSessionLocked(); cur == sess {
+		m.storeCursorCacheLocked(cur, st, pos, sel, hasCursor)
 		switch sess.Mode {
 		case doc.ModeLivePreview:
 			m.activeBlockIdx = intPtr(idx)
@@ -1831,7 +1938,9 @@ func (m *WorkspaceModel) ActivateBlock(idx int) error {
 
 // SetIMEPreedit records active IME composition preedit text without modifying the buffer.
 func (m *WorkspaceModel) SetIMEPreedit(text string) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
+	m.storeCursorCacheLocked(m.activeSessionLocked(), st, pos, sel, hasCursor)
 	if text == "" {
 		m.imeMarkedText = nil
 	} else {
@@ -1888,10 +1997,8 @@ func (m *WorkspaceModel) syncModeBlocksOnSwitchLocked(sess *doc.DocumentSession,
 		return
 	}
 	sess.SyncASTIfNeeded()
-	head := 0
-	if sess.State != nil {
-		head = sess.ClampByte(sess.State.Selection().Head)
-	}
+	_, sel := m.activeCursorLocked(sess)
+	head := sess.ClampByte(sel.Head)
 	switch sess.Mode {
 	case doc.ModeLivePreview:
 		if bi, ok := sess.BlockIndexForByte(head); ok {
@@ -1921,10 +2028,8 @@ func (m *WorkspaceModel) syncBlocksFromCursorLocked(sess *doc.DocumentSession) {
 		m.previewSyncBlock = nil
 		return
 	}
-	head := 0
-	if sess.State != nil {
-		head = sess.ClampByte(sess.State.Selection().Head)
-	}
+	_, sel := m.activeCursorLocked(sess)
+	head := sess.ClampByte(sel.Head)
 	switch sess.Mode {
 	case doc.ModeLivePreview:
 		if bi, ok := sess.BlockIndexForByte(head); ok {
@@ -1950,7 +2055,9 @@ func (m *WorkspaceModel) syncBlocksFromCursorLocked(sess *doc.DocumentSession) {
 
 // RecordError updates last_error in signals and Registry without flipping Dirty.
 func (m *WorkspaceModel) RecordError(msg string) {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
+	m.storeCursorCacheLocked(m.activeSessionLocked(), st, pos, sel, hasCursor)
 	m.lastError = msg
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -1962,8 +2069,10 @@ func (m *WorkspaceModel) RecordError(msg string) {
 
 // SyncSnapshot pushes all 23 canonical fields to automation.Registry and returns the snapshot.
 func (m *WorkspaceModel) SyncSnapshot() automation.AppStateSnapshot {
+	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.storeCursorCacheLocked(m.activeSessionLocked(), st, pos, sel, hasCursor)
 	return m.buildAndPublishSnapshotLocked()
 }
 
@@ -2142,10 +2251,9 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 			snap.CanRedo = sess.Buffer.CanRedo()
 		}
 		if sess.State != nil {
-			pos := sess.State.CursorPos()
+			pos, sel := m.activeCursorLocked(sess)
 			snap.CursorLine = pos.Line
 			snap.CursorCol = pos.Col
-			sel := sess.State.Selection()
 			if sel.Head >= sel.Anchor {
 				snap.SelectionLen = sel.Head - sel.Anchor
 			} else {
