@@ -172,84 +172,93 @@ Branch: `fix/batch-3-render-math-cache-mermaid` (after Batch 1 merged into `mast
 - **Reproduction**: `\text{ZZSPMD0ZZ}+中文`, `\textcolor{#fa0001}{\overline{x}}+中文`, `\textcolor{#fa0001}{\frac{a}{b}}+\text{中文}` mutate original user elements.
 - **Fix Plan**: Generate collision-free markers guaranteed absent from `s.rawSrc` (skipping any colliding `ZZSPMD...` or `#faXXXX` IDs against source scan), and guard `replaceSVGSentinels` to match only injected sentinel rule heights/attrs or reserved uncolliding hex slots.
 - **Acceptance**: Literal `ZZSPMD0ZZ` and `#fa0001` user formulas render untouched alongside CJK slots.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_1_SentinelCollisionsWithUserInput` red->green; `chooseSafeSlotPrefix` skips user `ZZSPMD*`, `nextFreeSlotHex` skips `usedUserHex` & `rawSrcLower` hex substrings, `rewriteMathMLForSlots` uses exact `markerToSlot` lookup, and `replaceSVGSentinels` validates width/height and consumes matched `#faXXXX` IDs once).
 
 ### 3.2 `PR-03.2` `[P2]` — `\ref` / `\eqref` emit raw underscores into math mode (`double-subscript` `TierErrorCard`)
 - **Location**: [`internal/render/degrade.go:417-430`](../../internal/render/degrade.go#L417-L430)
 - **Reproduction**: `\ref{fig_1_2}` and `\eqref{eq:a_b_c}` degrade to `TierErrorCard` (`double-subscript`).
 - **Fix Plan**: Wrap emitted label text in `\text{...}` (or escape underscores `\_`) so MathML treats reference labels as literal text rather than nested math subscripts.
 - **Acceptance**: `\ref{fig_1_2}` and `\eqref{eq:a_b_c}` render at `TierDegradeRender` without error.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_2_RefAndEqrefUnderscores` red->green; `escapeTeXText` escapes `{ } $ % & # _` and wraps emitted `\ref`/`\eqref` labels inside `\text{...}`).
 
 ### 3.3 `PR-03.3` `[P2]` — `Precheck` and `rewriteSegment` fail to skip TeX `%` comments
 - **Location**: [`internal/render/precheck.go:7-75`](../../internal/render/precheck.go#L7-L75), [`internal/render/degrade.go:391-402`](../../internal/render/degrade.go#L391-L402)
 - **Reproduction**: `"E = mc^2 % \\ce{H2O}\n"` routes to `TierSourcePill`; `"x^2 + y^2 = 1 % \\tag{99}\n"` leaks spurious `RowTags`.
 - **Fix Plan**: Skip unescaped `%` through `\n` during `Precheck` (maintaining zero heap allocs!) and strip/ignore TeX `%` comments during Pass 1/Pass 2 rewrites.
 - **Acceptance**: Commented macros don't alter `Precheck.Tier` or `RowTags`; `TestPrecheckZeroAllocsOnASCII` still passes with 0 allocs.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_3_PrecheckAndRewriteSkipTeXComments` & `TestPrecheckZeroAllocsOnASCII` red->green; `Precheck`/`skipSpaces` plus `rewriteSegment`/`extractNonASCIISlots`/`readBracedArg`/`readEnvironment`/`walkTextWrapper` skip unescaped `%...\n` while preserving `\%` and `\\` with `0 allocs`).
 
 ### 3.4 `PR-03.4` `[P2]` — Pass 1 rewrites inside `\text{...}` before Pass 2 extracts CJK slots
 - **Location**: [`internal/render/degrade.go:254-268,432-445,615-625`](../../internal/render/degrade.go#L254-L268)
 - **Reproduction**: `\text{... \textcolor{#00ff00}{快} 50\% 中文}` leaks raw `\textcolor{Purple}{快}` and `\%` into SVG `<text>`.
 - **Fix Plan**: Protect or recursively split/unescape styled spans inside `\text{...}` when emitting CJK slots so color wrappers apply outside slot `<text>` and `\%` unescapes to `%`.
 - **Acceptance**: Styled CJK text renders with clean UTF-8 text and explicit color `<text fill="#...">` without raw TeX macros.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_4_TextWrapperNestedColorAndEscapes` red->green; `emitTextWrapperSlots` + `walkTextWrapper` split nested `\textcolor`/`{\color}`/`\textbf`/`\textit`/`\texttt` outside slot boundaries, wrap multi-atom replacements in `{...}`, and unescape TeX symbols cleanly).
 
 ### 3.5 `PR-03.5` `[P2]` — `allocColorSentinel` does not deduplicate identical hex colors (>10 repeats drops color)
 - **Location**: [`internal/render/degrade.go:204-215`](../../internal/render/degrade.go#L204-L215)
 - **Reproduction**: Repeating `\textcolor{#ff6b6b}` 11+ times triggers `颜色槽位耗尽，已保留内容`.
 - **Fix Plan**: Cache `targetHex -> sentinelName` lookup inside `rewriteState` so identical hex colors reuse the same sentinel slot.
 - **Acceptance**: Unlimited reuse of `<= 10` distinct hex colors in one formula keeps full coloring.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_5_ColorSentinelDeduplication` red->green; `rewriteState.colorToSentinel` reuses existing sentinel names by normalized lowercase hex across `#hex`/`[HTML]`/`[RGB]`).
 
 ### 3.6 `PR-03.6` `[P2]` — `\fcolorbox[RGB]` / `\fcolorbox[HTML]` fails optional `[model]` parsing
 - **Location**: [`internal/render/degrade.go:488-492`](../../internal/render/degrade.go#L488-L492)
 - **Reproduction**: `\fcolorbox[RGB]{255,0,0}{0,255,0}{x}` returns `TierSourcePill` (`unknown-command`).
 - **Fix Plan**: Parse optional `[model]` argument cleanly in the `\fcolorbox` branch (matching `\textcolor` / `\colorbox` `readColorArgs` behavior) and downgrade safely to colored `\boxed`.
 - **Acceptance**: `\fcolorbox[RGB]` and `\fcolorbox[HTML]` render cleanly at `TierDegradeRender`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_6_FColorBoxOptionalModel` red->green; `\fcolorbox` parses two color specs via `readColorArgs` before downgrading content into `\boxed{...}`).
 
 ### 3.7 `PR-03.7` `[P2]` — `\textcolor[rgb]{NaN,0,0}{x}` overflows float->int conversion to `#-80000000...`
 - **Location**: [`internal/render/color.go:81-94`](../../internal/render/color.go#L81-L94)
 - **Reproduction**: Returns `unsupported-attribute: mathcolor="#-80000000000000000000"`.
 - **Fix Plan**: Reject `math.IsNaN(f) || math.IsInf(f, 0)` alongside `< 0 || > 1` in `parseColorSpecToHex`.
 - **Acceptance**: Invalid `[rgb]` floats return `"", false` so degrade handles invalid color cleanly without malformed SVG attributes.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_7_RGBColorRejectsNaNAndInf` red->green; `parseColorSpecToHex` rejects `NaN` and `±Inf`).
 
 ### 3.8 `PR-03.8` `[P2]` — `\bm`/`\boldsymbol` CJK misses bold styling and `aligned` post-`\tag` pads blank tag
 - **Location**: [`internal/render/degrade.go:259-266,615-646,892`](../../internal/render/degrade.go#L259-L266)
 - **Reproduction**: `\bm{中文}` lacks `font-weight="700"`; `aligned` + post-`\tag{1}` emits `rowTags=["(1)" ""]`.
 - **Fix Plan**: Add `"bm"`, `"boldsymbol"` to `isTextWrapperCmd`; clamp row-tag row count vs trailing empty post-env tag assignment.
 - **Acceptance**: `\bm{中文}`/`\boldsymbol{中文}` emits `font-weight="700"` and `aligned` + `\tag{1}` produces `rowTags=["(1)"]`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR03_8_BmBoldCJKAndAlignedPostTag` red->green; added `"bm"`/`"boldsymbol"` to `isTextWrapperCmd` and restored `s.rowCount` after untagged sub-environments `aligned`/`gathered`/`split`).
 
 ### 3.9 `PR-04.1` `[P2]` — Cache hits return shallow copies aliasing `SVG`, `RowTags`, `DegradeNotes`
 - **Location**: [`internal/render/engine.go:114-121,152-157`](../../internal/render/engine.go#L114-L121)
 - **Reproduction**: Caller mutating returned `art.SVG[0] = '!'` mutates cached artifact (`cached SVG begins "!svg"`) and triggers `go test -race` exit 66.
 - **Fix Plan**: Return `cloneMathArtifact(&cached)` / `cloneDiagramArtifact(&cached)` on cache hit (not shallow `cp := cached`).
 - **Acceptance**: Returned artifact mutations never affect cached entries; `CGO_ENABLED=1 go test -race` passes under concurrent read+mutate stress.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR04_1_CacheHitDeepClonesSlices` red->green; both `RenderMath` and `RenderMermaid` cache-hit paths use `cloneMathArtifact` / `cloneDiagramArtifact`).
 
 ### 3.10 `PR-04.2` `[P2]` — `MeasureText: nil` + non-zero `MeasureEpoch` poisons UI measurement cache
 - **Location**: [`internal/render/engine.go:106-114`](../../internal/render/engine.go#L106-L114)
 - **Reproduction**: Calling with `MeasureText: nil, MeasureEpoch: 1` writes EAW fallback width into cache key `epoch=1`, causing subsequent real `MeasureText` to hit stale width (`WidthEm=2.667 measureTextCalled=false`).
 - **Fix Plan**: Include `hasMeasurer bool` (`req.MeasureText != nil`) in `mathCacheKey`, or restrict `measureEpoch > 0` cache hits/writes when `MeasureText == nil`.
 - **Acceptance**: EAW fallback entries never collide with or poison host-measured cache keys.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR04_2_NilMeasureTextDoesNotPoisonEpochCache` red->green; added `hasMeasurer` to `mathCacheKey` and normalized offline `effectiveEpoch` to `0`).
 
 ### 3.11 `PR-04.3` `[P2]` — `Close()` races with in-flight `RenderMath` / `RenderMermaid` cache writes
 - **Location**: [`internal/render/engine.go:101-168,202-208`](../../internal/render/engine.go#L101-L168)
 - **Reproduction**: Concurrent `Close()` while renders run leaves post-close entries in cache (`MathEntries: 1`).
 - **Fix Plan**: Guard cache writes/clears against closed state (`s.mu` or RWMutex / closed flag recheck before `Put` + clear under lock after closing).
 - **Acceptance**: Concurrent `Close()` + render stress leaves zero post-close cache entries and passes `-race` cleanly.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR04_3_CloseRacesWithInFlightRenders` red->green; added `closeMu sync.RWMutex` synchronizing cache `Put` with `Close()`/`ClearCache()`).
 
 ### 3.12 `PR-04.4` `[P2]` — `MermaidRenderer.RenderUncached` returns `IsFallback: false` on `NaN`/`Inf` pies and `U+0000` SVGs
 - **Location**: [`internal/render/mermaid.go:31-69`](../../internal/render/mermaid.go#L31-L69)
 - **Reproduction**: `pie` with `NaN`/`Inf` emits broken geometry with `IsFallback: false`; `U+0000` in diagram emits invalid XML crashing `ui.ParseSVG`.
 - **Fix Plan**: Validate rendered SVG output (reject/sanitize NUL bytes, reject `NaN`/`Inf` SVG path/transform tokens) and downgrade offending output cleanly to `DiagramArtifact{IsFallback: true}`.
 - **Acceptance**: Both degenerate inputs return `IsFallback: true` with safe fallback rendering.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch3_PR04_4_MermaidRejectsNaNInfAndNUL` red->green; added `validatePieSource`, `validateMermaidSVG` (`encoding/xml` + NUL + finite geometry attrs), and finite positive dimension validation).
+
+### Batch 3 Gate Checklist
+- [x] Branch created from `master` (`9b8ccbc`): `fix/batch-3-render-math-cache-mermaid`
+- [x] Strict TDD Red -> Green (all 12 `TestBatch3_PR03_1`..`TestBatch3_PR04_4` in `internal/render/interrogate_batch3_test.go` failed before fixes and pass after)
+- [x] `CGO_ENABLED=0 go test -v -count=1 ./internal/render` (`0.523s`, 0 failures/skips) & `CGO_ENABLED=1 go test -race -count=1 ./internal/render` (`4.874s`) PASS
+- [x] `BenchmarkPrecheck_*` (`0 B/op, 0 allocs/op`), `BenchmarkRender_CacheHit` (`773.8–781.1 ns/op`, `2 allocs/op`), `BenchmarkMermaid_FlowchartCJK` (`100.7–107.1 µs/op`), `./scripts/verify-render-rss.sh` (`post_100_rss_mib=11.34 <= 20 MiB`, `errors=0`) PASS
+- [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, 7/7 pure-Go & `-race`, `bin/spanmd 17.82 MiB` / `bin/spanmd.exe 18.63 MiB` / `bin/spanmd-darwin-arm64 16.71 MiB` / `bin/spmdctl 3.30 MiB`, Rust archive clean)
+- [x] `kb u` write-back (`SKILL.md` `v1.0.18`, `references/math-render-pipeline.md`)
+- [ ] **Batch 3 Review Gate** (awaiting review/approval on `fix/batch-3-render-math-cache-mermaid` before merging to `master`)
 
 ---
 

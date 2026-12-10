@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -61,6 +62,7 @@ type EngineService struct {
 	mathMisses    atomic.Uint64
 	mermaidHits   atomic.Uint64
 	mermaidMisses atomic.Uint64
+	closeMu       sync.RWMutex
 	closed        atomic.Bool
 }
 
@@ -103,18 +105,24 @@ func (s *EngineService) RenderMath(ctx context.Context, req MathRequest) (*MathA
 	}
 
 	start := time.Now()
-	cacheable := s.mathCache != nil && (req.MeasureText == nil || req.MeasureEpoch != 0)
+	hasMeasurer := req.MeasureText != nil
+	cacheable := s.mathCache != nil && (!hasMeasurer || req.MeasureEpoch != 0)
 	var key mathCacheKey
 	if cacheable {
+		effectiveEpoch := req.MeasureEpoch
+		if !hasMeasurer {
+			effectiveEpoch = 0
+		}
 		key = mathCacheKey{
 			hash:         sha256String(req.LaTeX),
 			display:      req.Display,
-			measureEpoch: req.MeasureEpoch,
+			measureEpoch: effectiveEpoch,
+			hasMeasurer:  hasMeasurer,
 		}
 		if cached, ok := s.mathCache.Get(key); ok {
 			s.mathHits.Add(1)
 			s.metrics.record(cached.Tier, cached.Reason, false)
-			cp := cached
+			cp := cloneMathArtifact(&cached)
 			cp.CacheHit = true
 			cp.Duration = time.Since(start)
 			return &cp, nil
@@ -128,7 +136,11 @@ func (s *EngineService) RenderMath(ctx context.Context, req MathRequest) (*MathA
 	}
 	s.metrics.record(art.Tier, art.Reason, true)
 	if cacheable {
-		s.mathCache.Put(key, cloneMathArtifact(art))
+		s.closeMu.RLock()
+		if !s.closed.Load() {
+			s.mathCache.Put(key, cloneMathArtifact(art))
+		}
+		s.closeMu.RUnlock()
 	}
 	return art, nil
 }
@@ -151,7 +163,7 @@ func (s *EngineService) RenderMermaid(ctx context.Context, src string, dark bool
 		}
 		if cached, ok := s.mermaidCache.Get(key); ok {
 			s.mermaidHits.Add(1)
-			cp := cached
+			cp := cloneDiagramArtifact(&cached)
 			cp.Duration = time.Since(start)
 			return &cp, nil
 		}
@@ -163,7 +175,11 @@ func (s *EngineService) RenderMermaid(ctx context.Context, src string, dark bool
 		return nil, err
 	}
 	if s.mermaidCache != nil {
-		s.mermaidCache.Put(key, cloneDiagramArtifact(art))
+		s.closeMu.RLock()
+		if !s.closed.Load() {
+			s.mermaidCache.Put(key, cloneDiagramArtifact(art))
+		}
+		s.closeMu.RUnlock()
 	}
 	return art, nil
 }
@@ -200,6 +216,8 @@ func (s *EngineService) ResetMetrics() {
 
 // Close releases cached SVG buffers and rejects subsequent render calls with ErrEngineClosed.
 func (s *EngineService) Close() error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
 	if s.closed.Swap(true) {
 		return nil
 	}

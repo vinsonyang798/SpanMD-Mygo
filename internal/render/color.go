@@ -86,7 +86,7 @@ func parseColorSpecToHex(model, spec string) (string, bool) {
 		var vals [3]int
 		for i, p := range parts {
 			f, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
-			if err != nil || f < 0 || f > 1 {
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
 				return "", false
 			}
 			vals[i] = int(math.Round(f * 255))
