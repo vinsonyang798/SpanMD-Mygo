@@ -47,7 +47,7 @@
 
 | 阶段 | 对标 Rust 里程碑 | 核心交付范围与退出门槛 |
 | :--- | :--- | :--- |
-| **Phase G1（进行中：PR-01 已落地）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 已落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`（三端 `CGO_ENABLED=0` 交叉构建、`I3/I6/I7/DAG` 静态拦截与 `CGO_ENABLED=0` / `CGO_ENABLED=1 -race` 测试拆分）；② `PR-02` `internal/fs`（平移 [`archive/rust-gpui/crates/spanmd-fs/tests/integration.rs`](../../../../archive/rust-gpui/crates/spanmd-fs/tests/integration.rs) 全集 + `PollWatcher`）；③ `PR-03`/`PR-04` `internal/render`（`RenderEngine` + `Precheck` + 4 级降级 + `go-mermaid` + `ByteLRU`）与 L1 暗色基线回归集 |
+| **Phase G1（进行中：PR-01、PR-02 已落地）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 已落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`；② `PR-02` 已落地 `internal/fs`（平移 [`archive/rust-gpui/crates/spanmd-fs/tests/integration.rs`](../../../../archive/rust-gpui/crates/spanmd-fs/tests/integration.rs) 全集 + `MIXED` + `PollWatcher`）与实盘脚本 `./scripts/verify-fs-live.sh`；③ `PR-03`/`PR-04` `internal/render`（`RenderEngine` + `Precheck` + 4 级降级 + `go-mermaid` + `ByteLRU`）与 L1 暗色基线回归集 |
 | **Phase G2** | `M1` + `M2` + `M3` | 落地 `internal/doc`（`DocumentSession`、`LivePreview` 定宽表格、大纲/搜索、滚动同步）、`internal/automation` + `spmdctl` 及 `internal/ui`（`EditorController`、`RenderBridge`、**系统剪贴板 PNG 粘贴落盘隔离 E2E**） |
 | **Phase G3** | `M1/M3 L3` + `M4` | 用 `hypruse` + `spmdctl` 重建 `verify-m{1,2,3}-hypruse.sh` 等效 L3 脚本；完成 **Linux `fcitx5` 候选框/多屏 DPI**、**Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
 | **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
