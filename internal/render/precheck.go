@@ -20,6 +20,12 @@ func Precheck(latex string) PrecheckResult {
 			i += sz
 			continue
 		}
+		if b == '%' {
+			for i < n && latex[i] != '\n' {
+				i++
+			}
+			continue
+		}
 		if b != '\\' {
 			if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
 				trimmedNonSpace = true
@@ -92,6 +98,10 @@ func skipSpaces(s string, idx int) int {
 		switch s[idx] {
 		case ' ', '\t', '\n', '\r':
 			idx++
+		case '%':
+			for idx < len(s) && s[idx] != '\n' {
+				idx++
+			}
 		default:
 			return idx
 		}

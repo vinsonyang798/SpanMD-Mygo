@@ -174,6 +174,7 @@ func describeSourcePillReason(r PrecheckReason, code string) string {
 
 type slotStyle struct {
 	id         int
+	marker     string
 	text       string
 	bold       bool
 	italic     bool
@@ -184,14 +185,19 @@ type slotStyle struct {
 }
 
 type rewriteState struct {
-	rawSrc        string
-	hexRemap      map[string]string
-	usedSentinels int
-	rowTags       map[int][]string
-	rowCount      int
-	notes         []string
-	noteSeen      map[string]bool
-	slots         []slotStyle
+	rawSrc           string
+	rawSrcLower      string
+	hexRemap         map[string]string
+	colorToSentinel  map[string]string
+	usedUserHex      map[string]bool
+	usedSentinels    int
+	rowTags          map[int][]string
+	rowCount         int
+	notes            []string
+	noteSeen         map[string]bool
+	slots            []slotStyle
+	slotMarkerPrefix string
+	nextSlotHex      int
 }
 
 func (s *rewriteState) addNote(msg string) {
@@ -201,17 +207,80 @@ func (s *rewriteState) addNote(msg string) {
 	}
 }
 
+func (s *rewriteState) totalTagCount() int {
+	total := 0
+	for _, ts := range s.rowTags {
+		total += len(ts)
+	}
+	return total
+}
+
+func chooseSafeSlotPrefix(rawSrc, pass1 string) string {
+	const base = "ZZSPMD"
+	if !strings.Contains(rawSrc, base) && !strings.Contains(pass1, base) {
+		return base
+	}
+	for k := 1; ; k++ {
+		cand := fmt.Sprintf("ZZSPMD%dQ", k)
+		if !strings.Contains(rawSrc, cand) && !strings.Contains(pass1, cand) {
+			return cand
+		}
+	}
+}
+
 func (s *rewriteState) allocColorSentinel(targetHex string) (string, bool) {
+	norm := strings.ToLower(targetHex)
+	if s.usedUserHex == nil {
+		s.usedUserHex = make(map[string]bool)
+	}
+	s.usedUserHex[norm] = true
+	if s.colorToSentinel == nil {
+		s.colorToSentinel = make(map[string]string)
+	}
+	if existing, ok := s.colorToSentinel[norm]; ok {
+		return existing, true
+	}
+	rawLower := s.rawSrcLower
+	if rawLower == "" && s.rawSrc != "" {
+		rawLower = strings.ToLower(s.rawSrc)
+		s.rawSrcLower = rawLower
+	}
 	for s.usedSentinels < len(sentinelColorPool) {
 		cand := sentinelColorPool[s.usedSentinels]
 		s.usedSentinels++
-		if strings.Contains(s.rawSrc, cand.latexName) || strings.Contains(strings.ToLower(s.rawSrc), cand.gomathHex) {
+		hexLower := strings.ToLower(cand.gomathHex)
+		if strings.Contains(s.rawSrc, cand.latexName) ||
+			strings.Contains(rawLower, hexLower) ||
+			strings.Contains(rawLower, strings.TrimPrefix(hexLower, "#")) {
 			continue
 		}
-		s.hexRemap[strings.ToLower(cand.gomathHex)] = targetHex
+		if s.hexRemap == nil {
+			s.hexRemap = make(map[string]string)
+		}
+		s.hexRemap[hexLower] = norm
+		s.colorToSentinel[norm] = cand.latexName
 		return cand.latexName, true
 	}
 	return "", false
+}
+
+func (s *rewriteState) nextFreeSlotHex() string {
+	if s.nextSlotHex <= 0 {
+		s.nextSlotHex = 1
+	}
+	rawLower := s.rawSrcLower
+	if rawLower == "" && s.rawSrc != "" {
+		rawLower = strings.ToLower(s.rawSrc)
+		s.rawSrcLower = rawLower
+	}
+	for {
+		cand := fmt.Sprintf("#fa%04x", s.nextSlotHex)
+		s.nextSlotHex++
+		if s.usedUserHex[cand] || strings.Contains(rawLower, cand) || strings.Contains(rawLower, cand[1:]) {
+			continue
+		}
+		return cand
+	}
 }
 
 func (s *rewriteState) allocSlot(text string, bold, italic, mono bool, measure TextMeasureFunc) int {
@@ -229,9 +298,15 @@ func (s *rewriteState) allocSlot(text string, bold, italic, mono bool, measure T
 	if w <= 0 {
 		w = estimateSlotWidthEm(text, bold, mono)
 	}
-	sentinel := fmt.Sprintf("#fa%04x", id+1)
+	prefix := s.slotMarkerPrefix
+	if prefix == "" {
+		prefix = "ZZSPMD"
+	}
+	marker := fmt.Sprintf("%s%dZZ", prefix, id)
+	sentinel := s.nextFreeSlotHex()
 	s.slots = append(s.slots, slotStyle{
 		id:         id,
+		marker:     marker,
 		text:       text,
 		bold:       bold,
 		italic:     italic,
@@ -244,17 +319,22 @@ func (s *rewriteState) allocSlot(text string, bold, italic, mono bool, measure T
 
 func (r *MathRenderer) renderDegraded(latex string, display bool, pre PrecheckResult, measure TextMeasureFunc) *MathArtifact {
 	st := &rewriteState{
-		rawSrc:   latex,
-		hexRemap: make(map[string]string),
-		rowTags:  make(map[int][]string),
-		rowCount: 1,
-		noteSeen: make(map[string]bool),
+		rawSrc:          latex,
+		rawSrcLower:     strings.ToLower(latex),
+		hexRemap:        make(map[string]string),
+		colorToSentinel: make(map[string]string),
+		usedUserHex:     make(map[string]bool),
+		rowTags:         make(map[int][]string),
+		rowCount:        1,
+		noteSeen:        make(map[string]bool),
+		nextSlotHex:     1,
 	}
 
 	pass1 := strings.TrimSpace(st.rewriteSegment(latex, 0, false))
 	if pass1 == "" && len(st.rowTags) > 0 {
 		pass1 = `\quad`
 	}
+	st.slotMarkerPrefix = chooseSafeSlotPrefix(st.rawSrc, pass1)
 
 	var flatTags []string
 	for row := 0; row < st.rowCount; row++ {
@@ -338,6 +418,12 @@ func (s *rewriteState) rewriteSegment(src string, rowOffset int, insideMathEnv b
 	var b strings.Builder
 	curRow := rowOffset
 	for i := 0; i < len(src); {
+		if src[i] == '%' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
 		if src[i] != '\\' {
 			b.WriteByte(src[i])
 			i++
@@ -421,10 +507,11 @@ func (s *rewriteState) rewriteSegment(src string, rowOffset int, insideMathEnv b
 				i = j
 				continue
 			}
+			lbl := strings.TrimSpace(arg)
 			if cmd == "eqref" {
-				b.WriteString("(" + strings.TrimSpace(arg) + ")")
+				b.WriteString(`\text{(` + escapeTeXText(lbl) + `)}`)
 			} else {
-				b.WriteString(strings.TrimSpace(arg))
+				b.WriteString(`\text{` + escapeTeXText(lbl) + `}`)
 			}
 			s.addNote(`降级 \` + cmd + ` 为纯文本引用`)
 			i = nextIdx
@@ -486,14 +573,12 @@ func (s *rewriteState) rewriteSegment(src string, rowOffset int, insideMathEnv b
 			i = nextIdx
 
 		case "fcolorbox":
-			if _, next1, ok1 := readBracedArg(src, j); ok1 {
-				if _, next2, ok2 := readBracedArg(src, next1); ok2 {
-					if body, next3, ok3 := readBracedArg(src, next2); ok3 {
-						s.addNote(`已将 \fcolorbox 降级为 \boxed 并保留内容`)
-						b.WriteString(`\boxed{` + s.rewriteSegment(body, curRow, insideMathEnv) + `}`)
-						i = next3
-						continue
-					}
+			if _, _, _, next1, ok1 := readColorArgs(src, j, false); ok1 {
+				if _, _, body, next2, ok2 := readColorArgs(src, next1, true); ok2 {
+					s.addNote(`已将 \fcolorbox 降级为 \boxed 并保留内容`)
+					b.WriteString(`\boxed{` + s.rewriteSegment(body, curRow, insideMathEnv) + `}`)
+					i = next2
+					continue
 				}
 			}
 			b.WriteString(src[i:j])
@@ -564,11 +649,16 @@ func (s *rewriteState) rewriteSegment(src string, rowOffset int, insideMathEnv b
 				i = j
 				continue
 			}
-			isMultiRow := envName == "align" || envName == "align*" || envName == "aligned" ||
-				envName == "gather" || envName == "gathered" || envName == "split" ||
+			isOuterMultiRow := envName == "align" || envName == "align*" ||
+				envName == "gather" || envName == "gather*" ||
 				envName == "alignat" || envName == "alignat*"
-			inner := s.rewriteSegment(envBody, curRow, isMultiRow)
-			if isMultiRow && curRow+1 > s.rowCount {
+			isSubMultiRow := envName == "aligned" || envName == "gathered" || envName == "split"
+			prevRowCount := s.rowCount
+			tagsBefore := s.totalTagCount()
+			inner := s.rewriteSegment(envBody, curRow, isOuterMultiRow || isSubMultiRow)
+			if isSubMultiRow && s.totalTagCount() == tagsBefore {
+				s.rowCount = prevRowCount
+			} else if isOuterMultiRow && curRow+1 > s.rowCount {
 				s.rowCount = curRow + 1
 			}
 			b.WriteString(`\begin{` + envName + `}` + inner + `\end{` + envName + `}`)
@@ -582,9 +672,32 @@ func (s *rewriteState) rewriteSegment(src string, rowOffset int, insideMathEnv b
 	return b.String()
 }
 
+func escapeTeXText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '{', '}', '$', '%', '&', '#', '_':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case '\\':
+			b.WriteByte(' ')
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func (s *rewriteState) extractNonASCIISlots(src string, measure TextMeasureFunc) string {
 	var b strings.Builder
 	for i := 0; i < len(src); {
+		if src[i] == '%' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
 		if src[i] >= 0x80 {
 			start := i
 			hasMissing := false
@@ -601,11 +714,22 @@ func (s *rewriteState) extractNonASCIISlots(src string, measure TextMeasureFunc)
 				continue
 			}
 			id := s.allocSlot(run, false, false, false, measure)
-			b.WriteString(fmt.Sprintf(`\text{ZZSPMD%dZZ}`, id))
+			b.WriteString(fmt.Sprintf(`\text{%s}`, s.slots[id].marker))
 			continue
 		}
 
-		if src[i] == '\\' && i+1 < len(src) && isASCIILetter(src[i+1]) {
+		if src[i] == '\\' {
+			if i+1 >= len(src) {
+				b.WriteByte('\\')
+				break
+			}
+			if !isASCIILetter(src[i+1]) {
+				rn, sz := utf8.DecodeRuneInString(src[i+1:])
+				b.WriteByte('\\')
+				b.WriteRune(rn)
+				i += 1 + sz
+				continue
+			}
 			cmdStart := i + 1
 			j := cmdStart
 			for j < len(src) && isASCIILetter(src[j]) {
@@ -617,9 +741,14 @@ func (s *rewriteState) extractNonASCIISlots(src string, measure TextMeasureFunc)
 					bold := cmd == "textbf" || cmd == "mathbf" || cmd == "boldsymbol" || cmd == "bm"
 					italic := cmd == "textit" || cmd == "mathit"
 					mono := cmd == "texttt" || cmd == "mathtt"
-					cleanText := collapseTeXSpaces(rawArg)
-					id := s.allocSlot(cleanText, bold, italic, mono, measure)
-					b.WriteString(fmt.Sprintf(`\text{ZZSPMD%dZZ}`, id))
+					outStr, atoms := s.emitTextWrapperSlots(rawArg, bold, italic, mono, measure)
+					if atoms > 1 {
+						b.WriteByte('{')
+						b.WriteString(outStr)
+						b.WriteByte('}')
+					} else {
+						b.WriteString(outStr)
+					}
 					i = nextIdx
 					continue
 				}
@@ -635,10 +764,164 @@ func (s *rewriteState) extractNonASCIISlots(src string, measure TextMeasureFunc)
 	return b.String()
 }
 
+func (s *rewriteState) emitTextWrapperSlots(rawArg string, bold, italic, mono bool, measure TextMeasureFunc) (string, int) {
+	var out, plainBuf strings.Builder
+	atoms := 0
+	flush := func() {
+		if plainBuf.Len() == 0 {
+			return
+		}
+		clean := collapseTeXSpaces(plainBuf.String())
+		plainBuf.Reset()
+		if clean == "" {
+			return
+		}
+		id := s.allocSlot(clean, bold, italic, mono, measure)
+		out.WriteString(fmt.Sprintf(`\text{%s}`, s.slots[id].marker))
+		atoms++
+	}
+	s.walkTextWrapper(&out, &plainBuf, &atoms, flush, rawArg, bold, italic, mono, measure)
+	flush()
+	return out.String(), atoms
+}
+
+func (s *rewriteState) walkTextWrapper(
+	out, plainBuf *strings.Builder,
+	atoms *int,
+	flush func(),
+	rawArg string,
+	bold, italic, mono bool,
+	measure TextMeasureFunc,
+) {
+	for i := 0; i < len(rawArg); {
+		if rawArg[i] == '%' {
+			for i < len(rawArg) && rawArg[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if rawArg[i] == '~' {
+			plainBuf.WriteRune('\u00A0')
+			i++
+			continue
+		}
+		if rawArg[i] == '{' {
+			if inner, nextIdx, ok := readBracedArg(rawArg, i); ok {
+				trimmed := strings.TrimLeft(inner, " \t\r\n")
+				if strings.HasPrefix(trimmed, `\color`) &&
+					(len(trimmed) == len(`\color`) || !isASCIILetter(trimmed[len(`\color`)])) {
+					if _, colorSpec, _, nextColorIdx, cok := readColorArgs(trimmed, len(`\color`), false); cok {
+						flush()
+						restStart := skipSpaces(trimmed, nextColorIdx)
+						subOut, _ := s.emitTextWrapperSlots(trimmed[restStart:], bold, italic, mono, measure)
+						if subOut != "" {
+							out.WriteString(`{\color{` + strings.TrimSpace(colorSpec) + `}` + subOut + `}`)
+							*atoms++
+						}
+						i = nextIdx
+						continue
+					}
+				}
+				s.walkTextWrapper(out, plainBuf, atoms, flush, inner, bold, italic, mono, measure)
+				i = nextIdx
+				continue
+			}
+			plainBuf.WriteByte('{')
+			i++
+			continue
+		}
+		if rawArg[i] == '\\' {
+			if i+1 >= len(rawArg) {
+				i++
+				continue
+			}
+			if !isASCIILetter(rawArg[i+1]) {
+				switch rawArg[i+1] {
+				case '{', '}', '$', '%', '&', '#', '_':
+					plainBuf.WriteByte(rawArg[i+1])
+					i += 2
+				case ' ', ';', ':':
+					plainBuf.WriteByte(' ')
+					i += 2
+				case ',':
+					plainBuf.WriteRune('\u2009')
+					i += 2
+				case '!':
+					i += 2
+				default:
+					rn, sz := utf8.DecodeRuneInString(rawArg[i+1:])
+					plainBuf.WriteRune(rn)
+					i += 1 + sz
+				}
+				continue
+			}
+			cmdStart := i + 1
+			j := cmdStart
+			for j < len(rawArg) && isASCIILetter(rawArg[j]) {
+				j++
+			}
+			subCmd := rawArg[cmdStart:j]
+			switch subCmd {
+			case "textcolor":
+				if _, colorSpec, body, nextIdx, ok := readColorArgs(rawArg, j, true); ok {
+					flush()
+					subOut, _ := s.emitTextWrapperSlots(body, bold, italic, mono, measure)
+					if subOut != "" {
+						out.WriteString(`\textcolor{` + strings.TrimSpace(colorSpec) + `}{` + subOut + `}`)
+						*atoms++
+					}
+					i = nextIdx
+					continue
+				}
+			case "textbf", "mathbf", "boldsymbol", "bm":
+				if body, nextIdx, ok := readBracedArg(rawArg, j); ok {
+					flush()
+					subOut, subAtoms := s.emitTextWrapperSlots(body, true, italic, mono, measure)
+					out.WriteString(subOut)
+					*atoms += subAtoms
+					i = nextIdx
+					continue
+				}
+			case "textit", "mathit":
+				if body, nextIdx, ok := readBracedArg(rawArg, j); ok {
+					flush()
+					subOut, subAtoms := s.emitTextWrapperSlots(body, bold, true, mono, measure)
+					out.WriteString(subOut)
+					*atoms += subAtoms
+					i = nextIdx
+					continue
+				}
+			case "texttt", "mathtt":
+				if body, nextIdx, ok := readBracedArg(rawArg, j); ok {
+					flush()
+					subOut, subAtoms := s.emitTextWrapperSlots(body, bold, italic, true, measure)
+					out.WriteString(subOut)
+					*atoms += subAtoms
+					i = nextIdx
+					continue
+				}
+			case "text", "textrm", "textnormal", "textsf", "mbox", "hbox", "mathrm", "mathsf":
+				if body, nextIdx, ok := readBracedArg(rawArg, j); ok {
+					s.walkTextWrapper(out, plainBuf, atoms, flush, body, bold, italic, mono, measure)
+					i = nextIdx
+					continue
+				}
+			}
+			plainBuf.WriteString(rawArg[i:j])
+			i = j
+			continue
+		}
+		rn, sz := utf8.DecodeRuneInString(rawArg[i:])
+		plainBuf.WriteRune(rn)
+		i += sz
+	}
+}
+
 func isTextWrapperCmd(cmd string) bool {
 	switch cmd {
 	case "text", "textrm", "textnormal", "textbf", "textit", "textsf", "texttt",
-		"mbox", "hbox", "mathrm", "mathbf", "mathit", "mathsf", "mathtt":
+		"mbox", "hbox", "mathrm", "mathbf", "mathit", "mathsf", "mathtt",
+		"bm", "boldsymbol":
 		return true
 	default:
 		return false
@@ -659,6 +942,11 @@ func readBracedArg(src string, idx int) (string, int, bool) {
 			continue
 		}
 		switch src[i] {
+		case '%':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
 		case '{':
 			depth++
 		case '}':
@@ -705,11 +993,17 @@ func readEnvironment(src string, idx int) (name, body string, nextIdx int, ok bo
 	bodyStart := i
 	depth := 1
 	for i < len(src) {
+		if src[i] == '%' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
 		if src[i] != '\\' {
 			i++
 			continue
 		}
-		if strings.HasPrefix(src[i:], `\begin`) {
+		if strings.HasPrefix(src[i:], `\begin`) && (i+len(`\begin`) >= len(src) || !isASCIILetter(src[i+len(`\begin`)])) {
 			after := i + len(`\begin`)
 			if subName, nIdx, subOK := readBracedArg(src, after); subOK && strings.TrimSpace(subName) == name {
 				depth++
@@ -717,7 +1011,7 @@ func readEnvironment(src string, idx int) (name, body string, nextIdx int, ok bo
 				continue
 			}
 		}
-		if strings.HasPrefix(src[i:], `\end`) {
+		if strings.HasPrefix(src[i:], `\end`) && (i+len(`\end`) >= len(src) || !isASCIILetter(src[i+len(`\end`)])) {
 			after := i + len(`\end`)
 			if subName, nIdx, subOK := readBracedArg(src, after); subOK && strings.TrimSpace(subName) == name {
 				depth--
@@ -728,6 +1022,10 @@ func readEnvironment(src string, idx int) (name, body string, nextIdx int, ok bo
 				continue
 			}
 		}
+		if i+1 < len(src) && !isASCIILetter(src[i+1]) {
+			i += 2
+			continue
+		}
 		i++
 	}
 	return "", "", idx, false
@@ -736,6 +1034,15 @@ func readEnvironment(src string, idx int) (name, body string, nextIdx int, ok bo
 // Pass 3: Rewrite MathML sentinel <mtext> into outer <mstyle mathcolor="#faXXXX"><mrow style="border-top:..."> + <mspace>
 // and restore hex color sentinels (Pitfall 6).
 func rewriteMathMLForSlots(mml []byte, slots []slotStyle, hexRemap map[string]string) ([]byte, error) {
+	markerToSlot := make(map[string]int, len(slots))
+	for idx, sl := range slots {
+		m := sl.marker
+		if m == "" {
+			m = fmt.Sprintf("ZZSPMD%dZZ", sl.id)
+		}
+		markerToSlot[m] = idx
+	}
+
 	dec := xml.NewDecoder(bytes.NewReader(mml))
 	var out bytes.Buffer
 	out.Grow(len(mml) + len(slots)*128)
@@ -804,7 +1111,7 @@ func rewriteMathMLForSlots(mml []byte, slots []slotStyle, hexRemap map[string]st
 			if pendingMText && t.Name.Local == "mtext" {
 				pendingMText = false
 				txt := mtextBuf.String()
-				if slotID, ok := parseSlotMarker(txt); ok && slotID >= 0 && slotID < len(slots) {
+				if slotID, ok := markerToSlot[txt]; ok {
 					slots[slotID].colorHex = curColor
 					fmt.Fprintf(&out,
 						`<mstyle mathcolor="%s"><mrow style="%s"><mspace width="%.4fem" height="%.4fem" depth="%.4fem"/></mrow></mstyle>`,
@@ -865,7 +1172,8 @@ func replaceSVGSentinels(svg []byte, slots []slotStyle) ([]byte, bool) {
 			break
 		}
 		tag := s[absIdx : absIdx+end+2]
-		if sl, x, y, h, ok := matchSentinelRect(tag, byHex); ok {
+		if sl, matchedHex, x, y, h, ok := matchSentinelRect(tag, byHex); ok {
+			delete(byHex, matchedHex)
 			scale := h / (slotRuleThick * 1000.0)
 			baselineY := y + (slotTopTotalEm*1000.0)*scale
 			fontSize := (slotFontRatio * 1000.0) * scale
@@ -909,28 +1217,31 @@ func replaceSVGSentinels(svg []byte, slots []slotStyle) ([]byte, bool) {
 	return []byte(out.String()), replaced > 0
 }
 
-func matchSentinelRect(tag string, byHex map[string]slotStyle) (slotStyle, float64, float64, float64, bool) {
+func matchSentinelRect(tag string, byHex map[string]slotStyle) (slotStyle, string, float64, float64, float64, bool) {
 	fill, ok := extractAttr(tag, "fill")
 	if !ok {
-		return slotStyle{}, 0, 0, 0, false
+		return slotStyle{}, "", 0, 0, 0, false
 	}
-	sl, found := byHex[strings.ToLower(fill)]
+	hexKey := strings.ToLower(fill)
+	sl, found := byHex[hexKey]
 	if !found {
-		return slotStyle{}, 0, 0, 0, false
+		return slotStyle{}, "", 0, 0, 0, false
 	}
 	xs, ok1 := extractAttr(tag, "x")
 	ys, ok2 := extractAttr(tag, "y")
-	hs, ok3 := extractAttr(tag, "height")
-	if !ok1 || !ok2 || !ok3 {
-		return slotStyle{}, 0, 0, 0, false
+	ws, ok3 := extractAttr(tag, "width")
+	hs, ok4 := extractAttr(tag, "height")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		return slotStyle{}, "", 0, 0, 0, false
 	}
 	x, err1 := strconv.ParseFloat(xs, 64)
 	y, err2 := strconv.ParseFloat(ys, 64)
-	h, err3 := strconv.ParseFloat(hs, 64)
-	if err1 != nil || err2 != nil || err3 != nil || h <= 0 {
-		return slotStyle{}, 0, 0, 0, false
+	w, err3 := strconv.ParseFloat(ws, 64)
+	h, err4 := strconv.ParseFloat(hs, 64)
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || w <= 0 || h <= 0 {
+		return slotStyle{}, "", 0, 0, 0, false
 	}
-	return sl, x, y, h, true
+	return sl, hexKey, x, y, h, true
 }
 
 func extractAttr(tag, name string) (string, bool) {

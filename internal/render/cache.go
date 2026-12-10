@@ -13,6 +13,7 @@ type mathCacheKey struct {
 	hash         [32]byte
 	display      bool
 	measureEpoch uint64
+	hasMeasurer  bool
 }
 
 type mermaidCacheKey struct {
