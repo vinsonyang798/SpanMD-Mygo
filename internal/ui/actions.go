@@ -16,21 +16,26 @@ const (
 	ActionModeSplit       = "editor.mode.split"
 	ActionModeLivePreview = "editor.mode.live_preview"
 
-	ActionFileOpenPrefix  = "file.open:"
-	ActionReloadDocument  = "document.reload"
-	ActionForceRepaint    = "window.force_repaint"
-	ActionToggleSidebar   = "workspace.toggle_sidebar"
-	ActionToggleOutline   = "workspace.toggle_outline"
-	ActionSearchFind      = "search.find"
-	ActionSearchNext      = "search.next"
-	ActionSearchPrev      = "search.prev"
-	ActionSearchClose     = "search.close"
-	ActionToggleSplitPane = "pane.toggle_split"
-	ActionTabsNext        = "tabs.next"
-	ActionTabsPrev        = "tabs.prev"
-	ActionTabsClose       = "tabs.close"
-	ActionOutlineJumpNext = "outline.jump_next"
-	ActionOutlineJumpPrev = "outline.jump_prev"
+	ActionFileOpenPrefix         = "file.open:"
+	ActionReloadDocument         = "document.reload"
+	ActionForceRepaint           = "window.force_repaint"
+	ActionToggleSidebar          = "workspace.toggle_sidebar"
+	ActionToggleOutline          = "workspace.toggle_outline"
+	ActionSidebarToggleDirPrefix = "sidebar.toggle_dir:"
+	ActionSearchFind             = "search.find"
+	ActionSearchNext             = "search.next"
+	ActionSearchPrev             = "search.prev"
+	ActionSearchClose            = "search.close"
+	ActionSearchQueryPrefix      = "search.query:"
+	ActionToggleSplitPane        = "pane.toggle_split"
+	ActionTabsNext               = "tabs.next"
+	ActionTabsPrev               = "tabs.prev"
+	ActionTabsClose              = "tabs.close"
+	ActionTabsSelectPrefix       = "tabs.select:"
+	ActionTabsClosePrefix        = "tabs.close:"
+	ActionOutlineJumpNext        = "outline.jump_next"
+	ActionOutlineJumpPrev        = "outline.jump_prev"
+	ActionOutlineJumpPrefix      = "outline.jump:"
 
 	ActionEditorSave   = "editor.save"
 	ActionEditorUndo   = "editor.undo"
@@ -88,11 +93,25 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 		{ID: ActionModeSplit, Label: "Split Mode", Accelerator: "CmdOrCtrl+3", Click: trigger(ActionModeSplit)},
 		{ID: ActionModeLivePreview, Label: "LivePreview Mode", Accelerator: "CmdOrCtrl+4", Click: trigger(ActionModeLivePreview)},
 		mygo.Separator(),
+		{ID: ActionToggleSidebar, Label: "Toggle Sidebar", Accelerator: "CmdOrCtrl+Shift+B", Click: trigger(ActionToggleSidebar)},
+		{ID: ActionToggleOutline, Label: "Toggle Outline", Accelerator: "CmdOrCtrl+Shift+O", Click: trigger(ActionToggleOutline)},
+		{ID: ActionToggleSplitPane, Label: "Toggle Split Pane", Accelerator: `CmdOrCtrl+\`, Click: trigger(ActionToggleSplitPane)},
+		mygo.Separator(),
+		{ID: ActionSearchFind, Label: "Find in Document", Accelerator: "CmdOrCtrl+F", Click: trigger(ActionSearchFind)},
+		{ID: ActionSearchNext, Label: "Find Next", Accelerator: "F3", Click: trigger(ActionSearchNext)},
+		{ID: ActionSearchPrev, Label: "Find Previous", Accelerator: "Shift+F3", Click: trigger(ActionSearchPrev)},
+		mygo.Separator(),
+		{ID: ActionTabsNext, Label: "Next Tab", Accelerator: "Ctrl+Tab", Click: trigger(ActionTabsNext)},
+		{ID: ActionTabsPrev, Label: "Previous Tab", Accelerator: "Ctrl+Shift+Tab", Click: trigger(ActionTabsPrev)},
+		{ID: ActionOutlineJumpNext, Label: "Next Heading", Accelerator: "Alt+Down", Click: trigger(ActionOutlineJumpNext)},
+		{ID: ActionOutlineJumpPrev, Label: "Previous Heading", Accelerator: "Alt+Up", Click: trigger(ActionOutlineJumpPrev)},
+		mygo.Separator(),
 		{ID: ActionForceRepaint, Label: "Force Repaint", Accelerator: "CmdOrCtrl+Shift+R", Click: trigger(ActionForceRepaint)},
 	}
 
 	fileSubmenu := []*mygo.MenuItem{
 		{ID: ActionReloadDocument, Label: "Reload Document", Accelerator: "CmdOrCtrl+R", Click: trigger(ActionReloadDocument)},
+		{ID: ActionTabsClose, Label: "Close Tab", Accelerator: "CmdOrCtrl+W", Click: trigger(ActionTabsClose)},
 		mygo.Separator(),
 		{ID: ActionQuit, Role: mygo.RoleQuit, Label: "Quit SpanMD", Accelerator: "CmdOrCtrl+Q", Click: trigger(ActionQuit)},
 	}
@@ -125,4 +144,17 @@ func RegisterRootShortcuts(dispatch func(action string)) {
 	ui.Shortcut(ui.Cmd, ui.KeyR, fire(ActionReloadDocument))
 	ui.Shortcut(0, ui.KeyF5, fire(ActionReloadDocument))
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyR, fire(ActionForceRepaint))
+
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyB, fire(ActionToggleSidebar))
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, fire(ActionToggleOutline))
+	ui.Shortcut(ui.Cmd, ui.KeyF, fire(ActionSearchFind))
+	ui.Shortcut(0, ui.KeyF3, fire(ActionSearchNext))
+	ui.Shortcut(ui.Shift, ui.KeyF3, fire(ActionSearchPrev))
+	ui.Shortcut(0, ui.KeyEscape, fire(ActionSearchClose))
+	ui.Shortcut(ui.Alt, ui.KeyDown, fire(ActionOutlineJumpNext))
+	ui.Shortcut(ui.Alt, ui.KeyUp, fire(ActionOutlineJumpPrev))
+	ui.Shortcut(ui.Ctrl, ui.KeyTab, fire(ActionTabsNext))
+	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, fire(ActionTabsPrev))
+	ui.Shortcut(ui.Cmd, ui.KeyW, fire(ActionTabsClose))
+	ui.Shortcut(ui.Cmd, ui.KeyBackslash, fire(ActionToggleSplitPane))
 }
