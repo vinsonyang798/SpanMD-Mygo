@@ -1,7 +1,7 @@
 # Phase G4 PR-15：200 KB+ 密集公式与 Mermaid 长稳压测、GPU 句柄 LRU 调优与 Plan B 遥测报告
 
-> **状态**：**PR-15 实现与全量实测通过（待 Review Gate 审校放行，尚未合入 `master`）**  
-> **分支**：`pr/15-soak-gpu-telemetry`（基于 `master` `8ba2372`）  
+> **状态**：**Review Gate 已放行并合入 `master`（合并提交 `ad966d3`，源分支 `pr/15-soak-gpu-telemetry` @ `e08fb59`；进度 `14/16`：`PR-14` 等真机挂起，`PR-16` 未启动）**  
+> **来源**：`pr/15-soak-gpu-telemetry` (`e08fb59`) → `master` (`ad966d3`)  
 > **调度说明**：依据用户 **2026-12-10 21:44** 拍板决策，**PR-14（Windows 11 + WSL2 / Apple Silicon macOS 真机）因真机尚未就绪暂行挂起**（未完成亦未跳过，保留全部验收复选框待后续实机执行），改序先完成本地 **PR-15** 并在验收后提交 Review Gate，待用户拍板后再定后续执行顺序。  
 > **闭环缺口**：关闭 [`mygo-pure-go-spike-report.md`](mygo-pure-go-spike-report.md) **§9.4 缺口 #5**（200 KB+ 密集混排长稳 GC 停顿、`HandleCache` 显存/句柄收敛、以及 `SPEC-MYGO.md` §8 真实语料 `TierSourcePill` 命中率观测）。
 
