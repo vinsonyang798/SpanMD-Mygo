@@ -103,6 +103,17 @@
   3. L3 帧门禁遵循用户 2026-12-10 拍板的 **方案 A**：稳态非 GC `p50 <= 5.0 ms`、全部稳态交互帧严格 `<= 8.3 ms`、冷挂载/首次加载硬顶 `<= 20.0 ms` 并全列超 `8.3 ms` 帧与根因；
   4. `cua-driver` 检查时第 1 次 `get_window_state` 唤醒 AT-SPI 后紧接第 2 次读取完整控件树，`window.force_repaint` 之后如需验证合成器 `zwlr_screencopy` 画面可补一次无害输入事件（`spmdctl capture` 则直接走 `w.CapturePage()` 精确当前帧）。
 
+### Pitfall 14：Wayland 被遮挡工作区暂停 `GdkFrameClock` 导致 `set_cursor_rectangle` 滞后，及 `ScrollToLine` 须配 `Refresh()`（`PR-13`）
+- **触发条件**：
+  1. 在嵌套或后台 Hyprland 的被遮挡输出/隐藏工作区（如仅用于后台渲染 `workspace 98`）对运行中 `spanmd` 执行光标跳转、`wtype` 预编辑或显示器缩放变更，期望立即观测 `WAYLAND_DEBUG=1` 的 `zwp_text_input_v3.set_cursor_rectangle` 协议刷新；
+  2. 通过 `EditorController.ScrollToLine(line)` 编程式滚动后期望下一帧同步刷新 `SetTextInput` 光标矩形。
+- **一手根因**：
+  1. Wayland/GTK4 在表面处于 `occluded`/`hidden` 状态时暂停 `tick` 回调调度（`surface.held` / `Occluded()`），`engine.frame` → `e.updateTextInput()` → `gtk_im_context_set_cursor_location()` 不会执行，导致 `zwp_text_input_v3.set_cursor_rectangle` 停留在上次暴露帧的旧坐标；一旦移动到未遮挡虚拟输出（`hl.output create headless` 如 `HL-100`/`HL-150`/`HL-200`），GTK4 立即恢复 60 Hz 帧时钟并在 `Source` / `LivePreview` / `1.0x–2.0x` 下以 `0.00–1.00 px` 精度实时上送光标框；
+  2. `st.ScrollTo(line)` 仅在调用前执行 `st.ensure()`，随后调用 `st.Refresh()` 可确保最新 `scrollY` 触发重排与输入法位置同步。
+- **强制规避**：
+  1. 凡涉及真实 `zwp_text_input_v3` 候选框位置、20 帧连续预编辑延迟或 `wp_fractional_scale_v1` 异构多屏 DPI 的实时 Wayland 验证（如 [`scripts/verify-ime-dpi-hyprland.sh`](../../../../scripts/verify-ime-dpi-hyprland.sh)），应在隔离嵌套合成器内使用 `hyprctl output create headless` 创建独立未遮挡虚拟屏幕，既保真 60 Hz 帧节拍又零干扰宿主焦点与物理屏；
+  2. `EditorController.ScrollToLine` 在 `ScrollTo` 后紧接 `c.state.Refresh()`，并向外暴露 `CaretRect() (ui.Rect, bool)` 供单测核对编辑器局部逻辑坐标。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）

@@ -1,6 +1,9 @@
 package ui
 
-import "github.com/egoist/mygo/ui/editor"
+import (
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+)
 
 // EditorController is the sole authorized mutator for programmatic editor
 // selections, pairing st.Select with st.Refresh (Pitfall 3 guardrail).
@@ -93,12 +96,30 @@ func (c *EditorController) SelectionLen() int {
 	return d
 }
 
-// ScrollToLine scrolls line to the top of the editor viewport.
+// CaretRect returns the editor-local logical caret rectangle for the primary
+// cursor in DIPs, or (ui.Rect{}, false) when unbound or hidden.
+func (c *EditorController) CaretRect() (ui.Rect, bool) {
+	if c == nil || c.state == nil {
+		return ui.Rect{}, false
+	}
+	st := c.state
+	off := st.Cursor()
+	if st.Buffer != nil {
+		off = clampInt(off, 0, st.Buffer.Len())
+	} else {
+		off = max(0, off)
+	}
+	return st.Rect(off)
+}
+
+// ScrollToLine scrolls line to the top of the editor viewport and refreshes
+// editor state so SetTextInput caret coordinates stay synchronized.
 func (c *EditorController) ScrollToLine(line int) {
 	if c == nil || c.state == nil {
 		return
 	}
 	c.state.ScrollTo(max(0, line))
+	c.state.Refresh()
 }
 
 // Refresh flushes pending editor layout/reactive state.
