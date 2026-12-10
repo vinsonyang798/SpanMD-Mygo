@@ -111,9 +111,10 @@ type LivePreviewProjector interface {
   - 外部磁盘热重载必须经 `Buffer.EditRemote(...)` 提交，不可清空/污染本地 Undo 栈；
   - **盘面序列化唯一通道**：`SerializedBytes()` / `SerializedString()`（内部走 `Buffer.WriteTo`）才能写回真实 `LF`/`CRLF`/`MIXED`；`Buffer.String()` 返回内部 `\n` 规范串，严禁用于存盘；
   - `LivePreview` 内表格 `editor.Block` 必须定宽列布局（见 [mygo-pitfalls.md](../mygo-pitfalls.md#L25-L29)）。
-- **已落地实现（`PR-05`）**：
-  - 源码目录：`internal/doc/{mode,session,outline,search,scroll_sync,formatting}.go`，测试 `session_test.go`、`bench_test.go`。
-  - 已提供：`EditorMode` 4 态切换与 JSON、`NewDocumentSession` / `BufferLineEnding` / `SerializedString()`、`ClampByte`（4 字节栈缓冲 `snap.Chunks` 零分配对齐 UTF-8 边界）、`ApplyEdit`（直驱 `AST.Edit` + `\r` 局部规范化）、`SyncASTIfNeeded`、`ApplyExternalReload`（Myers 行 diff + 共享尾换行缩边，保真多行 `CRLF` 替换与本地 `CanUndo`）、`HeadingItem` / `SlugifyHeading` / `NextHeading` / `PrevHeading`、`SearchState` / `FindMatches`（`unicode.SimpleFold` 字节精确检索）、`BlockSpans` `O(log N)` 单调同步，以及 `ToggleBold` / `ToggleItalic` / `ToggleInlineCode` / `ToggleStrikethrough`。
+- **已落地实现（`PR-05` + `PR-06`）**：
+  - 源码目录：`internal/doc/{mode,session,outline,search,scroll_sync,formatting,live_preview,table_block}.go`，测试 `session_test.go`、`live_preview_test.go`、`bench_test.go`。
+  - `PR-05` 核心：`EditorMode` 4 态切换与 JSON、`NewDocumentSession` / `BufferLineEnding` / `SerializedString()`、`ClampByte`（4 字节栈缓冲 `snap.Chunks` 零分配对齐 UTF-8 边界）、`ApplyEdit`（直驱 `AST.Edit` + `\r` 局部规范化）、`SyncASTIfNeeded`、`ApplyExternalReload`（Myers 行 diff + 共享尾换行缩边，保真多行 `CRLF` 替换与本地 `CanUndo`）、`HeadingItem` / `SlugifyHeading` / `NextHeading` / `PrevHeading`、`SearchState` / `FindMatches`（`unicode.SimpleFold` 字节精确检索）、`BlockSpans` `O(log N)` 单调同步，以及 `ToggleBold` / `ToggleItalic` / `ToggleInlineCode` / `ToggleStrikethrough`。
+  - `PR-06` 实时预览：`RenderHooks`、`ProjectionResult`、`LivePreviewProjector` (`DefaultLivePreviewProjector` / `NewLivePreviewProjector()`) 经 `advanceLineCursor` 单调扫描支持标题/代码块 `LineStyles`+`LineBackgrounds`、内联分隔符折叠与行内 `$...$` 原子步进、块级 `$$`/`mermaid` 替换与可点击 `[ ]`/`[x]` 任务项、Enter 空行稳定块追踪与 `ActivateBlock` / `StepPrevBlock` / `StepNextBlock`；`TableColumnWidths`（CJK 2x/ASCII 1x 权重、最小列宽 `72 px`）+ `BuildFixedWidthTableBlock` 全程显式定宽（零 `Width(0)+Grow(1)`，实测 GFM 表格高 **`133.00 px`**）。
 
 ## 3. `internal/render`：`RenderEngine` & 4 级降级产物（不变量 `I6`/`I7`）
 

@@ -21,8 +21,8 @@ CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkRender_CacheHit|BenchmarkMermai
 # Phase G1 独立冷进程冷启 / VmRSS / 暗色基线门禁（PR-04 起）
 ./scripts/verify-render-rss.sh
 
-# Phase G2 200 KB 文档解析与增量编辑基准（PR-05 起）
-CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkDocParse200KB|BenchmarkDocIncrementalAST200KB|BenchmarkDocIncrementalEdit200KB)$' -benchmem -count=5 ./internal/doc
+# Phase G2 200 KB 文档解析、增量编辑与 LivePreview 投影基准（PR-05 / PR-06）
+CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkDocParse200KB|BenchmarkDocIncrementalAST200KB|BenchmarkDocIncrementalEdit200KB|BenchmarkLivePreviewProject200KB)$' -benchmem -count=5 ./internal/doc
 
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
