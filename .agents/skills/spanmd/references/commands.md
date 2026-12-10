@@ -28,6 +28,12 @@ CGO_ENABLED=0 go test -run=^$ -bench='^(BenchmarkDocParse200KB|BenchmarkDocIncre
 ./scripts/verify-spmdctl-live.sh --perf
 CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkBridge -benchmem -count=5 ./internal/automation
 
+# Phase G2 剪贴板 2 MiB PNG 粘贴端到端基准（PR-11）
+CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPaste2MiBPNGEndToEnd -benchmem -count=5 ./internal/ui
+
+# Phase G2 隔离 Wayland 剪贴板 PNG 写入/读取/Ctrl+V E2E（嵌套 Hyprland，不接触宿主剪贴板与焦点）
+./scripts/verify-clipboard-isolated.sh
+
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
 ```
@@ -96,7 +102,8 @@ hyprctl eval "hl.dispatch(hl.dsp.exec_cmd('[workspace 99 silent] /tmp/.../run.sh
 | `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏开关与多标签导航 |
 | `outline.jump_next` / `jump_prev` | `Alt+Down` / `Alt+Up` | `Alt+Down` / `Alt+Up` | 全局 | 标题大纲上下节跳转 |
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除 Hyprland 隐藏工作区 VSync `idle` 节流 |
-| `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 PNG 落盘 `./assets/` |
+| `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 PNG 优先落盘 `./assets/` 并渲染（`SearchBar` 保留文本粘贴） |
+| `editor.paste_image_b64:<b64>` | （仅 `spmdctl action` / `Dispatch`） | 同左 | IPC | 免剪贴板注入 base64 PNG 落盘并插入段落隔离图片链接（L3 自动验证用） |
 
 > **全局挂载约束**：全局快捷键必须挂载于 Window / 应用菜单栏（Menu Shortcuts），防止 `ui.Dynamic` 切换视图销毁获焦控件后丢失快捷键响应。
 

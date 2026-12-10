@@ -32,9 +32,9 @@
 
 | 指标项 | Spike 实测基准 | **规格硬上限 / SLA** | 测量条件 |
 | :--- | :--- | :--- | :--- |
-| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`)；PR-08 实测 **`15.87 MiB`** (`16,642,311 B`) | **`<= 18.00 MiB`**（严禁迫近 `sobek` `27.23 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
-| **`windows/amd64` 体积** | `17.22 MiB` (`18,054,144 B`)；PR-08 实测 **`16.64 MiB`** (`17,445,888 B`) | **`<= 19.00 MiB`** | 同上 |
-| **`darwin/arm64` 体积** | `15.41 MiB` (`16,153,922 B`)；PR-08 实测 **`14.93 MiB`** (`15,659,186 B`) | **`<= 17.00 MiB`** | 同上 |
+| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`)；PR-11 实测 **`17.73 MiB`** (`18,592,007 B`) | **`<= 18.00 MiB`**（严禁迫近 `sobek` `27.23 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
+| **`windows/amd64` 体积** | `17.22 MiB` (`18,054,144 B`)；PR-11 实测 **`18.53 MiB`** (`19,429,376 B`) | **`<= 19.00 MiB`** | 同上 |
+| **`darwin/arm64` 体积** | `15.41 MiB` (`16,153,922 B`)；PR-11 实测 **`16.63 MiB`** (`17,438,946 B`) | **`<= 17.00 MiB`** | 同上 |
 | **`Precheck` 纯 ASCII 开销** | `12.70–108.3 ns/op` (`0 allocs`) | **`<= 200 ns/op` 且严格 `0 B/op, 0 allocs/op`** | `go test -bench` |
 | **直出纯 ASCII 公式** | `73.28 µs` (`E=mc^2`) / `168.5 µs` (`\sum`) | **`<= 300 µs/op`** | 无缓存单次实测 |
 | **Tier 1 降级公式** | `71.81–564.14 µs` | **单行 `<= 500 µs/op`；多行 `aligned <= 1.5 ms/op`** | 无缓存单次实测 |
@@ -48,13 +48,13 @@
 | 阶段 | 对标 Rust 里程碑 | 核心交付范围与退出门槛 |
 | :--- | :--- | :--- |
 | **Phase G1（已完成：`PR-01..PR-04` 全数合并 `master`）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`；② `PR-02` 落地 `internal/fs` + `./scripts/verify-fs-live.sh`；③ `PR-03` 落地零分配 `Precheck` + 4 级降级；④ `PR-04` 落地 `go-mermaid`、`byteLRU`、`EngineService` 与 `./scripts/verify-render-rss.sh`（5 次独立冷启中位数 `0.939 ms`、全语料 `VmRSS 11.15 MiB`、缓存命中 `394.0 ns/op`、`BenchmarkMermaid_FlowchartCJK 43.589 µs/op` 及 12 公式/8 图表暗色双基线 PNG），并通过 G1 视觉门禁放行 |
-| **Phase G2（已暂停：`PR-05`–`PR-08` 已合入 `master`，`PR-09..PR-11` 待用户指令恢复）** | `M1` + `M2` + `M3` | `PR-05`/`PR-06` 已合入 `master`（`internal/doc` + `LivePreviewProjector` 定宽表格 **`133.00 px`**，200 KB 投影 **`1.3753 ms/op`**）；`PR-07` 已合入 `internal/automation` + `spmdctl`（CLI 中位 **`1.579 / 1.675 ms/op`**）；`PR-08` 已通过视觉门禁合入 `master`（`internal/ui` M1 Read 壳 + Hyprland 原生 Wayland Vulkan 实测稳态帧中位 **`0.90 ms`**，三端体积 **`15.87 / 16.64 / 14.93 MiB`**）；按用户 2026-12-10 14:00 指令于 PR-08 后暂停，待恢复后推进 `PR-09..PR-11`（M2 chrome + M3 + 剪贴板 PNG E2E） |
+| **Phase G2（`PR-05..PR-10` 已合入 `master`；`PR-11` 已完成待用户评审）** | `M1` + `M2` + `M3` | `PR-05`–`PR-10` 已全部合入 `master`（`internal/doc`、`internal/automation`+`spmdctl`、M1/M2/M3 四模式编辑器、`ui.List` 虚拟化与 Hyprland 204 KB 实机稳态 **`4.750 ms`**）；`PR-11` (`611e2d8`) 已完成 `Ctrl+V` PNG 优先落盘、LivePreview 图像预览、2 MiB PNG 5 轮中位 **`10.2835 ms/op <= 300 ms`** 及隔离嵌套 Hyprland E2E，待评审合入 |
 | **Phase G3** | `M1/M3 L3` + `M4` | 用 `hypruse` + `spmdctl` 重建 `verify-m{1,2,3}-hypruse.sh` 等效 L3 脚本；完成 **Linux `fcitx5` 候选框/多屏 DPI**、**Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
 | **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
 
 ### 当前显式标注的 5 项待真机验证缺口（`SPEC-MYGO.md` §7.2 / 调研 §9.4）
 1. **Windows 11 + WSL2 真机**（`Win32+D3D+DirectWrite`、冷启枚举、`\\wsl.localhost\` 根路径与 9P `Stat` 轮询实测）→ Phase G3
 2. **macOS (`darwin/arm64`) 真机**（Metal / CoreText 排版与 Cmd/IME）→ Phase G3
-3. **系统剪贴板 PNG 图片读写与粘贴落盘 E2E**（Spike 3 因保护宿主剪贴板进程而跳过 `wl-copy` 实写）→ Phase G2/G3
+3. ~~**系统剪贴板 PNG 图片读写与粘贴落盘 E2E**~~（**已于 PR-11 闭环**：`./scripts/verify-clipboard-isolated.sh` 经独立嵌套 `AQ_BACKENDS=wayland Hyprland` 实测跨进程 `mygo.Clipboard.Write(transfer.PNG, Concealed: true)` -> `Ctrl+V` 落盘 `./assets/` + Split/LivePreview 渲染 + 文本回退）
 4. **Hyprland 真机 `fcitx5` 中文候选框光标坐标跟随与多屏异构 DPI** → Phase G3
 5. **200 KB+ 长文高频率混合滚动与 GC 稳态压测** → Phase G4

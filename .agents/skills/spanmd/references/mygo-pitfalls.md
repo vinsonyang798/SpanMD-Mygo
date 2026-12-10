@@ -1,8 +1,8 @@
 # MyGo 与第三方库实战坑位避坑指南（含已证伪路径记录）
 
-> 本文汇总 Spike 1–6 一手源码审计与实机/无头测试验证出来的 **6 个必防框架与渲染陷阱** 以及 **2 条已证伪淘汰技术路径**，避免后续 Phase G1–G4 重复踩坑或重调研。权威对照：[`SPEC-MYGO.md` §6](../../../../docs/spec/SPEC-MYGO.md#L451-L463) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md)。
+> 本文汇总 Spike 1–6 一手源码审计与实机/无头测试验证出来的 **12 个必防框架与渲染陷阱** 以及 **2 条已证伪淘汰技术路径**，避免后续 Phase G1–G4 重复踩坑或重调研。权威对照：[`SPEC-MYGO.md` §6](../../../../docs/spec/SPEC-MYGO.md#L451-L463) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md)。
 
-## 1. 必守 6 大框架与渲染坑位清单
+## 1. 必守 12 大框架与渲染坑位清单
 
 ### Pitfall 1：`mygo` `Painter.Icon` 对含 `<text>` 的 SVG 永久死锁（红线 `I6`）
 - **触发条件**：对任何含有 `<text>` 元素的 SVG（包括 Tier 1 CJK 槽位公式、Mermaid 图表、Plan B MathJax）调用 `ui.Icon` 或 `Painter.Icon`。
@@ -69,12 +69,80 @@
 - **一手根因**：`mygo/internal/linux/surface_access.go:795` 为每个挂载的 `ui.Element` 创建 `GtkATContext`（`accessNode`）；每次模式切换或按键重建并卸载 ~29,000 个元素时，`g_object_run_dispose` 与 AT-SPI 同步注销在 GTK 主线程累积耗时 **`47,296.7 ms`**。
 - **强制规避**：`ReadPane`、`SplitPane`（`len(spans) > splitPerBlockThreshold`，当前阈值 `64`）与 `OutlinePanel` 一律在外层有界 `style.Overflow(style.Clip)` 容器内改用虚拟化 `ui.List` 按可见视口按需挂载行，并将 `LivePreview` 的 `RecordPreviewBlockBounds` 裁剪至活动块邻域 `<= 128` 块（`active-32 .. active+96`）。
 
+### Pitfall 12：剪贴板图像段落渲染规则、`placedByEditor`/`SetBlocks` 刷新、并发写盘竞态与 Hyprland `send_shortcut` 剪贴板读取时机（`PR-11`）
+- **触发条件**：
+  1. 在文本行内直接插入 `![](./assets/...)` 期望预览显示位图，或通过全局 Menu 快捷键绑定 `Ctrl+V`；
+  2. `BuildImageBlock` 异步加载完毕或 `AssetRevSig` 递增替换 `Blocks` 后未主动刷新 `editor.State`；
+  3. 多协程/快速连续双击 `Ctrl+V` 粘贴相同 PNG 字节并发调用 `SavePastedImage`；
+  4. 在宿主 Hyprland 后台工作区对未真正获焦的跨进程窗口使用 `hl.dsp.send_shortcut` 发送 `Ctrl+V`。
+- **一手根因**：
+  1. `mygo/ui/markdown` `imagesOnly`（`spans.go:459,666`）仅当段落全部由 `parser.Image` 与空白组成时才绘位图，混排文本会退化为字面 `[alt]`；Menu 级 `CmdOrCtrl+V` 也会劫持 `SearchBar` 输入粘贴；
+  2. `mygo/ui/editor` 内 `ed.elemBox` 采用 `placedByEditor{}` 空 `Place`，且 `st.SetBlocks` 调用 `dropElems(true)` 但不调用 `ed.update()`；
+  3. 原 `os.Lstat` 检查 + `os.Rename` 在同毫秒/同内容哈希并发时出现竞态覆写；
+  4. `WAYLAND_DEBUG=1` 抓包证实 Hyprland 0.57.2 `hl.dsp.send_shortcut`（`Actions::pass`）在 **`102 µs`** 内连续发出 `wl_keyboard.enter -> wl_data_device.selection -> wl_keyboard.key -> wl_keyboard.leave`，早于 GTK4 发起 `wl_data_offer.receive` 导致跨进程读取管道收到 0 字节 EOF（同时嵌套 `AQ_BACKENDS=wayland Hyprland` 因虚拟显示器 `physicalWidth=0` 默认 `scale=2` 将视口压成 `640x423`）。
+- **强制规避**：
+  1. 使用 `FormatPastedImageMarkdown` 隔离图像段落；将 `Ctrl/Cmd+V` 挂在 `EditorCanvas` `OnInput`（保留 `SearchBar` `Ctrl+V`）；
+  2. 异步解码完成与 `AssetRevSig` 变化后均调用 `ctx.Post(st.Refresh)` 重排 `editor.Block`；
+  3. `SavePastedImage` 先写 `writeSyncedTempFile` 再原子 `os.Link` 抢占唯一文件名（`16` 协程实测零冲突）；
+  4. E2E `./scripts/verify-clipboard-isolated.sh` 改在 Host `[workspace 98 silent]` 启动隔离嵌套 `AQ_BACKENDS=wayland Hyprland`（配置 `hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1.0 })` 与 `xwayland = { enabled = false }`），让被测窗口在独立合成器内保持持久键盘焦点，全程零接触宿主剪贴板与工作区焦点。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）
 
 | 被淘汰技术路径 | 实测版本与实证结论 | 弃用理由总结 |
-| :--- | :--- | :--- |
+| :### Pitfall 12：剪贴板图像段落渲染规则、`placedByEditor`/`SetBlocks` 刷新、并发写盘竞态与 Hyprland `send_shortcut` 剪贴板读取时机（`PR-11`）
+- **触发条件**：
+  1. 在文本行内直接插入 `![](./assets/...)` 期望预览显示位图，或通过全局 Menu 快捷键绑定 `Ctrl+V`；
+  2. `BuildImageBlock` 异步加载完毕或 `AssetRevSig` 递增替换 `Blocks` 后未主动刷新 `editor.State`；
+  3. 多协程/快速连续双击 `Ctrl+V` 粘贴相同 PNG 字节并发调用 `SavePastedImage`；
+  4. 在宿主 Hyprland 后台工作区对未真正获焦的跨进程窗口使用 `hl.dsp.send_shortcut` 发送 `Ctrl+V`。
+- **一手根因**：
+  1. `mygo/ui/markdown` `imagesOnly`（`spans.go:459,666`）仅当段落全部由 `parser.Image` 与空白组成时才绘位图，混排文本会退化为字面 `[alt]`；Menu 级 `CmdOrCtrl+V` 也会劫持 `SearchBar` 输入粘贴；
+  2. `mygo/ui/editor` 内 `ed.elemBox` 采用 `placedByEditor{}` 空 `Place`，且 `st.SetBlocks` 调用 `dropElems(true)` 但不调用 `ed.update()`；
+  3. 原 `os.Lstat` 检查 + `os.Rename` 在同毫秒/同内容哈希并发时出现竞态覆写；
+  4. `WAYLAND_DEBUG=1` 抓包证实 Hyprland 0.57.2 `hl.dsp.send_shortcut`（`Actions::pass`）在 **`102 µs`** 内连续发出 `wl_keyboard.enter -> wl_data_device.selection -> wl_keyboard.key -> wl_keyboard.leave`，早于 GTK4 发起 `wl_data_offer.receive` 导致跨进程读取管道收到 0 字节 EOF（同时嵌套 `AQ_BACKENDS=wayland Hyprland` 因虚拟显示器 `physicalWidth=0` 默认 `scale=2` 将视口压成 `640x423`）。
+- **强制规避**：
+  1. 使用 `FormatPastedImageMarkdown` 隔离图像段落；将 `Ctrl/Cmd+V` 挂在 `EditorCanvas` `OnInput`（保留 `SearchBar` `Ctrl+V`）；
+  2. 异步解码完成与 `AssetRevSig` 变化后均调用 `ctx.Post(st.Refresh)` 重排 `editor.Block`；
+  3. `SavePastedImage` 先写 `writeSyncedTempFile` 再原子 `os.Link` 抢占唯一文件名（`16` 协程实测零冲突）；
+  4. E2E `./scripts/verify-clipboard-isolated.sh` 改在 Host `[workspace 98 silent]` 启动隔离嵌套 `AQ_BACKENDS=wayland Hyprland`（配置 `hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1.0 })` 与 `xwayland = { enabled = false }`），让被测窗口在独立合成器内保持持久键盘焦点，全程零接触宿主剪贴板与工作区焦点。
+
+--- | :### Pitfall 12：剪贴板图像段落渲染规则、`placedByEditor`/`SetBlocks` 刷新、并发写盘竞态与 Hyprland `send_shortcut` 剪贴板读取时机（`PR-11`）
+- **触发条件**：
+  1. 在文本行内直接插入 `![](./assets/...)` 期望预览显示位图，或通过全局 Menu 快捷键绑定 `Ctrl+V`；
+  2. `BuildImageBlock` 异步加载完毕或 `AssetRevSig` 递增替换 `Blocks` 后未主动刷新 `editor.State`；
+  3. 多协程/快速连续双击 `Ctrl+V` 粘贴相同 PNG 字节并发调用 `SavePastedImage`；
+  4. 在宿主 Hyprland 后台工作区对未真正获焦的跨进程窗口使用 `hl.dsp.send_shortcut` 发送 `Ctrl+V`。
+- **一手根因**：
+  1. `mygo/ui/markdown` `imagesOnly`（`spans.go:459,666`）仅当段落全部由 `parser.Image` 与空白组成时才绘位图，混排文本会退化为字面 `[alt]`；Menu 级 `CmdOrCtrl+V` 也会劫持 `SearchBar` 输入粘贴；
+  2. `mygo/ui/editor` 内 `ed.elemBox` 采用 `placedByEditor{}` 空 `Place`，且 `st.SetBlocks` 调用 `dropElems(true)` 但不调用 `ed.update()`；
+  3. 原 `os.Lstat` 检查 + `os.Rename` 在同毫秒/同内容哈希并发时出现竞态覆写；
+  4. `WAYLAND_DEBUG=1` 抓包证实 Hyprland 0.57.2 `hl.dsp.send_shortcut`（`Actions::pass`）在 **`102 µs`** 内连续发出 `wl_keyboard.enter -> wl_data_device.selection -> wl_keyboard.key -> wl_keyboard.leave`，早于 GTK4 发起 `wl_data_offer.receive` 导致跨进程读取管道收到 0 字节 EOF（同时嵌套 `AQ_BACKENDS=wayland Hyprland` 因虚拟显示器 `physicalWidth=0` 默认 `scale=2` 将视口压成 `640x423`）。
+- **强制规避**：
+  1. 使用 `FormatPastedImageMarkdown` 隔离图像段落；将 `Ctrl/Cmd+V` 挂在 `EditorCanvas` `OnInput`（保留 `SearchBar` `Ctrl+V`）；
+  2. 异步解码完成与 `AssetRevSig` 变化后均调用 `ctx.Post(st.Refresh)` 重排 `editor.Block`；
+  3. `SavePastedImage` 先写 `writeSyncedTempFile` 再原子 `os.Link` 抢占唯一文件名（`16` 协程实测零冲突）；
+  4. E2E `./scripts/verify-clipboard-isolated.sh` 改在 Host `[workspace 98 silent]` 启动隔离嵌套 `AQ_BACKENDS=wayland Hyprland`（配置 `hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1.0 })` 与 `xwayland = { enabled = false }`），让被测窗口在独立合成器内保持持久键盘焦点，全程零接触宿主剪贴板与工作区焦点。
+
+--- | :### Pitfall 12：剪贴板图像段落渲染规则、`placedByEditor`/`SetBlocks` 刷新、并发写盘竞态与 Hyprland `send_shortcut` 剪贴板读取时机（`PR-11`）
+- **触发条件**：
+  1. 在文本行内直接插入 `![](./assets/...)` 期望预览显示位图，或通过全局 Menu 快捷键绑定 `Ctrl+V`；
+  2. `BuildImageBlock` 异步加载完毕或 `AssetRevSig` 递增替换 `Blocks` 后未主动刷新 `editor.State`；
+  3. 多协程/快速连续双击 `Ctrl+V` 粘贴相同 PNG 字节并发调用 `SavePastedImage`；
+  4. 在宿主 Hyprland 后台工作区对未真正获焦的跨进程窗口使用 `hl.dsp.send_shortcut` 发送 `Ctrl+V`。
+- **一手根因**：
+  1. `mygo/ui/markdown` `imagesOnly`（`spans.go:459,666`）仅当段落全部由 `parser.Image` 与空白组成时才绘位图，混排文本会退化为字面 `[alt]`；Menu 级 `CmdOrCtrl+V` 也会劫持 `SearchBar` 输入粘贴；
+  2. `mygo/ui/editor` 内 `ed.elemBox` 采用 `placedByEditor{}` 空 `Place`，且 `st.SetBlocks` 调用 `dropElems(true)` 但不调用 `ed.update()`；
+  3. 原 `os.Lstat` 检查 + `os.Rename` 在同毫秒/同内容哈希并发时出现竞态覆写；
+  4. `WAYLAND_DEBUG=1` 抓包证实 Hyprland 0.57.2 `hl.dsp.send_shortcut`（`Actions::pass`）在 **`102 µs`** 内连续发出 `wl_keyboard.enter -> wl_data_device.selection -> wl_keyboard.key -> wl_keyboard.leave`，早于 GTK4 发起 `wl_data_offer.receive` 导致跨进程读取管道收到 0 字节 EOF（同时嵌套 `AQ_BACKENDS=wayland Hyprland` 因虚拟显示器 `physicalWidth=0` 默认 `scale=2` 将视口压成 `640x423`）。
+- **强制规避**：
+  1. 使用 `FormatPastedImageMarkdown` 隔离图像段落；将 `Ctrl/Cmd+V` 挂在 `EditorCanvas` `OnInput`（保留 `SearchBar` `Ctrl+V`）；
+  2. 异步解码完成与 `AssetRevSig` 变化后均调用 `ctx.Post(st.Refresh)` 重排 `editor.Block`；
+  3. `SavePastedImage` 先写 `writeSyncedTempFile` 再原子 `os.Link` 抢占唯一文件名（`16` 协程实测零冲突）；
+  4. E2E `./scripts/verify-clipboard-isolated.sh` 改在 Host `[workspace 98 silent]` 启动隔离嵌套 `AQ_BACKENDS=wayland Hyprland`（配置 `hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1.0 })` 与 `xwayland = { enabled = false }`），让被测窗口在独立合成器内保持持久键盘焦点，全程零接触宿主剪贴板与工作区焦点。
+
+--- |
 | **`wazero` + `fastschema/qjs` (`qjs.wasm`)** | `qjs@v0.0.6` (`0.99 MiB`) + `wazero v1.12.0` / `v1.9.0` | ① 与 `wazero v1.12.0` 跨 Store `TypeIDs` 报 `signature mismatch`（需降级 `v1.9.0`）；② 反汇编确认 `qjs.wasm` 数据段止于 `0x17a62`、`__stack_pointer=0x28620`，**C 栈仅 `64 KiB`**：`\begin{aligned}` 触发 `invalid array length` / `out of bounds memory access` panic，`\color` 报 `out of memory in regexp execution`，调小 `MaxStackSize` 连 bundle 初始化也溢出 |
 | **`odvcencio/gotreesitter` (`markdown`)** | `v0.59.0` | 默认引入 **`+9.42 MiB`** 体积（开启 `grammar_subset_markdown` 仍占 **`+6.30 MiB`**），且 200 KB 文档冷解析耗时 **`50.373 ms`**（比 MyGo 原生 `ui/markdown/parser` 的 `3.515 ms` 慢 **14.3×**） |
 | **`erweixin/RaTeX` / `typst-svg`+`mitex` / `katex` / `mathjax@4`** | Spike 5 一手源核查 | 分别存在：缺独立离线 WASI SVG 产物并依赖 OS 字体、`>10 MiB` Rust WASI 字体工具链、仅输出 HTML DOM 非 SVG、或移除了单文件同步离线 SVG 输出路径等问题 |
