@@ -17,7 +17,7 @@
 | **Batch 4** | `fix/batch-4-doc-session-livepreview` | Batch 1 merged | 4 | `4 P2` | `internal/doc`: `PR-05.1` (AST sync on direct `Buffer`/`State` edits), `PR-06.1`..`PR-06.3` (table AST snapshot, EOF blocks without `\n`, nested list/task overlapping replacements) | [x] (`73893b9`, 28/50) |
 | **Batch 5** | `fix/batch-5-ui-actions-search-focus-nav` | Batch 1 & 2 merged | 8 | `8 P2` | `internal/ui` M1/M2: `PR-08.1` (`file.open_dialog`/`Ctrl+O`/`editor.cut` — verify MyGo native dialog API first), `PR-08.3`, `PR-08.4`, `PR-09.1`..`PR-09.5` | [x] (`c5d133d`, 36/50) |
 | **Batch 6** | `fix/batch-6-ui-split-virtualization-paste-bounds` | Batch 1 & 5 merged | 10 | `10 P2` | `internal/ui` M3/PR-11/PR-12: `PR-10.2`..`PR-10.6`, `PR-11.1`..`PR-11.4`, `PR-12.1` | [x] (`267620c`, 46/50) |
-| **Batch 7** | `fix/batch-7-automation-ime-verification` | Batch 1–6 merged | 4 | `4 P2` | `internal/automation` + PR-13 verification: `PR-07.1`, `PR-07.2` (pure-Go Named Pipe `CGO_ENABLED=0` gate `I7`), `PR-13.1`, `PR-13.2` | [ ] |
+| **Batch 7** | `fix/batch-7-automation-ime-verification` | Batch 1–6 merged | 4 | `4 P2` | `internal/automation` + PR-13 verification: `PR-07.1`, `PR-07.2` (pure-Go Named Pipe `CGO_ENABLED=0` gate `I7`), `PR-13.1`, `PR-13.2` | [x] (`dfbaebd`, 50/50) |
 
 ```mermaid
 flowchart TD
@@ -502,4 +502,4 @@ Branch: `fix/batch-7-automation-ime-verification` (after Batches 1–6 merged in
 - [x] `HYPRUSE_BACKGROUND=1 ./scripts/verify-ime-dpi-hyprland.sh` 7/7 PASS (`Source 1.0x` `dx=+0.00 dy=+0.00`, `LivePreview 1.0x` `dx=+0.00 dy=+0.00`, `LivePreview 1.5x` `dx=+0.33 dy=+0.33`, `LivePreview 2.0x` `dx=+0.00 dy=+0.00`, `PREEDIT_PERF` `active_median=0.600ms`, `LP_COMMIT_OK`)
 - [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, `go vet`, 7/7 pure-Go & `-race`, `bin/spanmd 17.93 MiB`, `bin/spanmd.exe 18.77 MiB`, `bin/spanmd-darwin-arm64 16.81 MiB`, `bin/spmdctl 3.31 MiB`, Rust archive clean)
 - [x] `kb u` write-back (`SKILL.md` `v1.0.26`, `references/api/internal-contracts.md`)
-- [ ] **Batch 7 Review Gate** (awaiting review/merge approval; `master` remains at `46/50`)
+- [x] **Batch 7 Review Gate** (approved & merged to `master` as `dfbaebd`; progress `50/50`)
