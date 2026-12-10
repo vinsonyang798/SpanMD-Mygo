@@ -23,7 +23,7 @@ func ClassifyPlanBStatus(rate float64) string {
 	switch {
 	case rate > PlanBTierSourcePillThresholdHigh:
 		return PlanBStatusTriggered
-	case rate >= PlanBTierSourcePillThresholdLow:
+	case rate > PlanBTierSourcePillThresholdLow:
 		return PlanBStatusWatchBand
 	default:
 		return PlanBStatusBelow
@@ -77,7 +77,10 @@ func (s MetricsSnapshot) PlanBTriggered(threshold float64) bool {
 }
 
 func (s MetricsSnapshot) effectiveValidRate() float64 {
-	if s.TotalUncachedMathRenders > 0 {
+	if s.TierDirectCalls+s.TierDegradeRenderCalls+s.TierSourcePillCalls > 0 {
+		return s.TierSourcePillRateValidCalls
+	}
+	if s.TierDirectUncached+s.TierDegradeRenderUncached+s.TierSourcePillUncached > 0 {
 		return s.TierSourcePillRateValidUncached
 	}
 	return s.TierSourcePillRateValidCalls
@@ -162,9 +165,9 @@ func (m *tierMetrics) snapshot() MetricsSnapshot {
 		allRateUncached = float64(u2) / float64(uTotal)
 	}
 
-	effRate := validRateUncached
-	if uTotal == 0 {
-		effRate = validRateCalls
+	effRate := validRateCalls
+	if c0+c1+c2 == 0 && u0+u1+u2 > 0 {
+		effRate = validRateUncached
 	}
 
 	return MetricsSnapshot{

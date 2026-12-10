@@ -64,13 +64,29 @@ type SidebarRow struct {
 	Expanded bool
 }
 
+// ReadScrollTarget identifies a virtualized Read-mode outline jump without polluting PreviewSyncBlock.
+type ReadScrollTarget struct {
+	Seq   uint64
+	Block int
+}
+
+type inFlightSave struct {
+	sess    *doc.DocumentSession
+	version uint64
+	ending  string
+	content string
+}
+
 // LoadedDocument holds disk bytes/metadata read off the UI thread before mounting.
 type LoadedDocument struct {
-	Path          string
-	RawContent    string
-	Ending        spanfs.LineEnding
-	WorkspaceRoot string
-	Tree          []spanfs.DirEntry
+	Path               string
+	RawContent         string
+	Ending             spanfs.LineEnding
+	WorkspaceRoot      string
+	Tree               []spanfs.DirEntry
+	ExpectedSession    *doc.DocumentSession
+	ExpectedVersion    uint64
+	HasExpectedVersion bool
 }
 
 type tabBook struct {
@@ -139,6 +155,7 @@ type WorkspaceModel struct {
 	AssetRevSig         *ui.Signal[uint64]
 	ActiveBlockSig      *ui.Signal[int]
 	PreviewSyncBlockSig *ui.Signal[int]
+	ReadScrollTargetSig *ui.Signal[ReadScrollTarget]
 	IMEMarkedTextSig    *ui.Signal[string]
 	ReadScroll          *ui.ScrollState
 
@@ -152,8 +169,10 @@ type WorkspaceModel struct {
 	cursorSel        editor.Selection
 	activeBlockIdx   *int
 	previewSyncBlock *int
+	readScrollSeq    uint64
 	imeMarkedText    *string
 	savingPaths      map[string]int
+	inFlightSaves    map[string][]inFlightSave
 	projector        doc.LivePreviewProjector
 	clipboard        ClipboardProvider
 	titleFn          func(string)
@@ -168,10 +187,11 @@ type WorkspaceModel struct {
 	watchCancel context.CancelFunc
 	watchGen    uint64
 
-	cachedContentSess   *doc.DocumentSession
-	cachedContentVer    uint64
-	cachedContentEnding string
-	cachedContentStr    string
+	cachedContentSess      *doc.DocumentSession
+	cachedContentVer       uint64
+	cachedContentEnding    string
+	cachedContentEndingRev uint64
+	cachedContentStr       string
 
 	cachedBlocksSess *doc.DocumentSession
 	cachedBlocksVer  uint64
@@ -244,9 +264,11 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		AssetRevSig:         ui.NewSignal[uint64](0),
 		ActiveBlockSig:      ui.NewSignal(-1),
 		PreviewSyncBlockSig: ui.NewSignal(-1),
+		ReadScrollTargetSig: ui.NewSignal(ReadScrollTarget{Block: -1}),
 		IMEMarkedTextSig:    ui.NewSignal(""),
 		ReadScroll:          ui.NewScrollState(),
 		savingPaths:         make(map[string]int),
+		inFlightSaves:       make(map[string][]inFlightSave),
 		projector:           doc.NewLivePreviewProjector(),
 		tabs: tabBook{
 			order:    []string{WelcomeFileName},
@@ -544,6 +566,9 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	m.mu.Unlock()
 
 	m.applySignals(sigSnap)
+	if m.ReadScrollTargetSig != nil {
+		m.ReadScrollTargetSig.Set(ReadScrollTarget{Block: -1})
+	}
 	if m.ReadScroll != nil {
 		m.ReadScroll.ScrollTo(0, 0)
 	}
@@ -602,10 +627,16 @@ func (m *WorkspaceModel) PrepareReload(ctx context.Context) (LoadedDocument, boo
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
 	var activePath string
+	var expectedVer uint64
+	var hasVer bool
 	dirty := false
 	if sess != nil {
 		activePath = sess.FilePath
-		dirty = sess.Dirty
+		dirty = sess.Dirty || (sess.Buffer != nil && sess.Buffer.Modified())
+		if sess.Buffer != nil {
+			expectedVer = sess.Buffer.Version()
+			hasVer = true
+		}
 	}
 	m.mu.Unlock()
 
@@ -619,13 +650,22 @@ func (m *WorkspaceModel) PrepareReload(ctx context.Context) (LoadedDocument, boo
 	if err != nil {
 		return LoadedDocument{}, false, err
 	}
+	loaded.ExpectedSession = sess
+	loaded.ExpectedVersion = expectedVer
+	loaded.HasExpectedVersion = hasVer
 	return loaded, false, nil
 }
 
-// ApplyReload applies externally loaded disk content onto the matching session via EditRemote.
+// ApplyReload applies externally loaded disk content onto the matching session via EditRemote,
+// aborting safely if concurrent local edits happened while disk read was in flight.
 func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
+	_ = m.ApplyReloadChecked(loaded)
+}
+
+// ApplyReloadChecked applies loaded disk content unless concurrent local edits modified the buffer.
+func (m *WorkspaceModel) ApplyReloadChecked(loaded LoadedDocument) error {
 	if loaded.Path == "" {
-		return
+		return nil
 	}
 	path := loaded.Path
 	if m.fs != nil {
@@ -636,15 +676,31 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 
 	m.mu.Lock()
 	syncActive := false
+	var abortErr error
 	if sess := m.tabs.sessions[path]; sess != nil {
-		sess.ApplyExternalReload(loaded.RawContent, true)
-		if loaded.Ending != "" {
-			sess.LineEnding = string(loaded.Ending)
-		}
-		if sess == m.activeSessionLocked() {
-			m.lastError = ""
-			m.recomputeSearchLocked(sess)
-			syncActive = true
+		bufModified := sess.Buffer != nil && sess.Buffer.Modified()
+		verChanged := loaded.HasExpectedVersion && sess.Buffer != nil && sess.Buffer.Version() != loaded.ExpectedVersion
+		sessChanged := loaded.ExpectedSession != nil && sess != loaded.ExpectedSession
+		if sess.Dirty || bufModified || verChanged || sessChanged {
+			if bufModified {
+				sess.Dirty = true
+			}
+			if sessChanged {
+				abortErr = fmt.Errorf("document session changed before reload completed")
+			} else {
+				abortErr = fmt.Errorf("cannot reload while document has unsaved changes")
+			}
+			m.lastError = abortErr.Error()
+		} else {
+			sess.ApplyExternalReload(loaded.RawContent, true)
+			if loaded.Ending != "" {
+				sess.LineEnding = string(loaded.Ending)
+			}
+			if sess == m.activeSessionLocked() {
+				m.lastError = ""
+				m.recomputeSearchLocked(sess)
+				syncActive = true
+			}
 		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
@@ -657,6 +713,7 @@ func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 	if syncActive {
 		m.SyncFromEditor()
 	}
+	return abortErr
 }
 
 // ReloadCurrent reloads the active disk document via EditRemote when unmodified.
@@ -666,8 +723,7 @@ func (m *WorkspaceModel) ReloadCurrent(ctx context.Context) error {
 		m.RecordError(err.Error())
 		return err
 	}
-	m.ApplyReload(loaded)
-	return nil
+	return m.ApplyReloadChecked(loaded)
 }
 
 // NextTab switches to the next open tab, wrapping around.
@@ -726,6 +782,9 @@ func (m *WorkspaceModel) SelectTabIndex(idx int) bool {
 	m.mu.Unlock()
 
 	m.applySignals(sigSnap)
+	if m.ReadScrollTargetSig != nil {
+		m.ReadScrollTargetSig.Set(ReadScrollTarget{Block: -1})
+	}
 	if m.ReadScroll != nil {
 		m.ReadScroll.ScrollTo(0, 0)
 	}
@@ -773,6 +832,9 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 	m.mu.Unlock()
 
 	m.applySignals(sigSnap)
+	if m.ReadScrollTargetSig != nil {
+		m.ReadScrollTargetSig.Set(ReadScrollTarget{Block: -1})
+	}
 	if m.ReadScroll != nil {
 		m.ReadScroll.ScrollTo(0, 0)
 	}
@@ -1152,6 +1214,15 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	h := sess.Outline[idx]
 	m.chrome.activeHeadingIdx = idx
 	mv := m.markdownView.Load()
+	mode := sess.Mode
+	blockIdx, hasBlock := sess.BlockIndexForByte(h.Start)
+	var scrollTarget ReadScrollTarget
+	hasScrollTarget := false
+	if mode == doc.ModeRead && mv == nil && hasBlock && m.ReadScrollTargetSig != nil {
+		m.readScrollSeq++
+		scrollTarget = ReadScrollTarget{Seq: m.readScrollSeq, Block: blockIdx}
+		hasScrollTarget = true
+	}
 	m.mu.Unlock()
 
 	m.Controller.MoveCaretAndRefresh(h.Start)
@@ -1159,6 +1230,8 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	m.SyncFromEditor()
 	if mv != nil {
 		mv.ScrollToAnchor(h.AnchorID)
+	} else if hasScrollTarget && m.ReadScrollTargetSig != nil {
+		m.ReadScrollTargetSig.Set(scrollTarget)
 	}
 	return nil
 }
@@ -1794,11 +1867,24 @@ func (m *WorkspaceModel) PrepareSave() (path, content string, ending spanfs.Line
 		m.savingPaths = make(map[string]int)
 	}
 	m.savingPaths[path]++
+	if m.inFlightSaves == nil {
+		m.inFlightSaves = make(map[string][]inFlightSave)
+	}
+	var ver uint64
+	if sess.Buffer != nil {
+		ver = sess.Buffer.Version()
+	}
+	m.inFlightSaves[path] = append(m.inFlightSaves[path], inFlightSave{
+		sess:    sess,
+		version: ver,
+		ending:  sess.LineEnding,
+		content: content,
+	})
 	return path, content, ending, true
 }
 
 // CompleteSave finalizes an in-flight async save on the UI thread, clearing Dirty/lastError
-// on success or recording writeErr without mutating buffer content.
+// only when the buffer still matches the PrepareSave snapshot without concurrent edits.
 func (m *WorkspaceModel) CompleteSave(path string, writeErr error) {
 	m.mu.Lock()
 	if m.savingPaths != nil && path != "" {
@@ -1808,14 +1894,39 @@ func (m *WorkspaceModel) CompleteSave(path string, writeErr error) {
 			m.savingPaths[path] = c - 1
 		}
 	}
+	var snapSave inFlightSave
+	hasSnap := false
+	if m.inFlightSaves != nil && path != "" {
+		if q := m.inFlightSaves[path]; len(q) > 0 {
+			snapSave = q[0]
+			hasSnap = true
+			if len(q) == 1 {
+				delete(m.inFlightSaves, path)
+			} else {
+				m.inFlightSaves[path] = q[1:]
+			}
+		}
+	}
 	if writeErr != nil {
 		m.mu.Unlock()
 		m.RecordError(writeErr.Error())
 		return
 	}
 	if sess := m.tabs.sessions[path]; sess != nil {
-		sess.MarkSaved()
-		m.lastError = ""
+		unchanged := true
+		if hasSnap {
+			if snapSave.sess != nil && snapSave.sess != sess {
+				unchanged = false
+			} else if sess.Buffer != nil && (sess.Buffer.Version() != snapSave.version || sess.LineEnding != snapSave.ending) {
+				unchanged = sess.SerializedString() == snapSave.content
+			}
+		}
+		if unchanged {
+			sess.MarkSaved()
+			m.lastError = ""
+		} else {
+			sess.Dirty = true
+		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -2402,11 +2513,13 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 		if sess.Buffer != nil {
 			bufVer = sess.Buffer.Version()
 		}
-		if sess != m.cachedContentSess || bufVer != m.cachedContentVer || sess.LineEnding != m.cachedContentEnding {
+		endRev := sess.EndingRev()
+		if sess != m.cachedContentSess || bufVer != m.cachedContentVer || sess.LineEnding != m.cachedContentEnding || endRev != m.cachedContentEndingRev {
 			m.cachedContentStr = sess.SerializedString()
 			m.cachedContentSess = sess
 			m.cachedContentVer = bufVer
 			m.cachedContentEnding = sess.LineEnding
+			m.cachedContentEndingRev = endRev
 			out.contentChanged = true
 		}
 		out.content = m.cachedContentStr
@@ -2420,6 +2533,7 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 		m.cachedContentSess = nil
 		m.cachedContentVer = 0
 		m.cachedContentEnding = ""
+		m.cachedContentEndingRev = 0
 		m.cachedContentStr = ""
 	}
 	return out, snap.WindowTitle, m.titleFn

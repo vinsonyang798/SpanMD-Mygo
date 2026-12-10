@@ -93,8 +93,11 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 					listEl.TrackScroll(m.ReadScroll)
 				}
 				ui.Effect(func() {
-					if idx := m.PreviewSyncBlockSig.Get(); idx >= 0 {
-						listEl.ScrollTo(idx, style.Center)
+					if m.ReadScrollTargetSig == nil {
+						return
+					}
+					if target := m.ReadScrollTargetSig.Get(); target.Block >= 0 {
+						listEl.ScrollTo(target.Block, style.Center)
 					}
 				})
 				return

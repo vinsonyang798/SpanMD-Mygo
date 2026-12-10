@@ -475,3 +475,75 @@ func makeLargeMarkdownFixture(targetBytes int) string {
 	}
 	return b.String()
 }
+
+func TestApplyExternalReloadPreservesDiskLineEndingTransitions(t *testing.T) {
+	cases := []struct {
+		name           string
+		initial        string
+		disk           string
+		seedUndo       bool
+		wantEnding     string
+		wantDirty      bool
+	}{
+		{
+			name:       "lf_to_crlf_with_text_edit",
+			initial:    "a\nb\nc\n",
+			disk:       "a\r\nB\r\nc\r\n",
+			wantEnding: "CRLF",
+			wantDirty:  false,
+		},
+		{
+			name:       "crlf_to_lf_with_text_edit",
+			initial:    "a\r\nb\r\nc\r\n",
+			disk:       "a\nB\nc\n",
+			wantEnding: "LF",
+			wantDirty:  false,
+		},
+		{
+			name:       "lf_appends_crlf_becomes_mixed",
+			initial:    "a\nb\n",
+			disk:       "a\nb\nc\r\n",
+			wantEnding: "MIXED",
+			wantDirty:  false,
+		},
+		{
+			name:       "endings_only_to_mixed_with_undo",
+			initial:    "a\nb\nc\n",
+			disk:       "a\r\nb\nc\r\n",
+			seedUndo:   true,
+			wantEnding: "MIXED",
+			wantDirty:  false,
+		},
+		{
+			name:       "mixed_to_mixed_ending_flip",
+			initial:    "a\r\nb\nc\n",
+			disk:       "a\nb\r\nc\n",
+			seedUndo:   true,
+			wantEnding: "MIXED",
+			wantDirty:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := NewDocumentSession("reload-endings.md", tc.initial, ModeSource)
+			if tc.seedUndo {
+				if !sess.ApplyEdit(0, 0, "X") || !sess.Undo() {
+					t.Fatalf("failed to seed undo history")
+				}
+			}
+
+			sess.ApplyExternalReload(tc.disk, true)
+
+			if got := sess.SerializedString(); got != tc.disk {
+				t.Fatalf("SerializedString = %q, want %q", got, tc.disk)
+			}
+			if sess.LineEnding != tc.wantEnding {
+				t.Fatalf("LineEnding = %q, want %q", sess.LineEnding, tc.wantEnding)
+			}
+			if sess.Dirty != tc.wantDirty {
+				t.Fatalf("Dirty = %v, want %v", sess.Dirty, tc.wantDirty)
+			}
+		})
+	}
+}

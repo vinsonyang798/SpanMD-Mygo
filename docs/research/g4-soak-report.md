@@ -127,3 +127,21 @@
 - `CGO_ENABLED=1 go test -race -count=1 ./...`：**全量通过（零 data race）**
 - `./scripts/check-gates.sh`：**6/6 门禁 `exit 0`**（`I3/I6/I7/DAG/Pitfall`、零禁用 JS/Wasm 依赖、`go vet`、非竞态/竞态测试、三端 `CGO_ENABLED=0` 剥离体积严格位于 `<= 18/19/17 MiB` 预算内、`archive/rust-gpui/` 零改动）
 - **终态视觉截图核验**：`soak-full-final.png`（`1896x1026`，Split 视图）实拍确认 Tier 0 矩阵/分式/积分/中文公式、`align` 多行公式、`\textcolor{#ff6b6b}` 显式着色、Tier 2 蓝框 SourcePill（`\ce{CO2 + H2O <=> H2CO3}`）、Tier 3 红框错误卡、Mermaid 暗色矢量图、55 项右栏大纲及底栏 `Split · LF · Ln 9, Col 1 · 838 blocks` 全部渲染锐利、零黑底隐身、零 `<text>` 死锁、零裁切。
+
+---
+
+## 8. 补充复测记录（`$interrogate` Batch 1：`fix/batch-1-p1-data-loss-and-pr15`，`2026-12-11`）
+
+针对 `$interrogate` 审查暴露的 `PR-15.1`（`sameEditorBlocks` 忽略 `Content`/版本）、`PR-15.2`（`LivePreview` 滚轮与高视口窗口冻结）、`PR-15.3`（虚拟化 `ReadPane` `OutlineJump` 死代码）及 `PR-15.4`（Plan B 指标 `0.05` 边界与热缓存口径矛盾），在分支 `fix/batch-1-p1-data-loss-and-pr15` 完成修复后执行全链路复测（零抢焦点，静默工作区 `99`）：
+
+- **5 轮热点基准（`CGO_ENABLED=0`）**：
+  - `BenchmarkDocIncrementalEdit200KB`：5 轮 `0.6182 / 0.6111 / 0.6109 / 0.6106 / 0.6131 ms/op`，中位 **`0.6111 ms/op`**（`1.47 MB/op`, `29 allocs`, SLA `<= 1.0 ms` PASS）。
+  - `BenchmarkDense200KB_UIFrameProfile`：5 轮 `8.3866 / 7.1395 / 6.9500 / 7.1961 / 7.2646 ms/op`，中位 **`7.1961 ms/op`**（`2.19 MB/op`, SLA `<= 8.3 ms` PASS）。
+- **L3 回归（`./scripts/verify-all-l3.sh`，总耗时 `31,168 ms`，方案 A）**：
+  - `M1`: `steady_n=2 p50=1.550ms interactive_max=2.000ms max=2.000ms`
+  - `M2`: `steady_n=21 p50=0.500ms interactive_max=2.900ms max=15.700ms`（2 帧冷挂载 F3=`15.7ms` / F18=`9.5ms` `<= 20.0ms`）
+  - `M3`: `steady_n=37 p50=0.300ms interactive_max=1.500ms max=4.100ms`（零超 `8.3ms`）
+- **60s 长稳复测（`./scripts/verify-soak-200kb.sh --quick`，234,530 B 密集文档）**：
+  - **帧率与内存**：`total=257`（`warmup_end=111`），`steady_non_gc=144` **`p50=1.700 ms`**、**`p95=7.500 ms`**（SLA `<= 8.3 ms` PASS，较修前 `--quick` `8.000 ms` 下降；`max=43.500 ms` 于 frame 194 布局尖峰），GC `warmed=17 stw_p99=1.610 ms`（`<= 15 ms` PASS），`VmRSS` 末 36s `278.02 -> 295.63 MiB` 漂移 **`+6.34%`**（`<= 10%` PASS），`HandleCache=157/256 hits=626 evictions=0`。
+  - **Plan B / Tier2 修复后实测口径**：修复 `PR-15.3` 后 `Read` 大纲跳转在预热阶段真实滚动虚拟化 `ui.List`，60s 实机公式总调用从 `382` 增至 **`782`**（`520 / 200 / 42 / 20`；未命中 `150`: `90 / 50 / 7 / 3`）。其中确定性静态语料有效 `Tier2` 维持 **`4.23%` (`below_threshold`)**、实机去重未命中（`uncached`）为 **`4.76%`（`< 5%`）**；按修正后的全调用加权口径（`calls`），因含 `\ce`/`\pu` 章节在 `Read`/`Split` 重复滚动命中，实机总调用 `live_tier2_valid_rate` 为 **`5.51%`**（进入 `> 5%–8%` **`watch_band`** 观察带），仍明显低于 `> 8%` 的 Plan B 触发阈值（`PlanBTriggered(0.08) == false`）。
+- **静态与构建门禁（`./scripts/check-gates.sh` 6/6 `exit 0`）**：7 包非竞态/`-race` 全绿；`bin/spanmd=17.79 MiB`、`bin/spanmd.exe=18.59 MiB`、`bin/spanmd-darwin-arm64=16.68 MiB`、`bin/spmdctl=3.30 MiB`（均在 `<= 18/19/17 MiB` 预算内）；`archive/rust-gpui/` 零改动。
