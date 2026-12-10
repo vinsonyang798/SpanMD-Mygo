@@ -127,6 +127,8 @@ func launchGUI(opts cliOptions) error {
 
 	reg := automation.NewRegistry()
 	model := uiapp.NewWorkspaceModel(workspaceFS, engine, reg)
+	model.SetMainThreadRunner(mygo.RunOnMain)
+	defer model.StopWatching()
 
 	var mygoClient *automation.MyGoClient
 	if mygoSock != "" {
@@ -160,9 +162,14 @@ func launchGUI(opts cliOptions) error {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
+				loaded, _, loadErr := model.PrepareReload(ctx)
 				if w := winPtr.Load(); w != nil {
 					w.Update(func() {
-						_, _ = model.Dispatch(ctx, trimmed)
+						if loadErr != nil {
+							model.RecordError(loadErr.Error())
+							return
+						}
+						model.ApplyReload(loaded)
 					})
 				}
 			}()
@@ -188,6 +195,19 @@ func launchGUI(opts cliOptions) error {
 				activePath = model.DocPathSig.Peek()
 			})
 			return map[string]any{"dispatched": trimmed, "active_file": activePath}, nil
+		}
+		if trimmed == uiapp.ActionReloadDocument {
+			loaded, _, loadErr := model.PrepareReload(ctx)
+			if loadErr != nil {
+				mygo.RunOnMain(func() {
+					model.RecordError(loadErr.Error())
+				})
+				return nil, loadErr
+			}
+			mygo.RunOnMain(func() {
+				model.ApplyReload(loaded)
+			})
+			return map[string]any{"dispatched": trimmed, "reloaded": true}, nil
 		}
 
 		var res any
@@ -246,6 +266,7 @@ func launchGUI(opts cliOptions) error {
 		winPtr.Store(w)
 		w.OnClosed(func() {
 			winPtr.Store(nil)
+			model.StopWatching()
 			mygo.App.Quit()
 		})
 
