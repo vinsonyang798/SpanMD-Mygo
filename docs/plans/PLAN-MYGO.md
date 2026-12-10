@@ -2,7 +2,7 @@
 
 ## Goal and scope
 
-This plan breaks [`SPEC-MYGO.md`](../spec/SPEC-MYGO.md) into 16 single-purpose PRs across Phases G1, G2, G3, and G4. Each PR lands one change and advances only after its unit, live, and perf boxes pass. Execution starts only after operator approval of this file.
+This plan breaks [`SPEC-MYGO.md`](../spec/SPEC-MYGO.md) into 16 single-purpose PRs across Phases G1, G2, G3, and G4. Each PR lands one change and advances only after its unit, live, and perf boxes pass. Every completed PR also runs a project knowledge base write-back (`kb u` updating [`.agents/skills/spanmd/`](../../.agents/skills/spanmd/SKILL.md)) before merge.
 
 The clean-room Go (`CGO_ENABLED=0`) and MyGo 1.0 port replaces the archived Rust + GPUI implementation at [`archive/rust-gpui/`](../../archive/rust-gpui/README.md) across `internal/fs`, `internal/doc`, `internal/render`, `internal/automation`, `internal/ui`, `cmd/spanmd`, and `cmd/spmdctl`. The archived Rust codebase stays read-only as the Golden Oracle until PR-13, PR-14, and PR-15 all pass.
 
@@ -20,8 +20,8 @@ Every item below was checked directly on this host (`Omarchy Arch Linux + Hyprla
 
 ## Prerequisite before PR-01 (trunk initialization)
 
-- [ ] Commit existing untouched `.agents/`, `.gitignore`, `AGENTS.md`, `archive/`, and `docs/` on `master` as the initial trunk baseline commit (zero code edits).
-- [ ] Confirm `git log -n 1 --oneline` shows the baseline commit and `git status --short` is clean before branching PR-01.
+- [x] Commit existing untouched `.agents/`, `.gitignore`, `AGENTS.md`, `archive/`, and `docs/` on `master` as the initial trunk baseline commit (zero code edits). (`254a102`)
+- [x] Confirm `git log -n 1 --oneline` shows the baseline commit and `git status --short` is clean before branching PR-01.
 
 ## PR landing order, dependencies, and file ownership
 
@@ -96,14 +96,14 @@ Every perf box in this plan follows the same reporting rules so numbers stay tru
 
 ### PR-01. Pure-Go module skeleton, static invariant gates, and cross-build script
 
-- [ ] **Depends on:** `master` trunk baseline commit.
-- [ ] **Files:** `go.mod`, `go.sum`, `cmd/spanmd/main.go`, `cmd/spmdctl/main.go`, `scripts/check-gates.sh`, `AGENTS.md`, `.agents/skills/spanmd/references/commands.md`.
-- [ ] **Change:** Initialize `module spanmd` (`go 1.27.4`) pinning `github.com/egoist/mygo@v1.0.0-beta.10`, `github.com/polestorm/gomathgo@v0.0.0-20261202113617-650a163ea8d8`, and `github.com/zkrebbekx/go-mermaid@v0.1.6`. Create minimal `--version`/`--help` stubs for `cmd/spanmd` and `cmd/spmdctl`. Build `scripts/check-gates.sh` enforcing package DAG import rules (`I3`, `I6`, `I7`), `go list -deps ./cmd/spanmd` zero JS/Wasm/gotreesitter ban, `CGO_ENABLED=0` tests, `CGO_ENABLED=1 -race` tests, three-target `CGO_ENABLED=0` builds with byte-size SLA checks, and read-only `archive/rust-gpui/Cargo.toml` `cargo metadata` validation. Correct `CGO_ENABLED=0 go test -race` in `AGENTS.md` and `.agents/skills/spanmd/references/commands.md`.
-- [ ] **Result you see:** Running `./scripts/check-gates.sh` passes every static gate and outputs `bin/spanmd`, `bin/spanmd.exe`, `bin/spanmd-darwin-arm64`, and `bin/spmdctl`.
-- [ ] **Unit:** `CGO_ENABLED=0 go test -count=1 ./...` and `CGO_ENABLED=1 go test -race -count=1 ./...` pass. Verify `scripts/check-gates.sh` rejects a synthetic violation (temporary banned import or `sobek` reference in a scratch test) and passes on clean trunk.
-- [ ] **Live:** Run `./scripts/check-gates.sh`, execute `./bin/spanmd --version` and `./bin/spmdctl --help`, and confirm `file ./bin/spanmd ./bin/spanmd.exe ./bin/spanmd-darwin-arm64` reports ELF x86-64, PE32+ x86-64, and Mach-O arm64 with exit code 0.
-- [ ] **Perf:** Measure stub binary byte sizes via `stat -c%s` across 3 targets and record them as the trunk baseline. Fail if any target exceeds `SPEC-MYGO.md` §5 release caps (`linux/amd64 > 18,874,368 B`, `windows/amd64 > 19,922,944 B`, `darwin/arm64 > 17,825,792 B`) or if `go list -deps ./cmd/spanmd` contains any banned package.
-- [ ] **Review gate:** Not review-gated (build and verification gate infrastructure only).
+- [x] **Depends on:** `master` trunk baseline commit (`254a102`).
+- [x] **Files:** `go.mod`, `go.sum`, `cmd/spanmd/main.go`, `cmd/spanmd/main_test.go`, `cmd/spmdctl/main.go`, `cmd/spmdctl/main_test.go`, `scripts/check-gates.sh`, `AGENTS.md`, `.agents/skills/spanmd/` (`kb u`).
+- [x] **Change:** Initialize `module spanmd` (`go 1.27.4`) pinning `github.com/egoist/mygo@v1.0.0-beta.10`, `github.com/polestorm/gomathgo@v0.0.0-20261202113617-650a163ea8d8`, and `github.com/zkrebbekx/go-mermaid@v0.1.6`. Create minimal `--version`/`--help` stubs for `cmd/spanmd` and `cmd/spmdctl`. Build `scripts/check-gates.sh` enforcing package DAG import rules (`I3`, `I6`, `I7`), `go list -deps ./cmd/spanmd` zero JS/Wasm/gotreesitter ban, `CGO_ENABLED=0` tests, `CGO_ENABLED=1 -race` tests, three-target `CGO_ENABLED=0` builds with byte-size SLA checks, and read-only `archive/rust-gpui/Cargo.toml` `cargo metadata` validation. Correct `CGO_ENABLED=0 go test -race` in `AGENTS.md` and `.agents/skills/spanmd/references/commands.md`.
+- [x] **Result you see:** Running `./scripts/check-gates.sh` passes every static gate and outputs `bin/spanmd`, `bin/spanmd.exe`, `bin/spanmd-darwin-arm64`, and `bin/spmdctl`.
+- [x] **Unit:** `CGO_ENABLED=0 go test -count=1 ./...` and `CGO_ENABLED=1 go test -race -count=1 ./...` pass. Synthetic `I3` scratch violation (`cmd/spanmd/violation_tmp.go` calling `os.ReadFile`) failed `./scripts/check-gates.sh` with exit 1 (`FAIL [I3]`) and passed cleanly after removal.
+- [x] **Live:** `./scripts/check-gates.sh` exited 0; `./bin/spanmd --version` printed `spanmd 0.1.0-dev`; `./bin/spmdctl --help` printed usage; `file` confirmed ELF 64-bit x86-64 (`bin/spanmd`, `bin/spmdctl`), PE32+ x86-64 (`bin/spanmd.exe`), and Mach-O 64-bit arm64 (`bin/spanmd-darwin-arm64`).
+- [x] **Perf:** Host `uptime` `11:12:08 up 12 days, 22:13, load average: 2.48, 1.19, 0.87`, `nproc = 8`. Trunk stub sizes (`stat -c%s`): `bin/spanmd = 1,519,776 B (1.45 MiB)`, `bin/spanmd.exe = 1,666,560 B (1.59 MiB)`, `bin/spanmd-darwin-arm64 = 1,587,730 B (1.51 MiB)`, `bin/spmdctl = 1,527,968 B (1.46 MiB)`. 5 fresh `linux/amd64` build runs: median `108.95 ms` (range `103.20..127.57 ms`). `go list -deps ./cmd/spanmd` zero banned deps.
+- [x] **Review gate:** Not review-gated (build and verification gate infrastructure only).
 
 ### PR-02. `internal/fs` WorkspaceFs, line-ending fidelity, asset resolution, and WSL2 PollWatcher
 
