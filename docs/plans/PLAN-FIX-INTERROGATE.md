@@ -16,7 +16,7 @@
 | **Batch 3** | `fix/batch-3-render-math-cache-mermaid` | Batch 1 merged | 12 | `12 P2` | `internal/render`: `PR-03.1`..`PR-03.8` (sentinels, `\ref`, `%` comments, macro pass ordering, color pool/models/`NaN`, `\bm`/`aligned` tags) + `PR-04.1`..`PR-04.4` (slice clone, `MeasureEpoch`, `Close()` race, Mermaid validation) | [x] (`0bbf488`, 24/50) |
 | **Batch 4** | `fix/batch-4-doc-session-livepreview` | Batch 1 merged | 4 | `4 P2` | `internal/doc`: `PR-05.1` (AST sync on direct `Buffer`/`State` edits), `PR-06.1`..`PR-06.3` (table AST snapshot, EOF blocks without `\n`, nested list/task overlapping replacements) | [x] (`73893b9`, 28/50) |
 | **Batch 5** | `fix/batch-5-ui-actions-search-focus-nav` | Batch 1 & 2 merged | 8 | `8 P2` | `internal/ui` M1/M2: `PR-08.1` (`file.open_dialog`/`Ctrl+O`/`editor.cut` — verify MyGo native dialog API first), `PR-08.3`, `PR-08.4`, `PR-09.1`..`PR-09.5` | [x] (`c5d133d`, 36/50) |
-| **Batch 6** | `fix/batch-6-ui-split-virtualization-paste-bounds` | Batch 1 & 5 merged | 10 | `10 P2` | `internal/ui` M3/PR-11/PR-12: `PR-10.2`..`PR-10.6`, `PR-11.1`..`PR-11.4`, `PR-12.1` | [ ] |
+| **Batch 6** | `fix/batch-6-ui-split-virtualization-paste-bounds` | Batch 1 & 5 merged | 10 | `10 P2` | `internal/ui` M3/PR-11/PR-12: `PR-10.2`..`PR-10.6`, `PR-11.1`..`PR-11.4`, `PR-12.1` | [x] (`267620c`, 46/50) |
 | **Batch 7** | `fix/batch-7-automation-ime-verification` | Batch 1–6 merged | 4 | `4 P2` | `internal/automation` + PR-13 verification: `PR-07.1`, `PR-07.2` (pure-Go Named Pipe `CGO_ENABLED=0` gate `I7`), `PR-13.1`, `PR-13.2` | [ ] |
 
 ```mermaid
@@ -458,7 +458,7 @@ Branch: `fix/batch-6-ui-split-virtualization-paste-bounds` (after Batch 1 & Batc
 - [x] Batch 6 UI benchmarks (`count=3`, `CGO_ENABLED=0`) PASS: `BenchmarkPaste2MiBPNGEndToEnd` `10.005–10.090 ms/op` (`2.319 png_MiB/op`), `BenchmarkDense200KB_UIFrameProfile` median `7.619 ms/op` (`7.618–10.536 ms/op`), `BenchmarkModeCycleAndEdit200KB` `8.696–8.942 ms/op`
 - [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, `go vet`, 7/7 pure-Go & `-race`, `bin/spanmd 17.93 MiB`, `bin/spanmd.exe 18.75 MiB`, `bin/spanmd-darwin-arm64 16.81 MiB`, `bin/spmdctl 3.30 MiB`, Rust archive clean)
 - [x] `kb u` write-back (`SKILL.md` `v1.0.24`, `references/api/internal-contracts.md`, `references/mygo-pitfalls.md`)
-- [ ] **Batch 6 Review Gate** (awaiting review/merge approval; `master` remains at `36/50`)
+- [x] **Batch 6 Review Gate** (approved & merged to `master` as `267620c`; progress `46/50`)
 
 ---
 
