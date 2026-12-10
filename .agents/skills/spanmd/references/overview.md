@@ -7,7 +7,7 @@
 **SpanMD（MyGo 版）** 是从原 Rust + GPUI（M1–M3）净室重构（Clean-Room Port）的跨平台原生 GPU Markdown 查看与编辑器：
 - **核心路线**：**纯 Go（`CGO_ENABLED=0`）+ MyGo 1.0 Native UI**，零 WebView、零 Electron、零运行期 JS VM / Wasm。
 - **首发与目标平台**：首发 **Omarchy (Arch Linux + Hyprland)** 原生 Wayland（Vulkan DMA-BUF），同步面向 **Windows 11 + WSL2**（Win32 + Direct3D + DirectWrite）与 **macOS (`darwin/arm64`)**（Metal + CoreText），并支持从 Linux 单机直接交叉编译三端静态产物。
-- **阶段定位**：**Phase G1 Underway（PR-01、PR-02、PR-03 已落地）**。`PR-01` 已落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `scripts/check-gates.sh`；`PR-02` 已落地 `internal/fs` 全量实现与实盘脚本 `scripts/verify-fs-live.sh`；`PR-03` 已落地 `internal/render` 零分配 `Precheck` 与 4 级原生公式降级。原 Rust + GPUI 实现（M1–M3，42/42 全量闭环测试）只读保留于 [`archive/rust-gpui/`](../../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）。
+- **阶段定位**：**Phase G1 Complete (`PR-01..PR-04` 已合并 `master`) -> Phase G2 Underway**。`PR-01` 已落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `scripts/check-gates.sh`；`PR-02` 已落地 `internal/fs` 全量实现与实盘脚本 `scripts/verify-fs-live.sh`；`PR-03` 与 `PR-04` 已完成 `internal/render` 全套实现（零分配 `Precheck`、4 级降级、`go-mermaid`、`byteLRU`、`EngineService` 及 `./scripts/verify-render-rss.sh`）并获准合并。原 Rust + GPUI 实现（M1–M3，42/42 全量闭环测试）只读保留于 [`archive/rust-gpui/`](../../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）。
 
 | 类别 | 依赖模块 / 工具链 | 锁定版本 / 约束 | 职责说明 |
 | :--- | :--- | :--- | :--- |

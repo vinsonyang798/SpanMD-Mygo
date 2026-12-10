@@ -311,7 +311,7 @@ func runDarkThemeMathVisualSuite(t *testing.T) {
 					style.Width(style.Percent(100)),
 				).Children(func() {
 					ui.Text("[扩展语法 · 源码保留展示]").Style(style.TextColor(pillBadgeFg), style.FontSize(12), style.FontWeight(600))
-					ui.Text("$$ " + tex + " $$").Style(style.TextColor(darkFg), style.Font("monospace"), style.FontSize(13))
+					ui.Text("$$ "+tex+" $$").Style(style.TextColor(darkFg), style.Font("monospace"), style.FontSize(13))
 				})
 				return
 			case TierErrorCard:
@@ -374,7 +374,7 @@ func runDarkThemeMathVisualSuite(t *testing.T) {
 					}
 				})
 				if len(art.DegradeNotes) > 0 {
-					ui.Text("降级说明: " + strings.Join(art.DegradeNotes, "；")).Style(style.TextColor(mutedFg), style.FontSize(11))
+					ui.Text("降级说明: "+strings.Join(art.DegradeNotes, "；")).Style(style.TextColor(mutedFg), style.FontSize(11))
 				}
 			})
 		},

@@ -97,10 +97,11 @@ type TextMeasureFunc func(text string, bold, italic, mono bool) (widthEm float64
 
 // MathRequest specifies inputs for rendering a single LaTeX formula.
 type MathRequest struct {
-	LaTeX       string
-	Display     bool
-	FontSizePx  float32
-	MeasureText TextMeasureFunc
+	LaTeX        string
+	Display      bool
+	FontSizePx   float32
+	MeasureText  TextMeasureFunc
+	MeasureEpoch uint64 // 0 = offline EAW estimator (or uncached ad-hoc MeasureText); >=1 = UI font/DPI epoch for cache key isolation
 }
 
 // MathMetrics carries em-scaled layout dimensions around the mathematical baseline.

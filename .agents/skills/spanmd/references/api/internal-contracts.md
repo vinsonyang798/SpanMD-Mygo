@@ -156,10 +156,11 @@ const (
 type TextMeasureFunc func(text string, bold, italic, mono bool) (widthEm float64, ok bool)
 
 type MathRequest struct {
-	LaTeX       string
-	Display     bool
-	FontSizePx  float32
-	MeasureText TextMeasureFunc
+	LaTeX        string
+	Display      bool
+	FontSizePx   float32
+	MeasureText  TextMeasureFunc
+	MeasureEpoch uint64 // 0 = 离线 EAW 估算或一次性 MeasureText（不入缓存）；>=1 = UI 字体/DPI 世代缓存键隔离
 }
 
 type MathMetrics struct {
@@ -204,10 +205,9 @@ type RenderEngine interface {
 func WithExplicitColor(svgBytes []byte, fgHex string) []byte
 ```
 
-- **已落地实现（`PR-03`）**：
-  - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`。
-  - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`，以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
-  - `go-mermaid`、`ByteLRU`（512 条）与统一 `RenderEngine` (`EngineService`) 将于 `PR-04` 落地。
+- **已落地实现（`PR-03` + `PR-04`）**：
+  - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,mermaid,cache,engine,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`、`mermaid_test.go`、`engine_test.go`、`visual_baseline_test.go`。
+  - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`、`NewMermaidRenderer()` / `(*MermaidRenderer).RenderUncached(ctx, src, dark)`、`NewEngineService(opts ...EngineOption)`（统一 `RenderEngine` 实现，内置 `byteLRU` 默认 512 公式 / 128 图表、`WithMathCacheCapacity`、`WithMermaidCacheCapacity`、`ClearCache()`、`Stats() EngineStats`、`Close()` 幂等并返回 `ErrEngineClosed`），以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
 
 ## 4. `internal/ui` 安全边界组件
 
