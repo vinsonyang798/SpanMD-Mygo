@@ -214,16 +214,16 @@ func WithExplicitColor(svgBytes []byte, fgHex string) []byte
   - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,mermaid,cache,engine,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`、`mermaid_test.go`、`engine_test.go`、`visual_baseline_test.go`。
   - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`、`NewMermaidRenderer()` / `(*MermaidRenderer).RenderUncached(ctx, src, dark)`、`NewEngineService(opts ...EngineOption)`（统一 `RenderEngine` 实现，内置 `byteLRU` 默认 512 公式 / 128 图表、`WithMathCacheCapacity`、`WithMermaidCacheCapacity`、`ClearCache()`、`Stats() EngineStats`、`Close()` 幂等并返回 `ErrEngineClosed`），以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
 
-## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（已落地 M1：`PR-08`）
+## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（已落地 M1：`PR-08`；M2：`PR-09` 待审）
 
-- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,workspace_model,read_pane,shell}.go` + `ui_m1_test.go`，以及 `cmd/spanmd/{main,main_test}.go`。
+- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,workspace_model,read_pane,sidebar,outline_panel,tabs_bar,search_bar,shell}.go` + `{ui_m1,sidebar,outline_panel,tabs_bar,search_bar,ui_m2}_test.go`，以及 `cmd/spanmd/{main,main_test}.go`。
 - **静态红线（Gate 2/3）**：`internal/ui` 严禁直接导入 `gomathgo`/`go-mermaid`、`os.*` 读写或 `ui.Icon`/`p.Icon`；除 `editor_controller.go` 外严禁裸调 `.Select(`。
 - **关键符号与边界**：
   - **`ThemeTypography` (`typography.go`, `I5`)**：`TypographyForOS(goos)`、`DefaultTypography()` 分别映射 Linux (`Noto Sans CJK SC`/`JetBrains Mono`)、Windows (`Microsoft YaHei UI`/`Cascadia Mono`)、macOS (`PingFang SC`/`SF Mono`)；
   - **`SpanMDTheme` (`theme.go`)**：`NewSpanMDTheme(dark, typo)`、`MarkdownTheme()`、`EditorTheme()` 提供统一明暗色板、公式前景 `ForegroundHex` 与 H1–H6 排版；
   - **`EditorController` (`editor_controller.go`, Pitfall 3)**：`SelectAndRefresh(start, end)` 与 `MoveCaretAndRefresh(offset)` 钳位范围并强制配对 `st.Select(...)` + `st.Refresh()`；
   - **`RenderBridge` (`render_bridge.go`, `I6`)**：维护 256 上限 GPU `*ui.SVG` LRU（键 `(sha256, display, fgHex)`），提供 `ResolveExplicitSVG`、`RenderInlineMath`、`BuildDisplayMathBlock`（4 态含对称 3 列 `RowTags`、`DegradeNotes`、`TierSourcePill`、`TierErrorCard`）、`BuildMermaidBlock`、`LoadMarkdownImage`（全走 `WorkspaceFs.ResolveAsset` / `ReadBytes` 与 `data:` URI 解码，零 `Icon` 调用）及 `MarkdownOptions(ctx)`；
-  - **`Actions` & `WorkspaceModel` & `Shell`**：`BuildAppMenu` + `RegisterRootShortcuts` 在 Window/Root 挂载全局快捷键（Pitfall 5）；`WorkspaceModel.Dispatch` 执行 Read 模式写操作拦截、`window.force_repaint` 帧同步与 23 键 `automation.Registry` 状态推送；`BuildReadPane` + `Shell` 绑定 `editor.canvas`、`editor.preview_pane`、`editor.mode_badge`、`statusbar.root`；`cmd/spanmd` 通过 `BootstrapMyGoEnv` 与 `mygo.RunOnMain` 调度 IPC 请求。
+  - **`Actions` & `WorkspaceModel` & `Shell`（含 `PR-09` M2 扩展）**：`BuildAppMenu` + `RegisterRootShortcuts` 在 Window/Root 挂载全局快捷键（Pitfall 5）；`WorkspaceModel` 内含 `tabBook`（归一化路径去重与多标签隔离会话）、`chromeState`、`WatchCoordinator`（本地目录/WSL UNC 监听，干净缓冲区 `EditRemote` 热重载与脏缓冲区非破坏告警、`AssetRevSig` 触发 `ReadPane` `ui.DynamicOn` 重挂载刷新本地图像缓存）、`collectSignalsAndSnapshotLocked` + `applySignals`（**严禁在持锁 `m.mu` 期间调用 `Signal.Set`/`Update`，防止 MyGo 同步刷新回调重入自死锁**）与 `atomic.Pointer[markdown.ViewElement]`；M2 面板 `BuildSidebar` (`workspace.sidebar`)、`BuildOutlinePanel` (`workspace.outline`)、`BuildTabsBar` (`tabs.bar`)、`BuildSearchBar` (`search.bar`，`ui.Show` 卸载裁剪 DOM 与 `ui.Watch` 防 `OwnedWrites`) 与 `Shell` 工具栏绑定全量语义 ID；`cmd/spanmd` 通过 `BootstrapMyGoEnv` 与 `mygo.RunOnMain` 调度 IPC 与文件监听回调。
 
 ## 5. `internal/automation` & `cmd/spmdctl` 自省契约（已落地：`PR-07`，`PR-08` 加固）
 
