@@ -41,6 +41,7 @@
 ### 块级标签布局 & 暗色着色守则
 - **含 `RowTags` 块级公式布局**：UI 侧采用 3 列对称 `ui.Row` —— 左 `Grow(1).Basis(0)` 占位 + 中居中 `ui.Image(expSVG)` + 右 `Grow(1).Basis(0).Align(End).Justify(SpaceAround).Height(h)` 放置原生 `ui.Text(tag)`。
 - **零死锁 & 显式着色**：全部公式/Mermaid 进入 `ui.ParseSVG` 绘制前，先通过 `WithExplicitColor(svg, fgHex)` 把 `fill="currentColor"` 替换为当前主题前景色（保留 `\textcolor` 自带其他 hex），且绝不传入 `ui.Icon` / `p.Icon`（不变量 `I6`）。
+- **实现进度（`PR-03`）**：`internal/render/{types,precheck,color,eaw,degrade,math_sobek_planb}.go` 已落地，确认 STIX 内置希腊/算符（`U+0370..03FF`、`U+2000..2BFF`）直留 `TierDirect`，并修复 Spike 期 `RGB` 大写（0–255）被 `strings.ToLower` 误归入 `rgb`（0–1 浮点）的问题。`Mermaid` 与 `ByteLRU` 将于 `PR-04` 补齐。
 
 ## 4. `go-mermaid` 图表与缓存设计
 
