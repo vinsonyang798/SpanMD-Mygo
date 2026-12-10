@@ -64,6 +64,11 @@ type WorkspaceFs interface {
 }
 ```
 
+- **已落地实现（`PR-02`）**：
+  - 源码目录：`internal/fs/{types,line_ending,path,gitignore,local,wsl,poll_watcher}.go`，测试 `fs_test.go`、`bench_test.go`。
+  - 哨兵错误：`ErrNotFound`、`ErrInvalidPath`、`ErrInvalidUTF8`、`ErrWatch`（经 `FsError.Unwrap()` 支持 `errors.Is`）。
+  - 构造与 WSL 助手：`NewDefaultFs()`、`NewLocalFs()`、`NewWinUncWslFs(pollInterval)`、`WatchByPoll(ctx, path, interval)`、`ResolveWslRootRelativeAsset(docPath, relFromRoot)`、`ListWslDistros(ctx)`、`DecodeWslOutput(raw)`、`DefaultListDirOptions()`、`SingleFileParentListDirOptions()`。
+
 ## 2. `internal/doc`：`DocumentSession` & `LivePreviewProjector`（不变量 `I2`）
 
 ```go
