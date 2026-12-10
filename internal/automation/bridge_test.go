@@ -59,7 +59,7 @@ type mockMyGoServer struct {
 
 func startMockMyGoServer(t testing.TB, endpoint string, pngBytes []byte) *mockMyGoServer {
 	t.Helper()
-	ln, isFS, err := listenEndpoint(endpoint)
+	ln, _, isFS, err := listenEndpoint(endpoint)
 	if err != nil {
 		t.Fatalf("listenEndpoint mock mygo: %v", err)
 	}

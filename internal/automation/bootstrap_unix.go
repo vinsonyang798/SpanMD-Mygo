@@ -4,8 +4,10 @@ package automation
 
 import (
 	"errors"
-	"net"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -42,6 +44,13 @@ func bootstrapMyGoEnv(
 	if derived == "" {
 		return "", nil
 	}
+	if !strings.HasPrefix(derived, "tcp:") && !strings.HasPrefix(derived, "@") {
+		if parent := filepath.Dir(derived); parent != "" && parent != "." {
+			if err := os.MkdirAll(parent, 0o700); err != nil {
+				return "", fmt.Errorf("create MyGo automation socket parent dir %q: %w", parent, err)
+			}
+		}
+	}
 	exe, err := executable()
 	if err != nil {
 		return "", err
@@ -57,16 +66,4 @@ func bootstrapMyGoEnv(
 		return "", err
 	}
 	return derived, nil
-}
-
-func listenUnixEndpoint(addr string) (net.Listener, error) {
-	ln, err := net.Listen("unix", addr)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(addr, 0o600); err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-	return ln, nil
 }

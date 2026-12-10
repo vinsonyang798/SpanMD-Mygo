@@ -201,40 +201,62 @@ w2, h2, bpp2, rows2 = load_png(during_path)
 assert (w1, h1) == (w2, h2), f"{label}: dimension mismatch {w1}x{h1} vs {w2}x{h2}"
 w, h = w1, h1
 
-# Search region below the caret (excluding bottom 34 logical px statusbar) for the candidate popup.
-y_start = max(0, int((ry + rh) * scale) - 1)
+# Search region spanning above the caret (to catch upward popup misalignment) and below it
+# while staying clear of top window chrome and the bottom 34 logical px statusbar.
+y_start = max(int(68 * scale), int((ry - 120) * scale))
 y_end = min(h - int(34 * scale), int((ry + rh + 160) * scale))
 x_start = max(0, int((rx - 60) * scale))
 x_end = w
 
 row_counts = []
 diff_cols_by_row = {}
+min_row_diff = int(35 * scale)
+min_row_run = int(30 * scale)
 for y in range(y_start, y_end):
     r1 = rows1[y]
     r2 = rows2[y]
     cols = []
+    max_run = 0
+    cur_run = 0
     for x in range(x_start, x_end):
         o1 = x * bpp1
         o2 = x * bpp2
         if max(abs(r1[o1] - r2[o2]), abs(r1[o1+1] - r2[o2+1]), abs(r1[o1+2] - r2[o2+2])) >= 12:
             cols.append(x)
-    if len(cols) >= int(35 * scale):
+            cur_run += 1
+            if cur_run > max_run:
+                max_run = cur_run
+        else:
+            cur_run = 0
+    # Require a contiguous horizontal band to filter sparse inline preedit glyphs/carets.
+    if len(cols) >= min_row_diff and max_run >= min_row_run:
         row_counts.append(y)
         diff_cols_by_row[y] = cols
 
 assert len(row_counts) >= int(14 * scale), f"{label}: candidate popup rows not found (matched rows={len(row_counts)})"
 
-# Find the densest contiguous vertical run (the fcitx5 popup panel itself).
+# Group strictly vertically adjacent rows so a 1px gap isolates preedit underline from popup.
 runs = []
 cur = [row_counts[0]]
 for y in row_counts[1:]:
-    if y <= cur[-1] + 2:
+    if y == cur[-1] + 1:
         cur.append(y)
     else:
         runs.append(cur)
         cur = [y]
 runs.append(cur)
 popup_rows = max(runs, key=len)
+
+# Trim narrow 1-2px leading/trailing preedit underline rows if fractional scaling made them touch the popup.
+core = popup_rows[3:-3] if len(popup_rows) >= 10 else popup_rows
+core_widths = sorted(len(diff_cols_by_row[y]) for y in core)
+med_w = core_widths[len(core_widths) // 2] if core_widths else 0
+if med_w > 0:
+    while len(popup_rows) > int(14 * scale) and len(diff_cols_by_row[popup_rows[0]]) < med_w * 0.65:
+        popup_rows = popup_rows[1:]
+    while len(popup_rows) > int(14 * scale) and len(diff_cols_by_row[popup_rows[-1]]) < med_w * 0.65:
+        popup_rows = popup_rows[:-1]
+
 assert len(popup_rows) >= int(14 * scale), f"{label}: contiguous popup height too small ({len(popup_rows)} px)"
 
 col_hist = {}
@@ -289,6 +311,37 @@ assert abs(dx_rect) <= 4.0 and abs(dy_rect) <= 4.0, (
 assert abs(dx_caret) <= 4.0 and abs(dy_caret) <= 4.0, (
     f"{label}: fcitx5 popup misaligned vs rendered caret by ({dx_caret:+.2f}, {dy_caret:+.2f}) > 4.0 px"
 )
+PY
+
+cat > "${TMPDIR_E2E}/verify_lp_commit.py" <<'PY'
+import sys
+
+before_bytes = open(sys.argv[1], "rb").read()
+after_bytes = open(sys.argv[2], "rb").read()
+assert b"\r" not in after_bytes, "CRLF bytes leaked into saved document"
+assert after_bytes != before_bytes, "LivePreview IME commit produced no saved file changes vs Step [5/7]"
+
+before_text = before_bytes.decode("utf-8")
+after_text = after_bytes.decode("utf-8")
+
+def find_target_line(txt):
+    for ln in txt.splitlines():
+        if "Target line:" in ln:
+            return ln
+    return ""
+
+before_target = find_target_line(before_text)
+after_target = find_target_line(after_text)
+assert after_target, "missing 'Target line:' in saved LivePreview document"
+assert after_target != before_target, f"Target line unchanged after LivePreview IME commit ({after_target!r})"
+if before_target and after_target.startswith(before_target):
+    added = after_target[len(before_target):]
+else:
+    added = after_target
+assert any("\u4e00" <= ch <= "\u9fff" for ch in added), (
+    f"LivePreview commit delta lacks newly committed CJK ideographs: added={added!r} before={before_target!r} after={after_target!r}"
+)
+print(f"LP_COMMIT_OK: target={after_target!r} delta={added!r}")
 PY
 
 cat > "${TMPDIR_E2E}/verify_dpi_capture.py" <<'PY'
@@ -692,6 +745,8 @@ if ! grep -q "Target line: 你好" "${DOC_PATH}" || grep -q $'\r' "${DOC_PATH}";
 fi
 
 echo "[6/7] Verifying LivePreview mode fcitx5 popup alignment + 20-preedit latency gate on HL-100 (1.0x)..."
+DOC_BEFORE_LP="${TMPDIR_E2E}/doc-before-lp.md"
+cp "${DOC_PATH}" "${DOC_BEFORE_LP}"
 "${CTL_BIN}" --sock "${SOCK_PATH}" action editor.mode.live_preview >/dev/null
 sleep 0.45
 "${CTL_BIN}" --sock "${SOCK_PATH}" action "editor.set_cursor:9999" >/dev/null
@@ -729,10 +784,7 @@ sleep 0.25
 DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS}" fcitx5-remote -c
 sleep 0.15
 "${CTL_BIN}" --sock "${SOCK_PATH}" action editor.save >/dev/null
-if grep -q $'\r' "${DOC_PATH}" || ! tail -n 2 "${DOC_PATH}" | grep -q "你好"; then
-	echo "FAIL: LivePreview IME commit or LF integrity failed" >&2
-	exit 1
-fi
+python3 "${TMPDIR_E2E}/verify_lp_commit.py" "${DOC_BEFORE_LP}" "${DOC_PATH}"
 
 echo "[7/7] Verifying heterogeneous multi-monitor DPI transitions (1.0x -> 1.5x -> 2.0x -> 1.0x)..."
 
