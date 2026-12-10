@@ -49,12 +49,12 @@
 | :--- | :--- | :--- |
 | **Phase G1（已完成：`PR-01..PR-04` 全数合并 `master`）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`；② `PR-02` 落地 `internal/fs` + `./scripts/verify-fs-live.sh`；③ `PR-03` 落地零分配 `Precheck` + 4 级降级；④ `PR-04` 落地 `go-mermaid`、`byteLRU`、`EngineService` 与 `./scripts/verify-render-rss.sh`（5 次独立冷启中位数 `0.939 ms`、全语料 `VmRSS 11.15 MiB`、缓存命中 `394.0 ns/op`、`BenchmarkMermaid_FlowchartCJK 43.589 µs/op` 及 12 公式/8 图表暗色双基线 PNG），并通过 G1 视觉门禁放行 |
 | **Phase G2（已完成：`PR-05..PR-11` 全数合并 `master`）** | `M1` + `M2` + `M3` | `PR-05`–`PR-11` 已全部合入 `master`（`internal/doc`、`internal/automation`+`spmdctl`、M1/M2/M3 四模式编辑器、`ui.List` 虚拟化、Hyprland 204 KB 实机稳态 **`4.750 ms`**、`Ctrl+V` PNG 优先落盘、LivePreview 图像预览、2 MiB PNG 5 轮中位 **`10.2835 ms/op <= 300 ms`** 及隔离嵌套 Hyprland E2E） |
-| **Phase G3（当前已合入 `PR-12`，推进 `PR-13`）** | `M1/M3 L3` + `M4` | **`PR-12` 已合入 `master`**：落地 `verify-m{1,2,3}-hypruse.sh` + `verify-all-l3.sh` 3/3 连续绿灯及 `cua-driver` M1/M2/M3 后台实测；当前推进 **Linux `fcitx5` 候选框/多屏 DPI（`PR-13`）**，随后推进 **Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
+| **Phase G3（`PR-12` 已合入，`PR-13` 评审门控就绪）** | `M1/M3 L3` + `M4` | **`PR-12` 已合入 `master`**（`verify-m{1,2,3}-hypruse.sh` + `verify-all-l3.sh` 3/3 + `cua-driver` 实测）；**`PR-13` 已于 `pr/13-linux-ime-dpi` 完成并生成 [`g3-linux-ime-dpi-report.md`](../../../../docs/research/g3-linux-ime-dpi-report.md)**（[`scripts/verify-ime-dpi-hyprland.sh`](../../../../scripts/verify-ime-dpi-hyprland.sh) 实测 `fcitx5` Source/LivePreview `1.0x–2.0x` 对齐 `0.00–1.00 px <= 4.0 px`、20 次预编辑帧中位 `0.500ms`、多屏 `1.0x/1.5x/2.0x` DPI 切换与回退；`§9.4` 缺口 #4 已闭环），等待评审放行；随后推进 **Windows 11 + WSL2**（`PR-14`）与 **macOS** 真机验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
 | **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
 
 ### 当前显式标注的 5 项待真机验证缺口（`SPEC-MYGO.md` §7.2 / 调研 §9.4）
-1. **Windows 11 + WSL2 真机**（`Win32+D3D+DirectWrite`、冷启枚举、`\\wsl.localhost\` 根路径与 9P `Stat` 轮询实测）→ Phase G3
-2. **macOS (`darwin/arm64`) 真机**（Metal / CoreText 排版与 Cmd/IME）→ Phase G3
+1. **Windows 11 + WSL2 真机**（`Win32+D3D+DirectWrite`、冷启枚举、`\\wsl.localhost\` 根路径与 9P `Stat` 轮询实测）→ Phase G3 (`PR-14`)
+2. **macOS (`darwin/arm64`) 真机**（Metal / CoreText 排版与 Cmd/IME）→ Phase G3 (`PR-14`)
 3. ~~**系统剪贴板 PNG 图片读写与粘贴落盘 E2E**~~（**已于 PR-11 闭环**：`./scripts/verify-clipboard-isolated.sh` 经独立嵌套 `AQ_BACKENDS=wayland Hyprland` 实测跨进程 `mygo.Clipboard.Write(transfer.PNG, Concealed: true)` -> `Ctrl+V` 落盘 `./assets/` + Split/LivePreview 渲染 + 文本回退）
-4. **Hyprland 真机 `fcitx5` 中文候选框光标坐标跟随与多屏异构 DPI** → Phase G3
-5. **200 KB+ 长文高频率混合滚动与 GC 稳态压测** → Phase G4
+4. ~~**Hyprland 真机 `fcitx5` 中文候选框光标坐标跟随与多屏异构 DPI**~~（**已于 PR-13 闭环**：[`scripts/verify-ime-dpi-hyprland.sh`](../../../../scripts/verify-ime-dpi-hyprland.sh) 实测 `zwp_text_input_v3` + `wp_fractional_scale_v1` `1.0x/1.5x/2.0x` 对齐 `0.00–1.00 px`、20 次预编辑中位 `0.500 ms`；详见 [`g3-linux-ime-dpi-report.md`](../../../../docs/research/g3-linux-ime-dpi-report.md)）
+5. **200 KB+ 长文高频率混合滚动与 GC 稳态压测** → Phase G4 (`PR-15`)

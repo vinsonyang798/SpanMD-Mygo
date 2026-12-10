@@ -41,6 +41,9 @@ CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPaste2MiBPNGEndToEnd -benchmem -co
 ./scripts/verify-m3-hypruse.sh
 bash -n scripts/lib-hyprland-l3.sh scripts/verify-*.sh
 
+# Phase G3 Hyprland 实机 fcitx5 IME 候选框对齐与 1.0x/1.5x/2.0x 异构多屏 DPI 验证（无焦无扰隔离嵌套 Hyprland + 3 无头输出）
+SPANMD_SHOT_DIR=/tmp/spanmd-pr13-shots ./scripts/verify-ime-dpi-hyprland.sh
+
 # 不变量 I7 依赖纯净门禁（输出必须为空，非空则构建失败）
 go list -deps ./cmd/spanmd | grep -iE 'sobek|wazero|qjs|mathjax|gotreesitter'
 ```
