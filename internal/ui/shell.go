@@ -107,7 +107,12 @@ func (s *Shell) Build() {
 	}
 	m.SetFallbackClipboardProvider(NewContextClipboardProvider(ctx))
 
-	RegisterRootShortcutsWithMode(s.Dispatch, func() bool { return m.Mode().IsEditable() })
+	var canvasEl ui.Element
+	RegisterRootShortcutsWithScope(
+		s.Dispatch,
+		func() bool { return m.Mode().IsEditable() },
+		func() bool { return canvasEl.Valid() && canvasEl.FocusWithin() },
+	)
 
 	root := ui.Column().
 		Focusable().
@@ -207,11 +212,11 @@ func (s *Shell) Build() {
 			).Children(func() {
 			BuildSidebar(m, s.Dispatch)
 
-			ui.Column().
+			canvasEl = ui.Column().
 				Key(automation.SemanticEditorCanvas).
 				Role(ui.RoleRegion).
-				Label("Editor Canvas").
-				Style(
+				Label("Editor Canvas")
+			canvasEl.Style(
 					style.Grow(1),
 					style.MinWidth(0),
 					style.MinHeight(0),

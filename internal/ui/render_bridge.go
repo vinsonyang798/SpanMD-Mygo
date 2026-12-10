@@ -38,8 +38,9 @@ type svgCacheKey struct {
 }
 
 type imageCacheKey struct {
-	docPath string
-	rawLink string
+	docPath  string
+	rawLink  string
+	assetRev uint64
 }
 
 // HandleCacheStats exposes occupancy, hits/misses, and evictions for RenderBridge caches.
@@ -199,10 +200,11 @@ type RenderBridge struct {
 	engine render.RenderEngine
 	fs     spanfs.WorkspaceFs
 
-	mu      sync.RWMutex
-	theme   SpanMDTheme
-	docPath string
-	epoch   uint64
+	mu         sync.RWMutex
+	theme      SpanMDTheme
+	docPath    string
+	epoch      uint64
+	imageEpoch uint64
 
 	handles *boundedLRU[svgCacheKey, *ui.SVG]
 	images  *boundedLRU[imageCacheKey, ui.ImageSource]
@@ -260,6 +262,18 @@ func (b *RenderBridge) themeAndEpoch() (SpanMDTheme, uint64) {
 	return b.theme, b.epoch
 }
 
+func (b *RenderBridge) docPathAndImageEpoch() (string, uint64) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.docPath, b.imageEpoch
+}
+
+func (b *RenderBridge) imageEpochNow() uint64 {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.imageEpoch
+}
+
 // HandleCacheCap returns the maximum capacity of the *ui.SVG handle cache.
 func (b *RenderBridge) HandleCacheCap() int { return b.handles.cap }
 
@@ -288,9 +302,16 @@ func (b *RenderBridge) Stats() HandleCacheStats {
 // ClearHandleCache empties the cached *ui.SVG handles.
 func (b *RenderBridge) ClearHandleCache() { b.handles.clear() }
 
-// ClearImageCache empties the cached LivePreview ui.ImageSource entries.
+// ClearImageCache empties the cached LivePreview ui.ImageSource entries and bumps the image epoch
+// so stale in-flight async loads cannot re-populate invalidated entries.
 func (b *RenderBridge) ClearImageCache() {
-	if b != nil && b.images != nil {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.imageEpoch++
+	b.mu.Unlock()
+	if b.images != nil {
 		b.images.clear()
 	}
 }
@@ -614,13 +635,18 @@ func (b *RenderBridge) renderMermaidFallback(th SpanMDTheme, msg, src string) {
 	})
 }
 
-// LoadMarkdownImage resolves local files and data: URIs exclusively through WorkspaceFs (Invariant I3).
+// LoadMarkdownImage resolves local files and data: URIs against the current DocPath via WorkspaceFs (Invariant I3).
 func (b *RenderBridge) LoadMarkdownImage(rawLink string) (ui.ImageSource, error) {
+	return b.LoadMarkdownImageForDoc(b.DocPath(), rawLink)
+}
+
+// LoadMarkdownImageForDoc resolves local files and data: URIs against an explicit docPath via WorkspaceFs (Invariant I3).
+func (b *RenderBridge) LoadMarkdownImageForDoc(docPath, rawLink string) (ui.ImageSource, error) {
 	if b.fs == nil {
 		return nil, errors.New("workspace filesystem not configured")
 	}
 	ctx := context.Background()
-	resolved, err := b.fs.ResolveAsset(ctx, b.DocPath(), rawLink)
+	resolved, err := b.fs.ResolveAsset(ctx, docPath, rawLink)
 	if err != nil {
 		return nil, err
 	}
@@ -697,9 +723,11 @@ func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoad
 	if strings.TrimSpace(dest) == "" {
 		return
 	}
+	capturedDocPath, capturedEpoch := b.docPathAndImageEpoch()
 	key := imageCacheKey{
-		docPath: b.DocPath(),
-		rawLink: dest,
+		docPath:  capturedDocPath,
+		rawLink:  dest,
+		assetRev: capturedEpoch,
 	}
 	if b.images != nil {
 		if cached, ok := b.images.get(key); ok && cached != nil {
@@ -720,7 +748,7 @@ func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoad
 	ui.OnCleanup(func() { alive.Store(false) })
 
 	go func() {
-		src, err := b.LoadMarkdownImage(dest)
+		src, err := b.LoadMarkdownImageForDoc(capturedDocPath, dest)
 		if err != nil {
 			msg := err.Error()
 			if ctx != nil {
@@ -735,12 +763,12 @@ func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoad
 			}
 			return
 		}
-		if src != nil && b.images != nil {
+		if src != nil && b.images != nil && b.imageEpochNow() == capturedEpoch {
 			b.images.put(key, src)
 		}
 		if ctx != nil {
 			ctx.Post(func() {
-				if alive.Load() {
+				if alive.Load() && b.imageEpochNow() == capturedEpoch {
 					sig.Set(src)
 					if onLoaded != nil {
 						onLoaded()

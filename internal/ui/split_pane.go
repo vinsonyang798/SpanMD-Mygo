@@ -3,12 +3,16 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"spanmd/internal/automation"
 	"spanmd/internal/doc"
@@ -32,6 +36,238 @@ type previewBlockItem struct {
 	Text  string
 }
 
+type splitScrollSync struct {
+	alive              atomic.Bool
+	activeSess         *doc.DocumentSession
+	activeState        *editor.State
+	lastSourceY        float64
+	hasLastSourceY     bool
+	lastPreviewY       float32
+	hasLastPreviewY    bool
+	lastSyncedBlock    int
+	suppressSourceOn   bool
+	suppressSourceY    float64
+	suppressPreviewOn  bool
+	suppressPreviewY   float32
+	suppressBlockSync  bool
+	sourcePostPending  bool
+	pendingSourceY     float64
+	previewPostPending bool
+	pendingPreviewY    float32
+}
+
+type refDefByteRange struct {
+	start int
+	end   int
+}
+
+func appendLinkRefDefsIfNeeded(blockSrc, refDefs string, kind parser.Kind) string {
+	if refDefs == "" || !strings.Contains(blockSrc, "[") {
+		return blockSrc
+	}
+	switch kind {
+	case parser.CodeBlock, parser.MathBlock, parser.HTMLBlock, parser.Frontmatter:
+		return blockSrc
+	}
+	return strings.TrimRight(blockSrc, "\r\n") + "\n\n" + refDefs
+}
+
+func isValidRefDestAndOptTitle(rest string) (hasDest, hasTitle bool) {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return false, false
+	}
+	var afterDest string
+	if rest[0] == '<' {
+		closed := -1
+		for i := 1; i < len(rest); i++ {
+			if rest[i] == '\\' && i+1 < len(rest) {
+				i++
+				continue
+			}
+			if rest[i] == '<' {
+				return false, false
+			}
+			if rest[i] == '>' {
+				closed = i
+				break
+			}
+		}
+		if closed < 0 {
+			return false, false
+		}
+		afterDest = strings.TrimSpace(rest[closed+1:])
+	} else {
+		i := 0
+		for i < len(rest) && rest[i] != ' ' && rest[i] != '\t' {
+			if rest[i] < 0x20 || rest[i] == 0x7f {
+				return false, false
+			}
+			i++
+		}
+		if i == 0 {
+			return false, false
+		}
+		afterDest = strings.TrimSpace(rest[i:])
+	}
+	if afterDest == "" {
+		return true, false
+	}
+	if isSingleLineRefTitle(afterDest) {
+		return true, true
+	}
+	return false, false
+}
+
+func isSingleLineRefTitle(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 {
+		return false
+	}
+	open := s[0]
+	var closeByte byte
+	switch open {
+	case '"', '\'':
+		closeByte = open
+	case '(':
+		closeByte = ')'
+	default:
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if open == '(' && s[i] == '(' {
+			return false
+		}
+		if s[i] == closeByte {
+			return strings.TrimSpace(s[i+1:]) == ""
+		}
+	}
+	return false
+}
+
+// extractLinkRefDefsBlock scans src for CommonMark link reference definitions outside raw blocks
+// (CodeBlock/MathBlock/HTMLBlock/Frontmatter), excluding footnote definitions ([^label]:).
+func extractLinkRefDefsBlock(sess *doc.DocumentSession, src string) string {
+	if !strings.Contains(src, "]:") {
+		return ""
+	}
+	var excluded []refDefByteRange
+	if sess != nil {
+		for _, span := range sess.BlockSpans() {
+			switch span.Kind {
+			case parser.CodeBlock, parser.MathBlock, parser.HTMLBlock, parser.Frontmatter:
+				start := max(0, min(span.Start, len(src)))
+				end := max(start, min(span.End, len(src)))
+				if end > start {
+					excluded = append(excluded, refDefByteRange{start: start, end: end})
+				}
+			}
+		}
+	}
+
+	type lineSlice struct {
+		start int
+		raw   string
+	}
+	var lines []lineSlice
+	pos := 0
+	for pos < len(src) {
+		nl := strings.IndexByte(src[pos:], '\n')
+		var lineEnd, nextPos int
+		if nl < 0 {
+			lineEnd = len(src)
+			nextPos = len(src)
+		} else {
+			lineEnd = pos + nl
+			nextPos = lineEnd + 1
+		}
+		raw := strings.TrimSuffix(src[pos:lineEnd], "\r")
+		lines = append(lines, lineSlice{start: pos, raw: raw})
+		pos = nextPos
+	}
+
+	exIdx := 0
+	isExcluded := func(off int) bool {
+		for exIdx < len(excluded) && off >= excluded[exIdx].end {
+			exIdx++
+		}
+		return exIdx < len(excluded) && off >= excluded[exIdx].start && off < excluded[exIdx].end
+	}
+
+	var defs []string
+	for i := 0; i < len(lines); i++ {
+		if isExcluded(lines[i].start) {
+			continue
+		}
+		raw := lines[i].raw
+		trimmed := strings.TrimLeft(raw, " ")
+		if len(raw)-len(trimmed) > 3 || !strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "[^") {
+			continue
+		}
+		labelEnd := -1
+		validLabel := true
+		for j := 1; j < len(trimmed); j++ {
+			if trimmed[j] == '\\' && j+1 < len(trimmed) {
+				j++
+				continue
+			}
+			if trimmed[j] == '[' {
+				validLabel = false
+				break
+			}
+			if trimmed[j] == ']' {
+				labelEnd = j
+				break
+			}
+		}
+		if !validLabel || labelEnd <= 1 || labelEnd+1 >= len(trimmed) || trimmed[labelEnd+1] != ':' {
+			continue
+		}
+		if strings.TrimSpace(trimmed[1:labelEnd]) == "" {
+			continue
+		}
+
+		afterColon := strings.TrimSpace(trimmed[labelEnd+2:])
+		lastLine := i
+		hasDest := false
+		hasTitle := false
+		if afterColon != "" {
+			hasDest, hasTitle = isValidRefDestAndOptTitle(afterColon)
+		} else if i+1 < len(lines) && !isExcluded(lines[i+1].start) {
+			nextTrimmed := strings.TrimSpace(lines[i+1].raw)
+			if nextTrimmed != "" {
+				hasDest, hasTitle = isValidRefDestAndOptTitle(nextTrimmed)
+				if hasDest {
+					lastLine = i + 1
+				}
+			}
+		}
+		if !hasDest {
+			continue
+		}
+		if !hasTitle && lastLine+1 < len(lines) && !isExcluded(lines[lastLine+1].start) {
+			candTitle := strings.TrimSpace(lines[lastLine+1].raw)
+			if candTitle != "" && isSingleLineRefTitle(candTitle) {
+				lastLine++
+			}
+		}
+		var defBuf strings.Builder
+		for k := i; k <= lastLine; k++ {
+			if k > i {
+				defBuf.WriteByte('\n')
+			}
+			defBuf.WriteString(lines[k].raw)
+		}
+		defs = append(defs, defBuf.String())
+		i = lastLine
+	}
+	return strings.Join(defs, "\n")
+}
+
 func buildPreviewBlockItems(sess *doc.DocumentSession, rawContent string) []previewBlockItem {
 	if sess == nil {
 		return nil
@@ -46,11 +282,15 @@ func buildPreviewBlockItems(sess *doc.DocumentSession, rawContent string) []prev
 	} else if sess.Buffer != nil {
 		src = sess.Buffer.String()
 	}
+	refDefs := extractLinkRefDefsBlock(sess, src)
 	out := make([]previewBlockItem, 0, len(spans))
 	for _, span := range spans {
 		start := max(0, min(span.Start, len(src)))
 		end := max(start, min(span.End, len(src)))
-		out = append(out, previewBlockItem{Index: span.Index, Text: src[start:end]})
+		out = append(out, previewBlockItem{
+			Index: span.Index,
+			Text:  appendLinkRefDefsIfNeeded(src[start:end], refDefs, span.Kind),
+		})
 	}
 	return out
 }
@@ -71,10 +311,83 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 
 	th := m.Theme
 	m.ClearPreviewBlockBounds()
+	sync := &splitScrollSync{lastSyncedBlock: -1}
+	sync.alive.Store(true)
+	ui.OnCleanup(func() {
+		sync.alive.Store(false)
+	})
 
 	if m.ReadScroll != nil {
 		ui.Effect(func() {
-			m.SetScrollOffsetY(m.ReadScroll.Y())
+			py := m.ReadScroll.Y()
+			m.SetScrollOffsetY(py)
+			if !sync.alive.Load() {
+				return
+			}
+			sync.pendingPreviewY = py
+			if !sync.previewPostPending {
+				sync.previewPostPending = true
+				ctx.Post(func() {
+					sync.previewPostPending = false
+					if !sync.alive.Load() {
+						return
+					}
+					curPY := sync.pendingPreviewY
+					if sync.suppressPreviewOn {
+						if math.Abs(float64(curPY-sync.suppressPreviewY)) <= 2.0 {
+							sync.suppressPreviewOn = false
+							sync.lastPreviewY = curPY
+							sync.hasLastPreviewY = true
+							return
+						}
+						sync.suppressPreviewOn = false
+					}
+					if sync.suppressBlockSync {
+						sync.lastPreviewY = curPY
+						sync.hasLastPreviewY = true
+						return
+					}
+					if sync.hasLastPreviewY && math.Abs(float64(curPY-sync.lastPreviewY)) <= 0.5 {
+						return
+					}
+					sync.lastPreviewY = curPY
+					sync.hasLastPreviewY = true
+
+					sess := sync.activeSess
+					st := sync.activeState
+					if sess == nil || st == nil || st.Buffer == nil || st.ViewportHeight() <= 0 {
+						return
+					}
+					maxPrevY := float64(m.ReadScroll.MaxY())
+					maxSrcY := st.LineTop(st.Buffer.LineCount()) - st.ViewportHeight()
+					if maxSrcY <= 0.5 {
+						return
+					}
+					var targetSrcY float64
+					if curPY <= 0.5 {
+						targetSrcY = 0
+					} else if maxPrevY > 0.5 {
+						ratio := float64(curPY) / maxPrevY
+						if ratio < 0 {
+							ratio = 0
+						} else if ratio > 1 {
+							ratio = 1
+						}
+						targetSrcY = ratio * maxSrcY
+					} else {
+						return
+					}
+					if math.Abs(targetSrcY-st.ScrollY()) <= 1.0 {
+						return
+					}
+					st.SetScrollY(targetSrcY)
+					actualSrcY := st.ScrollY()
+					sync.suppressSourceOn = true
+					sync.suppressSourceY = actualSrcY
+					sync.lastSourceY = actualSrcY
+					sync.hasLastSourceY = true
+				})
+			}
 		})
 	}
 
@@ -123,6 +436,12 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 							return
 						}
 						st := sess.State
+						sync.activeSess = sess
+						sync.activeState = st
+						sync.lastSourceY = st.ScrollY()
+						sync.hasLastSourceY = true
+						sync.suppressSourceOn = false
+						sync.sourcePostPending = false
 						// Clear any LivePreview decorations before mounting Split source editor.
 						st.LineBackgrounds = nil
 						if len(st.LineStyles()) > 0 {
@@ -176,6 +495,71 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 						})
 
 						edEl := editor.View(st).
+							DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+								if !sync.alive.Load() || sync.activeState != st || st.ViewportHeight() <= 0 || m.ReadScroll == nil {
+									return
+								}
+								curY := st.ScrollY()
+								if sync.suppressSourceOn {
+									diff := math.Abs(curY - sync.suppressSourceY)
+									sync.suppressSourceOn = false
+									sync.lastSourceY = curY
+									sync.hasLastSourceY = true
+									if diff <= 2.0 {
+										return
+									}
+								}
+								if sync.hasLastSourceY && math.Abs(curY-sync.lastSourceY) <= 0.5 {
+									return
+								}
+								sync.lastSourceY = curY
+								sync.hasLastSourceY = true
+								sync.pendingSourceY = curY
+								if !sync.sourcePostPending {
+									sync.sourcePostPending = true
+									ctx.Post(func() {
+										sync.sourcePostPending = false
+										if !sync.alive.Load() || sync.activeState != st || sync.activeSess != sess || m.ReadScroll == nil {
+											return
+										}
+										viewH := st.ViewportHeight()
+										if viewH <= 0 {
+											return
+										}
+										if st.Buffer == nil {
+											return
+										}
+										srcY := sync.pendingSourceY
+										maxSrcY := st.LineTop(st.Buffer.LineCount()) - viewH
+										maxPrevY := float64(m.ReadScroll.MaxY())
+										if maxPrevY <= 0.5 {
+											return
+										}
+										var targetPrevY float32
+										if srcY <= 0.5 {
+											targetPrevY = 0
+										} else if maxSrcY > 0.5 {
+											ratio := srcY / maxSrcY
+											if ratio < 0 {
+												ratio = 0
+											} else if ratio > 1 {
+												ratio = 1
+											}
+											targetPrevY = float32(ratio * maxPrevY)
+										} else {
+											return
+										}
+										if math.Abs(float64(targetPrevY-m.ReadScroll.Y())) <= 1.0 {
+											return
+										}
+										sync.suppressPreviewOn = true
+										sync.suppressPreviewY = targetPrevY
+										sync.lastPreviewY = targetPrevY
+										sync.hasLastPreviewY = true
+										m.ReadScroll.ScrollTo(0, targetPrevY)
+									})
+								}
+							}).
 							Style(
 								style.Grow(1),
 								style.MinHeight(0),
@@ -223,11 +607,16 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 						if m.AssetRevSig != nil {
 							assetRev = m.AssetRevSig.Get()
 						}
-						sess := m.ActiveSession()
+						large := false
+						if m.LargeDocSig != nil {
+							large = m.LargeDocSig.Get()
+						} else if sess := m.ActiveSession(); sess != nil {
+							large = sess.BlockCount() > splitPerBlockThreshold
+						}
 						return splitPreviewModeKey{
 							path:     path,
 							assetRev: assetRev,
-							large:    sess != nil && sess.BlockCount() > splitPerBlockThreshold,
+							large:    large,
 						}
 					}, func(k splitPreviewModeKey) {
 						var mdOpts *markdown.Options
@@ -237,11 +626,11 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 
 						if k.large {
 							m.SetMarkdownView(nil)
-							blockOpts := mdOpts
-							if blockOpts == nil {
-								blockOpts = &markdown.Options{}
+							blockOpts := &markdown.Options{ShareSelection: true}
+							if m.Bridge != nil {
+								blockOpts = m.Bridge.MarkdownOptions(ctx)
+								blockOpts.ShareSelection = true
 							}
-							blockOpts.ShareSelection = true
 
 							listEl := ui.List(func() []previewBlockItem {
 								raw := m.ContentSig.Get()
@@ -285,13 +674,21 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 								listEl.TrackScroll(m.ReadScroll)
 							}
 							ui.Effect(func() {
-								if idx := m.PreviewSyncBlockSig.Get(); idx >= 0 {
-									listEl.ScrollTo(idx, style.Center)
+								idx := m.PreviewSyncBlockSig.Get()
+								if idx < 0 || idx == sync.lastSyncedBlock {
+									return
 								}
+								sync.lastSyncedBlock = idx
+								sync.suppressBlockSync = true
+								listEl.ScrollTo(idx, style.Center)
+								ctx.Post(func() {
+									sync.suppressBlockSync = false
+								})
 							})
 							return
 						}
 
+						blockEls := make(map[int]ui.Element)
 						scrollCol := ui.Column().
 							Style(
 								style.Grow(1),
@@ -324,11 +721,11 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 											m.SetMarkdownView(nil)
 											// Leave root non-selectable on per-block views so clicks on rendered text
 											// bubble to the block wrapper's OnClick (editor.activate_block:<idx>).
-											blockOpts := mdOpts
-											if blockOpts == nil {
-												blockOpts = &markdown.Options{}
+											blockOpts := &markdown.Options{ShareSelection: true}
+											if m.Bridge != nil {
+												blockOpts = m.Bridge.MarkdownOptions(ctx)
+												blockOpts.ShareSelection = true
 											}
-											blockOpts.ShareSelection = true
 											// BlockSpan byte offsets index into the LF-normalized AST source, not CRLF serialized bytes.
 											src := rawContent
 											if sess.AST != nil {
@@ -336,6 +733,8 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 											} else if sess.Buffer != nil {
 												src = sess.Buffer.String()
 											}
+											refDefs := extractLinkRefDefsBlock(sess, src)
+											clear(blockEls)
 
 											ui.Column().
 												Style(
@@ -347,9 +746,9 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 														idx := span.Index
 														start := max(0, min(span.Start, len(src)))
 														end := max(start, min(span.End, len(src)))
-														blockSrc := src[start:end]
+														blockSrc := appendLinkRefDefsIfNeeded(src[start:end], refDefs, span.Kind)
 
-														ui.Column().
+														blockEl := ui.Column().
 															Key(fmt.Sprintf("editor.preview.block.%d", idx)).
 															Label(fmt.Sprintf("Preview Block %d", idx)).
 															Style(
@@ -370,15 +769,31 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 															Children(func() {
 																markdown.View(blockSrc, blockOpts)
 															})
+														blockEls[idx] = blockEl
 													}
 												})
 											return
 										}
 
+										clear(blockEls)
 										mv := markdown.View(m.ContentSig, mdOpts)
 										m.SetMarkdownView(mv)
 									})
 								})
+						})
+						ui.Effect(func() {
+							idx := m.PreviewSyncBlockSig.Get()
+							if idx < 0 || idx == sync.lastSyncedBlock {
+								return
+							}
+							sync.lastSyncedBlock = idx
+							if el, ok := blockEls[idx]; ok && el.Valid() {
+								sync.suppressBlockSync = true
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Center})
+								ctx.Post(func() {
+									sync.suppressBlockSync = false
+								})
+							}
 						})
 					})
 				})
