@@ -22,10 +22,10 @@ func StripWindowsExtendedPrefix(raw string) string {
 }
 
 // ParseWslUncRoot extracts `(uncRoot, distro, true)` from Windows WSL2 UNC paths such as
-// `\\wsl.localhost\<Distro>\...`, `\\?\UNC\wsl.localhost\<Distro>\...`, or `\\wsl$\<Distro>\...`.
+// `\\wsl.localhost\<Distro>\...`, `//wsl.localhost/<Distro>/...`, `\\?\UNC\wsl.localhost\<Distro>\...`, or `\\wsl$\<Distro>\...`.
 func ParseWslUncRoot(raw string) (uncRoot, distro string, ok bool) {
 	cleaned := StripWindowsExtendedPrefix(raw)
-	if !strings.HasPrefix(cleaned, `\\`) {
+	if !strings.HasPrefix(cleaned, `\\`) && !strings.HasPrefix(cleaned, "//") {
 		return "", "", false
 	}
 	rest := cleaned[2:]
@@ -44,6 +44,21 @@ func ParseWslUncRoot(raw string) (uncRoot, distro string, ok bool) {
 		return "", "", false
 	}
 	return `\\` + host + `\` + distro, distro, true
+}
+
+func wslUncDir(normWslPath string) string {
+	uncRoot, _, ok := ParseWslUncRoot(normWslPath)
+	if !ok {
+		return ""
+	}
+	if len(normWslPath) <= len(uncRoot) {
+		return uncRoot
+	}
+	idx := strings.LastIndexByte(normWslPath, '\\')
+	if idx <= len(uncRoot) {
+		return uncRoot
+	}
+	return normWslPath[:idx]
 }
 
 // IsWslUncPath reports whether raw points inside a Windows WSL2 UNC share.
@@ -174,6 +189,11 @@ func StripFileScheme(link string) (string, bool) {
 		if strings.HasPrefix(after, "/") {
 			rest = after
 		}
+	}
+	lowerRest := strings.ToLower(rest)
+	if strings.HasPrefix(lowerRest, "wsl.localhost/") || strings.HasPrefix(lowerRest, "wsl$/") ||
+		strings.HasPrefix(lowerRest, `wsl.localhost\`) || strings.HasPrefix(lowerRest, `wsl$\`) {
+		rest = "//" + rest
 	}
 	if runtime.GOOS == "windows" && len(rest) >= 3 && rest[0] == '/' && rest[2] == ':' {
 		rest = rest[1:]

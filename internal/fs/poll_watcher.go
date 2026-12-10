@@ -41,32 +41,46 @@ func captureStat(path string) (statSnapshot, error) {
 
 func captureDirStats(root string, maxEntries int) map[string]statSnapshot {
 	out := make(map[string]statSnapshot)
-	entries, err := os.ReadDir(root)
+	walkPollDir(root, 1, DefaultMaxDepth, maxEntries, out)
+	return out
+}
+
+func walkPollDir(dir string, depth, maxDepth, maxEntries int, out map[string]statSnapshot) {
+	if depth > maxDepth || len(out) >= maxEntries {
+		return
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return out
+		return
 	}
 	for _, entry := range entries {
 		if len(out) >= maxEntries {
 			break
 		}
 		name := entry.Name()
-		isDir := entry.IsDir()
-		if isHiddenName(name) || (isDir && isHardPrunedDir(name)) {
+		isSym := entry.Type()&os.ModeSymlink != 0
+		isDir := !isSym && entry.IsDir()
+		if isDir && (isHiddenName(name) || isHardPrunedDir(name)) {
+			continue
+		}
+		if !isDir && isHiddenName(name) && name != ".gitignore" {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		full := filepath.Join(root, name)
+		full := filepath.Join(dir, name)
 		out[full] = statSnapshot{
 			exists:  true,
 			isDir:   isDir,
 			size:    info.Size(),
 			modNano: info.ModTime().UnixNano(),
 		}
+		if isDir && depth < maxDepth && len(out) < maxEntries {
+			walkPollDir(full, depth+1, maxDepth, maxEntries, out)
+		}
 	}
-	return out
 }
 
 // WatchByPoll polls path metadata at interval (defaulting to DefaultPollInterval when <= 0)

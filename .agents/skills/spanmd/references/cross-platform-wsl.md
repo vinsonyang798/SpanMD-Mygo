@@ -39,7 +39,7 @@
 4. **9P 桥接文件监听静默丢事件 → `PollWatcher` 兜底**：
    - 一手核查 MyGo `internal/windows/watch.go` 证实其基于 `ReadDirectoryChangesW`，跨 WSL2 `\\wsl.localhost\` 9P 桥接修改文件时**会静默丢失变更通知**（Spike 4）。
    - 因此 `LocalFs` 对本地盘（ext4 / NTFS / APFS）封装 `mygo.WatchFiles`（剪枝 `.git`、`node_modules`、`target`，支持原地写与 `tmp + os.Rename` 原子写）；一旦 `IsWslUncPath(path)` 为真，**自动切换至 `WinUncWslFs` 的 `PollWatcher`**：默认周期 **`750 ms`**（支持 `500–1000 ms` 配置），按活跃文档 `Size` + `ModTime` 比对触发 `WatchModified`。
-   - **实现进度**：`PR-02` 已在 `internal/fs` 落地 UNC 剥离、WSL 根相对资源映射、2s 超时 `ListWslDistros`/`DecodeWslOutput` UTF-16LE 解析与 `PollWatcher` Linux 闭环测试；Windows 11 + WSL2 真机实盘验收留待 `PR-14`。
+   - **实现进度**：`PR-02` 已在 `internal/fs` 落地 UNC 剥离、WSL 根相对资源映射、2s 超时 `ListWslDistros`/`DecodeWslOutput` UTF-16LE 解析与 `PollWatcher` Linux 闭环测试；`Batch 2`（`PR-02.1`..`PR-02.5`）进一步补齐：`matchSegments` 仅对后代匹配末段 `/**` 以生效 `!foo/keep.md`、`newGitignoreMatcherForRoot` 自 `FindRepoRoot` 向下继承祖先 `.gitignore`、`ParseWslUncRoot`/`StripFileScheme`/`wslUncDir`/`ResolveAsset` 兼容 `//` 与 `file://wsl.localhost` 并保留跨发行版路径及 `%XX` 解码回退、`walkPollDir` 支持受限深度（`DefaultMaxDepth=6`）递归轮询与 `.gitignore` 变更跟踪、`atomicWriteBytes` 在覆写时显式 `os.Chmod` 保留原文件权限；Windows 11 + WSL2 真机实盘验收留待 `PR-14`。
 
 ## 4. 纯文本单一真源与行尾无损保真（不变量 `I2`）
 

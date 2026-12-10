@@ -118,7 +118,7 @@ Branch: `fix/batch-2-fs-gitignore-wsl-poll` (after Batch 1 merged into `master`)
 - **Root Cause**: `matchSegments` allows `foo/**` to match `foo` itself (dir), pruning traversal so child negation `!foo/keep.md` is never reached.
 - **Fix Plan**: Match `foo/**` only against descendants inside `foo/` (minimum depth >= 1 under `foo`), and avoid pruning ignored directories when active negation rules target paths beneath them.
 - **Acceptance**: `ListDir` matches `git check-ignore` / `git ls-files` for `foo/**` + `!foo/keep.md`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch2_PR02_1_GitignoreTrailingDoubleStarNegation` red->green; `matchSegments` requires `len(tgt) > 0` for trailing `/**` so `foo/**` matches descendants inside `foo/` without pruning parent before `!foo/keep.md`).
 
 ### 2.2 `PR-02.2` `[P2]` — Subdirectory `ListDir` ignores ancestor repository `.gitignore`
 - **Location**: [`internal/fs/local.go:272-274`](../../internal/fs/local.go#L272-L274)
@@ -126,7 +126,7 @@ Branch: `fix/batch-2-fs-gitignore-wsl-poll` (after Batch 1 merged into `master`)
 - **Root Cause**: `ListDir` seeds `gitignoreMatcher` strictly from `normRoot` without loading ancestor `.gitignore` files up to `FindRepoRoot(normRoot)`.
 - **Fix Plan**: Preload ancestor `.gitignore` chain from repo root down to `normRoot` into the initial `gitignoreMatcher`.
 - **Acceptance**: Subdirectory `ListDir` respects ancestor `.gitignore` identically to walking from repo root.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch2_PR02_2_ListDirSubdirRespectsAncestorGitignore` red->green; `newGitignoreMatcherForRoot` walks `FindRepoRoot(normRoot)` down to `normRoot` chaining ancestor `.gitignore` rules with `rootPrefix`).
 
 ### 2.3 `PR-02.3` `[P2]` — `LocalFs.ResolveAsset` corrupts WSL2 UNC relative, percent-encoded, cross-distro & `file://` links
 - **Location**: [`internal/fs/local.go:362-450`](../../internal/fs/local.go#L362-L450)
@@ -134,7 +134,7 @@ Branch: `fix/batch-2-fs-gitignore-wsl-poll` (after Batch 1 merged into `master`)
 - **Root Cause**: `normalizeWslUncPath` strips distro/path segments or rewrites foreign distros, raw vs percent-decoded candidate handling diverges, and `file://` UNC isn't recognized as `IsWslUncPath`.
 - **Fix Plan**: Normalize UNC share root (`\\host\share`), preserve foreign distro shares, run `PercentDecode` before WSL UNC normalization, and collapse `file:////wsl.localhost/...` / `file://\\wsl.localhost\...` directly into canonical UNC paths.
 - **Acceptance**: All 5 WSL2 UNC resolution cases normalize cleanly in `internal/fs/fs_test.go`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch2_PR02_3_ResolveAssetWslUncPaths` red->green; `ParseWslUncRoot` accepts `\\` and `//`, `StripFileScheme` handles `file://wsl.localhost/...` / `file://wsl$/...`, `wslUncDir` + `ResolveAsset` preserve foreign distros and fall through to percent-decoded paths unless raw `%XX` exists on disk).
 
 ### 2.4 `PR-02.4` `[P2]` — `WatchByPoll` skips depth > 1 and dotfiles (including `.gitignore`)
 - **Location**: [`internal/fs/poll_watcher.go:42-70`](../../internal/fs/poll_watcher.go#L42-L70)
@@ -142,7 +142,7 @@ Branch: `fix/batch-2-fs-gitignore-wsl-poll` (after Batch 1 merged into `master`)
 - **Root Cause**: `captureDirStats` only reads top level (`os.ReadDir(root)`) and skips all `isHiddenName(name)` dotfiles.
 - **Fix Plan**: Traverse bounded subdirectories respecting depth/maxEntries and explicitly allow `.gitignore` (while still pruning heavy VCS dirs like `.git`, `node_modules`).
 - **Acceptance**: Nested markdown/asset changes and `.gitignore` updates emit `WatchEvent`s reliably within poll interval.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch2_PR02_4_WatchByPollTracksNestedSubdirsAndGitignore` red->green; `captureDirStats` delegates to recursive `walkPollDir` bounded by `DefaultMaxDepth` (`6`) and `maxEntries`, tracking `.gitignore` while skipping symlinks, hidden dirs, and hard-pruned dirs).
 
 ### 2.5 `PR-02.5` `[P2]` — `atomicWriteBytes` strips existing file permissions under process `umask`
 - **Location**: [`internal/fs/local.go:223-248`](../../internal/fs/local.go#L223-L248)
@@ -150,7 +150,16 @@ Branch: `fix/batch-2-fs-gitignore-wsl-poll` (after Batch 1 merged into `master`)
 - **Root Cause**: `os.CreateTemp` creates `0600`, `Chmod(..., 0666 &^ umask)` ignores the target file's existing `os.ModePerm`.
 - **Fix Plan**: When target already exists, `os.Stat` its mode before replacing and `os.Chmod(tmpPath, info.Mode().Perm())` (bypassing umask reduction via explicit chmod) before atomic rename.
 - **Acceptance**: Re-saving existing files preserves `info.Mode().Perm()` verbatim (new files retain `0666 &^ umask`).
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch2_PR02_5_AtomicWritePreservesExistingFileMode` red->green; `atomicWriteBytes` records existing file mode and calls `os.Chmod(tmpPath, mode)` before `os.Rename`).
+
+### Batch 2 Gate Checklist
+- [x] Branch created from `master` (`8fbc545`): `fix/batch-2-fs-gitignore-wsl-poll`
+- [x] Strict TDD Red -> Green (`TestBatch2_PR02_1_GitignoreTrailingDoubleStarNegation`..`TestBatch2_PR02_5_AtomicWritePreservesExistingFileMode` in `internal/fs/fs_test.go`)
+- [x] `CGO_ENABLED=0 go test -v -count=1 ./internal/fs` (`20 PASS, 1 SKIP` — `TestLiveFsExternalHarness` skipped without `SPANMD_FS_LIVE_DIR`) & `CGO_ENABLED=1 go test -race -count=1 ./internal/fs` PASS
+- [x] `./scripts/verify-fs-live.sh` (`TestLiveFsExternalHarness` PASS, `0.55s`) & `BenchmarkListDir` 5 rounds (`1.137–1.965 ms/op`, `8699 allocs/op`)
+- [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, 7/7 pure-Go & `-race`, 3-platform + `spmdctl` binary sizes within SLA, Rust archive clean)
+- [x] `kb u` write-back (`SKILL.md` `v1.0.16`, `references/cross-platform-wsl.md`)
+- [ ] **Batch 2 Review Gate** (awaiting review/approval on `fix/batch-2-fs-gitignore-wsl-poll` before merging to `master`)
 
 ---
 
