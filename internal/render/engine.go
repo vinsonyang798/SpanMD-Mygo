@@ -56,6 +56,7 @@ type EngineService struct {
 	mathCache    *byteLRU[mathCacheKey, MathArtifact]
 	mermaidCache *byteLRU[mermaidCacheKey, DiagramArtifact]
 
+	metrics       tierMetrics
 	mathHits      atomic.Uint64
 	mathMisses    atomic.Uint64
 	mermaidHits   atomic.Uint64
@@ -63,7 +64,10 @@ type EngineService struct {
 	closed        atomic.Bool
 }
 
-var _ RenderEngine = (*EngineService)(nil)
+var (
+	_ RenderEngine    = (*EngineService)(nil)
+	_ MetricsProvider = (*EngineService)(nil)
+)
 
 // NewEngineService constructs the v1 pure-Go RenderEngine with bounded caches (512 math, 128 Mermaid by default).
 func NewEngineService(opts ...EngineOption) (*EngineService, error) {
@@ -109,6 +113,7 @@ func (s *EngineService) RenderMath(ctx context.Context, req MathRequest) (*MathA
 		}
 		if cached, ok := s.mathCache.Get(key); ok {
 			s.mathHits.Add(1)
+			s.metrics.record(cached.Tier, cached.Reason, false)
 			cp := cached
 			cp.CacheHit = true
 			cp.Duration = time.Since(start)
@@ -121,6 +126,7 @@ func (s *EngineService) RenderMath(ctx context.Context, req MathRequest) (*MathA
 	if err != nil {
 		return nil, err
 	}
+	s.metrics.record(art.Tier, art.Reason, true)
 	if cacheable {
 		s.mathCache.Put(key, cloneMathArtifact(art))
 	}
@@ -180,6 +186,16 @@ func (s *EngineService) Stats() EngineStats {
 		MermaidHits:    s.mermaidHits.Load(),
 		MermaidMisses:  s.mermaidMisses.Load(),
 	}
+}
+
+// Metrics returns an immutable snapshot of per-tier math telemetry and Plan B evaluation state.
+func (s *EngineService) Metrics() MetricsSnapshot {
+	return s.metrics.snapshot()
+}
+
+// ResetMetrics resets all per-tier math telemetry counters to zero.
+func (s *EngineService) ResetMetrics() {
+	s.metrics.reset()
 }
 
 // Close releases cached SVG buffers and rejects subsequent render calls with ErrEngineClosed.

@@ -511,3 +511,69 @@ func BenchmarkLivePreviewProject200KB(b *testing.B) {
 		toggle = !toggle
 	}
 }
+
+func TestLivePreviewProjector_WindowedLargeDoc(t *testing.T) {
+	src := makeLargeMarkdownFixture(210 * 1024)
+	sess := NewDocumentSession("windowed-200kb.md", src, ModeLivePreview)
+	proj := NewLivePreviewProjector()
+
+	full := proj.Project(sess, []editor.Selection{{Anchor: 0, Head: 0}}, RenderHooks{
+		BaseFontSize: 14,
+		Dark:         true,
+		RenderMath:   func(tex string) {},
+		RenderInlineMath: func(tex string, size float32) (float32, func(e ui.Element, r editor.Replacement)) {
+			return 40, func(e ui.Element, _ editor.Replacement) {}
+		},
+	})
+	if full.BlockCount == 0 || len(full.Replacements) < 100 {
+		t.Fatalf("unexpected full projection: blocks=%d repls=%d", full.BlockCount, len(full.Replacements))
+	}
+
+	topWin := proj.Project(sess, []editor.Selection{{Anchor: 0, Head: 0}}, RenderHooks{
+		BaseFontSize:    14,
+		Dark:            true,
+		WindowEnabled:   true,
+		WindowStartLine: 0,
+		WindowEndLine:   60,
+		RenderMath:      func(tex string) {},
+		RenderInlineMath: func(tex string, size float32) (float32, func(e ui.Element, r editor.Replacement)) {
+			return 40, func(e ui.Element, _ editor.Replacement) {}
+		},
+	})
+	if topWin.BlockCount != full.BlockCount {
+		t.Fatalf("windowed BlockCount=%d != full %d", topWin.BlockCount, full.BlockCount)
+	}
+	if len(topWin.Replacements) == 0 || len(topWin.Replacements) >= len(full.Replacements)/3 {
+		t.Fatalf("windowed Replacements=%d should be sharply bounded vs full=%d", len(topWin.Replacements), len(full.Replacements))
+	}
+	if len(topWin.Blocks) == 0 || len(topWin.Blocks) >= len(full.Blocks)/3 {
+		t.Fatalf("windowed Blocks=%d should be bounded vs full=%d", len(topWin.Blocks), len(full.Blocks))
+	}
+
+	midAnchor := len(src) / 2
+	midLine := sess.Buffer.Snapshot().LineOf(midAnchor)
+	midWin := proj.Project(sess, []editor.Selection{{Anchor: midAnchor, Head: midAnchor}}, RenderHooks{
+		BaseFontSize:    14,
+		Dark:            true,
+		WindowEnabled:   true,
+		WindowStartLine: max(0, midLine-30),
+		WindowEndLine:   midLine + 40,
+		RenderMath:      func(tex string) {},
+		RenderInlineMath: func(tex string, size float32) (float32, func(e ui.Element, r editor.Replacement)) {
+			return 40, func(e ui.Element, _ editor.Replacement) {}
+		},
+	})
+	if midWin.BlockCount != full.BlockCount || midWin.ActiveBlockIndex <= 10 {
+		t.Fatalf("midWin BlockCount=%d ActiveBlockIndex=%d unexpected", midWin.BlockCount, midWin.ActiveBlockIndex)
+	}
+	if len(midWin.Replacements) == 0 || len(midWin.Blocks) == 0 {
+		t.Fatalf("midWin emitted empty replacements/blocks: repls=%d blocks=%d", len(midWin.Replacements), len(midWin.Blocks))
+	}
+	snap := sess.Buffer.Snapshot()
+	for _, r := range midWin.Replacements {
+		line := snap.LineOf(r.Start)
+		if line < midLine-45 || line > midLine+55 {
+			t.Fatalf("replacement line=%d leaked outside mid window [%d,%d]", line, midLine-30, midLine+40)
+		}
+	}
+}

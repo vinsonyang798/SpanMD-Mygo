@@ -2,6 +2,7 @@ package doc
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -17,6 +18,9 @@ type RenderHooks struct {
 	CodeFontFamily   string
 	TableWidthPx     float32
 	Dark             bool
+	WindowEnabled    bool
+	WindowStartLine  int
+	WindowEndLine    int
 	OnToggleTask     func(start, end int, nextText string)
 	RenderTable      func(doc *parser.Document, tableIdx int) ui.Element
 	RenderMath       func(tex string)
@@ -76,6 +80,10 @@ func isLineTouched(intervals []lineInterval, line int) bool {
 		}
 	}
 	return false
+}
+
+func inLineWindow(enabled bool, winStart, winEnd, l0, l1 int) bool {
+	return !enabled || (l1 >= winStart && l0 <= winEnd)
 }
 
 func isRangeTouched(intervals []lineInterval, startLine, endLine int) bool {
@@ -154,266 +162,315 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 
 	src := s.AST.Source()
 	if bc := s.BlockCount(); bc > 0 {
-		res.LineStyles = make([]editor.LineStyle, 0, bc)
-		res.LineBackgrounds = make([]editor.LineBackground, 0, max(8, bc/8))
-		res.Replacements = make([]editor.Replacement, 0, bc*2)
-		res.Blocks = make([]editor.Block, 0, max(8, bc/4))
+		if hooks.WindowEnabled {
+			res.LineStyles = make([]editor.LineStyle, 0, min(bc, 64))
+			res.LineBackgrounds = make([]editor.LineBackground, 0, 16)
+			res.Replacements = make([]editor.Replacement, 0, min(bc*2, 128))
+			res.Blocks = make([]editor.Block, 0, min(bc/4, 32))
+		} else {
+			res.LineStyles = make([]editor.LineStyle, 0, bc)
+			res.LineBackgrounds = make([]editor.LineBackground, 0, max(8, bc/8))
+			res.Replacements = make([]editor.Replacement, 0, bc*2)
+			res.Blocks = make([]editor.Block, 0, max(8, bc/4))
+		}
 	}
 	curOff, curLine := 0, 0
+	winOn, winStart, winEnd := hooks.WindowEnabled, hooks.WindowStartLine, hooks.WindowEndLine
 
 	var walk func(parent int)
-	walk = func(parent int) {
-		for i := range s.AST.Children(parent) {
-			if parent == 0 {
-				res.BlockCount++
+	var projectBlock func(i int)
+	projectBlock = func(i int) {
+		b := s.AST.Block(i)
+		switch b.Kind {
+		case parser.Heading:
+			l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
+			endProbe := b.Start
+			if b.End > b.Start {
+				endProbe = b.End - 1
 			}
-			b := s.AST.Block(i)
-			switch b.Kind {
-			case parser.Heading:
-				l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
-				endProbe := b.Start
-				if b.End > b.Start {
-					endProbe = b.End - 1
+			l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
+			if !inLineWindow(winOn, winStart, winEnd, l0, l1) {
+				return
+			}
+			scale := headingScale(b.Level)
+			res.LineStyles = append(res.LineStyles, editor.LineStyle{
+				Line: l0,
+				Font: editor.Font{Size: baseSize * scale, Weight: 700},
+			})
+			if !isRangeTouched(touched, l0, l1) {
+				markerEnd := b.Start
+				for markerEnd < b.End && markerEnd < len(src) && src[markerEnd] == '#' {
+					markerEnd++
 				}
-				l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
-				scale := headingScale(b.Level)
-				res.LineStyles = append(res.LineStyles, editor.LineStyle{
-					Line: l0,
-					Font: editor.Font{Size: baseSize * scale, Weight: 700},
-				})
-				if !isRangeTouched(touched, l0, l1) {
-					markerEnd := b.Start
-					for markerEnd < b.End && markerEnd < len(src) && src[markerEnd] == '#' {
-						markerEnd++
-					}
-					for markerEnd < b.End && markerEnd < len(src) && (src[markerEnd] == ' ' || src[markerEnd] == '\t') {
-						markerEnd++
-					}
-					if markerEnd > b.Start && (src[markerEnd-1] == ' ' || src[markerEnd-1] == '\t') {
-						res.Replacements = append(res.Replacements, editor.Replacement{
-							Start: b.Start,
-							End:   markerEnd,
+				for markerEnd < b.End && markerEnd < len(src) && (src[markerEnd] == ' ' || src[markerEnd] == '\t') {
+					markerEnd++
+				}
+				if markerEnd > b.Start && (src[markerEnd-1] == ' ' || src[markerEnd-1] == '\t') {
+					res.Replacements = append(res.Replacements, editor.Replacement{
+						Start: b.Start,
+						End:   markerEnd,
+					})
+				}
+				projectInlines(s.AST, i, src, baseSize*scale, &res, hooks)
+			}
+
+		case parser.Paragraph:
+			l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
+			endProbe := b.Start
+			if b.End > b.Start {
+				endProbe = b.End - 1
+			}
+			l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
+			if !inLineWindow(winOn, winStart, winEnd, l0, l1) {
+				return
+			}
+			if hooks.RenderImage != nil {
+				if imgs, ok := paragraphImages(s.AST, i); ok {
+					renderImgs := func(e ui.Element, _ editor.Block) {
+						e.Style(style.Padding(6, 0)).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+								for _, img := range imgs {
+									hooks.RenderImage(img.dest, img.alt)
+								}
+							})
 						})
 					}
-					projectInlines(s.AST, i, src, baseSize*scale, &res, hooks)
-				}
-
-			case parser.Paragraph:
-				l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
-				endProbe := b.Start
-				if b.End > b.Start {
-					endProbe = b.End - 1
-				}
-				l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
-				if hooks.RenderImage != nil {
-					if imgs, ok := paragraphImages(s.AST, i); ok {
-						renderImgs := func(e ui.Element, _ editor.Block) {
-							e.Style(style.Padding(6, 0)).Children(func() {
-								ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-									for _, img := range imgs {
-										hooks.RenderImage(img.dest, img.alt)
-									}
-								})
+					if !isRangeTouched(touched, l0, l1) {
+						if repStart, repEnd, canHide := blockHideRange(src, b.Start, b.End); canHide {
+							res.Replacements = append(res.Replacements, editor.Replacement{
+								Start: repStart,
+								End:   repEnd,
 							})
-						}
-						if !isRangeTouched(touched, l0, l1) {
-							if repStart, repEnd, canHide := blockHideRange(src, b.Start, b.End); canHide {
-								res.Replacements = append(res.Replacements, editor.Replacement{
-									Start: repStart,
-									End:   repEnd,
-								})
-								res.Blocks = append(res.Blocks, editor.Block{
-									Line:    l0,
-									Height:  120,
-									Label:   "Image",
-									Content: renderImgs,
-								})
-							} else {
-								res.Blocks = append(res.Blocks, editor.Block{
-									Line:    l1,
-									Height:  120,
-									Label:   "Image",
-									Content: renderImgs,
-								})
-							}
+							res.Blocks = append(res.Blocks, editor.Block{
+								Line:    l0,
+								Height:  120,
+								Label:   "Image",
+								Content: renderImgs,
+							})
 						} else {
 							res.Blocks = append(res.Blocks, editor.Block{
 								Line:    l1,
 								Height:  120,
-								Label:   "Image Preview",
+								Label:   "Image",
 								Content: renderImgs,
 							})
 						}
-						break
+					} else {
+						res.Blocks = append(res.Blocks, editor.Block{
+							Line:    l1,
+							Height:  120,
+							Label:   "Image Preview",
+							Content: renderImgs,
+						})
 					}
+					return
 				}
-				if !isRangeTouched(touched, l0, l1) {
-					projectInlines(s.AST, i, src, baseSize, &res, hooks)
-				}
+			}
+			if !isRangeTouched(touched, l0, l1) {
+				projectInlines(s.AST, i, src, baseSize, &res, hooks)
+			}
 
-			case parser.Table:
-				l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
-				endProbe := b.Start
-				if b.End > b.Start {
-					endProbe = b.End - 1
+		case parser.Table:
+			l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
+			endProbe := b.Start
+			if b.End > b.Start {
+				endProbe = b.End - 1
+			}
+			l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
+			if !inLineWindow(winOn, winStart, winEnd, l0, l1) {
+				return
+			}
+			if !isRangeTouched(touched, l0, l1) {
+				if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
+					rowCount := 0
+					for range s.AST.Children(i) {
+						rowCount++
+					}
+					tableIdx := i
+					res.Replacements = append(res.Replacements, editor.Replacement{
+						Start: repStart,
+						End:   repEnd,
+					})
+					res.Blocks = append(res.Blocks, editor.Block{
+						Line:   l0,
+						Height: float32(max(rowCount, 2)) * 30,
+						Label:  "Table",
+						Content: func(e ui.Element, _ editor.Block) {
+							if hooks.RenderTable != nil {
+								e.Children(func() { hooks.RenderTable(s.AST, tableIdx) })
+								return
+							}
+							BuildFixedWidthTableBlock(e, s.AST, tableIdx, tableWidth, hooks.Dark)
+						},
+					})
 				}
-				l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
-				if !isRangeTouched(touched, l0, l1) {
-					if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
-						rowCount := 0
-						for range s.AST.Children(i) {
-							rowCount++
-						}
-						tableIdx := i
+			}
+
+		case parser.MathBlock:
+			l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
+			endProbe := b.Start
+			if b.End > b.Start {
+				endProbe = b.End - 1
+			}
+			l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
+			if !inLineWindow(winOn, winStart, winEnd, l0, l1) {
+				return
+			}
+			if hooks.RenderMath != nil && !isRangeTouched(touched, l0, l1) {
+				if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
+					tex := strings.TrimSpace(s.AST.Lines(i))
+					if tex != "" {
 						res.Replacements = append(res.Replacements, editor.Replacement{
 							Start: repStart,
 							End:   repEnd,
 						})
 						res.Blocks = append(res.Blocks, editor.Block{
 							Line:   l0,
-							Height: float32(max(rowCount, 2)) * 30,
-							Label:  "Table",
+							Height: 56,
+							Label:  "Display Math",
 							Content: func(e ui.Element, _ editor.Block) {
-								if hooks.RenderTable != nil {
-									e.Children(func() { hooks.RenderTable(s.AST, tableIdx) })
-									return
-								}
-								BuildFixedWidthTableBlock(e, s.AST, tableIdx, tableWidth, hooks.Dark)
+								e.Style(style.Padding(6, 0)).Children(func() {
+									hooks.RenderMath(tex)
+								})
 							},
 						})
 					}
 				}
+			}
 
-			case parser.MathBlock:
-				l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
-				endProbe := b.Start
-				if b.End > b.Start {
-					endProbe = b.End - 1
-				}
-				l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
-				if hooks.RenderMath != nil && !isRangeTouched(touched, l0, l1) {
-					if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
-						tex := strings.TrimSpace(s.AST.Lines(i))
-						if tex != "" {
-							res.Replacements = append(res.Replacements, editor.Replacement{
-								Start: repStart,
-								End:   repEnd,
-							})
-							res.Blocks = append(res.Blocks, editor.Block{
-								Line:   l0,
-								Height: 56,
-								Label:  "Display Math",
-								Content: func(e ui.Element, _ editor.Block) {
-									e.Style(style.Padding(6, 0)).Children(func() {
-										hooks.RenderMath(tex)
-									})
-								},
-							})
-						}
+		case parser.CodeBlock:
+			l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
+			endProbe := b.Start
+			if b.End > b.Start {
+				endProbe = b.End - 1
+			}
+			l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
+			if !inLineWindow(winOn, winStart, winEnd, l0, l1) {
+				return
+			}
+			if hooks.RenderMermaid != nil && strings.EqualFold(b.Language(), "mermaid") && !isRangeTouched(touched, l0, l1) {
+				if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
+					code := s.AST.Lines(i)
+					if strings.TrimSpace(code) != "" {
+						res.Replacements = append(res.Replacements, editor.Replacement{
+							Start: repStart,
+							End:   repEnd,
+						})
+						res.Blocks = append(res.Blocks, editor.Block{
+							Line:   l0,
+							Height: 160,
+							Label:  "Mermaid Diagram",
+							Content: func(e ui.Element, _ editor.Block) {
+								e.Style(style.Padding(6, 0)).Children(func() {
+									hooks.RenderMermaid(code)
+								})
+							},
+						})
+						return
 					}
 				}
-
-			case parser.CodeBlock:
-				l0 := advanceLineCursor(src, &curOff, &curLine, b.Start)
-				endProbe := b.Start
-				if b.End > b.Start {
-					endProbe = b.End - 1
-				}
-				l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
-				if hooks.RenderMermaid != nil && strings.EqualFold(b.Language(), "mermaid") && !isRangeTouched(touched, l0, l1) {
-					if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
-						code := s.AST.Lines(i)
-						if strings.TrimSpace(code) != "" {
-							res.Replacements = append(res.Replacements, editor.Replacement{
-								Start: repStart,
-								End:   repEnd,
-							})
-							res.Blocks = append(res.Blocks, editor.Block{
-								Line:   l0,
-								Height: 160,
-								Label:  "Mermaid Diagram",
-								Content: func(e ui.Element, _ editor.Block) {
-									e.Style(style.Padding(6, 0)).Children(func() {
-										hooks.RenderMermaid(code)
-									})
-								},
-							})
-							break
-						}
-					}
-				}
-				codeSize := max(baseSize-1, 11)
-				for line := l0; line <= l1; line++ {
-					res.LineStyles = append(res.LineStyles, editor.LineStyle{
-						Line: line,
-						Font: editor.Font{Family: codeFont, Size: codeSize},
-					})
-				}
-				res.LineBackgrounds = append(res.LineBackgrounds, editor.LineBackground{
-					First: l0,
-					Last:  l1,
-					Color: codeBg,
+			}
+			codeSize := max(baseSize-1, 11)
+			for line := l0; line <= l1; line++ {
+				res.LineStyles = append(res.LineStyles, editor.LineStyle{
+					Line: line,
+					Font: editor.Font{Family: codeFont, Size: codeSize},
 				})
+			}
+			res.LineBackgrounds = append(res.LineBackgrounds, editor.LineBackground{
+				First: l0,
+				Last:  l1,
+				Color: codeBg,
+			})
 
-			case parser.Item:
-				line := advanceLineCursor(src, &curOff, &curLine, b.Start)
-				if !isLineTouched(touched, line) {
-					lineStart := lineStartInSource(src, b.Start)
-					lineEnd := lineEndInSource(src, lineStart)
-					prefix := src[lineStart:lineEnd]
-					if b.Task != parser.NoTask {
-						if idx := strings.IndexByte(prefix, '['); idx >= 0 && idx+3 <= len(prefix) &&
-							prefix[idx+2] == ']' &&
-							(prefix[idx+1] == ' ' || prefix[idx+1] == 'x' || prefix[idx+1] == 'X') {
-							checked := b.Task == parser.Checked
-							boxStart := lineStart + idx
-							boxEnd := boxStart + 3
-							glyph := "☐"
-							nextText := "[x]"
-							label := "Task unchecked"
-							if checked {
-								glyph = "☑"
-								nextText = "[ ]"
-								label = "Task checked"
-							}
-							res.Replacements = append(res.Replacements, editor.Replacement{
-								Start:       boxStart,
-								End:         boxEnd,
-								Interactive: true,
-								Label:       label,
-								Content: func(e ui.Element, r editor.Replacement) {
-									e.Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
-										OnClick(func() {
-											if hooks.OnToggleTask != nil {
-												hooks.OnToggleTask(r.Start, r.End, nextText)
-											}
-										}).
-										Children(func() {
-											ui.Text(glyph).Style(style.TextColor(bulletColor))
-										})
-								},
-							})
+		case parser.Item:
+			line := advanceLineCursor(src, &curOff, &curLine, b.Start)
+			if inLineWindow(winOn, winStart, winEnd, line, line) && !isLineTouched(touched, line) {
+				lineStart := lineStartInSource(src, b.Start)
+				lineEnd := lineEndInSource(src, lineStart)
+				prefix := src[lineStart:lineEnd]
+				if b.Task != parser.NoTask {
+					if idx := strings.IndexByte(prefix, '['); idx >= 0 && idx+3 <= len(prefix) &&
+						prefix[idx+2] == ']' &&
+						(prefix[idx+1] == ' ' || prefix[idx+1] == 'x' || prefix[idx+1] == 'X') {
+						checked := b.Task == parser.Checked
+						boxStart := lineStart + idx
+						boxEnd := boxStart + 3
+						glyph := "☐"
+						nextText := "[x]"
+						label := "Task unchecked"
+						if checked {
+							glyph = "☑"
+							nextText = "[ ]"
+							label = "Task checked"
 						}
-					} else if !b.Ordered {
-						trimmed := strings.TrimLeft(prefix, " \t")
-						lead := len(prefix) - len(trimmed)
-						if len(trimmed) >= 2 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') && trimmed[1] == ' ' {
-							mStart := lineStart + lead
-							res.Replacements = append(res.Replacements, editor.Replacement{
-								Start: mStart,
-								End:   mStart + 1,
-								Text:  "•",
-								Color: bulletColor,
-							})
-						}
+						res.Replacements = append(res.Replacements, editor.Replacement{
+							Start:       boxStart,
+							End:         boxEnd,
+							Interactive: true,
+							Label:       label,
+							Content: func(e ui.Element, r editor.Replacement) {
+								e.Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+									OnClick(func() {
+										if hooks.OnToggleTask != nil {
+											hooks.OnToggleTask(r.Start, r.End, nextText)
+										}
+									}).
+									Children(func() {
+										ui.Text(glyph).Style(style.TextColor(bulletColor))
+									})
+							},
+						})
+					}
+				} else if !b.Ordered {
+					trimmed := strings.TrimLeft(prefix, " \t")
+					lead := len(prefix) - len(trimmed)
+					if len(trimmed) >= 2 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') && trimmed[1] == ' ' {
+						mStart := lineStart + lead
+						res.Replacements = append(res.Replacements, editor.Replacement{
+							Start: mStart,
+							End:   mStart + 1,
+							Text:  "•",
+							Color: bulletColor,
+						})
 					}
 				}
-				walk(i)
-
-			case parser.List, parser.Quote, parser.FootnoteDefinition:
+			}
+			if !winOn || line <= winEnd {
 				walk(i)
 			}
+
+		case parser.List, parser.Quote, parser.FootnoteDefinition:
+			walk(i)
 		}
+	}
+	walk = func(parent int) {
+		for i := range s.AST.Children(parent) {
+			if parent == 0 {
+				res.BlockCount++
+			}
+			projectBlock(i)
+		}
+	}
+
+	if winOn {
+		spans := s.BlockSpans()
+		res.BlockCount = len(spans)
+		if len(spans) > 0 {
+			startIdx := sort.Search(len(spans), func(k int) bool {
+				return spans[k].EndLine > winStart
+			})
+			for k := startIdx; k < len(spans); k++ {
+				sp := spans[k]
+				if sp.StartLine > winEnd {
+					break
+				}
+				curOff = sp.Start
+				curLine = sp.StartLine
+				projectBlock(sp.ASTBlock)
+			}
+		}
+		return res
 	}
 
 	walk(0)

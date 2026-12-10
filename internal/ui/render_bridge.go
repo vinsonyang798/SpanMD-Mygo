@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -28,6 +27,8 @@ const DefaultHandleCacheCapacity = 256
 // DefaultImageCacheCapacity bounds decoded LivePreview image sources retained across repaints.
 const DefaultImageCacheCapacity = 64
 
+const noLRUIdx int32 = -1
+
 type svgCacheKey struct {
 	hash    [32]byte
 	display bool
@@ -39,80 +40,155 @@ type imageCacheKey struct {
 	rawLink string
 }
 
-type lruEntry[K comparable, V any] struct {
-	key K
-	val V
+// HandleCacheStats exposes occupancy, hits/misses, and evictions for RenderBridge caches.
+type HandleCacheStats struct {
+	Len       int    `json:"len"`
+	Cap       int    `json:"cap"`
+	HighWater int    `json:"high_water"`
+	Hits      uint64 `json:"hits"`
+	Misses    uint64 `json:"misses"`
+	Evictions uint64 `json:"evictions"`
+	ImageLen  int    `json:"image_len"`
+	ImageCap  int    `json:"image_cap"`
 }
 
-type lruCache[K comparable, V any] struct {
+type lruNode[K comparable, V any] struct {
+	key  K
+	val  V
+	prev int32
+	next int32
+}
+
+// boundedLRU is a fixed-capacity, index-backed LRU cache eliminating per-put node heap allocations.
+type boundedLRU[K comparable, V any] struct {
 	mu        sync.Mutex
 	cap       int
-	ll        *list.List
-	items     map[K]*list.Element
+	nodes     []lruNode[K, V]
+	index     map[K]int32
+	head      int32
+	tail      int32
+	hits      uint64
+	misses    uint64
 	evictions uint64
+	highWater int
 }
 
-func newLRUCache[K comparable, V any](capacity int) *lruCache[K, V] {
+func newBoundedLRU[K comparable, V any](capacity int) *boundedLRU[K, V] {
 	if capacity <= 0 {
 		capacity = 1
 	}
-	return &lruCache[K, V]{
+	return &boundedLRU[K, V]{
 		cap:   capacity,
-		ll:    list.New(),
-		items: make(map[K]*list.Element, min(capacity, 64)),
+		nodes: make([]lruNode[K, V], 0, min(capacity, 64)),
+		index: make(map[K]int32, min(capacity, 64)),
+		head:  noLRUIdx,
+		tail:  noLRUIdx,
 	}
 }
 
-func (c *lruCache[K, V]) get(key K) (V, bool) {
+func (c *boundedLRU[K, V]) get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if el, ok := c.items[key]; ok {
-		c.ll.MoveToFront(el)
-		return el.Value.(*lruEntry[K, V]).val, true
+	if idx, ok := c.index[key]; ok {
+		c.moveToFront(idx)
+		c.hits++
+		return c.nodes[idx].val, true
 	}
+	c.misses++
 	var zero V
 	return zero, false
 }
 
-func (c *lruCache[K, V]) put(key K, val V) {
+func (c *boundedLRU[K, V]) put(key K, val V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if el, ok := c.items[key]; ok {
-		el.Value.(*lruEntry[K, V]).val = val
-		c.ll.MoveToFront(el)
+	if idx, ok := c.index[key]; ok {
+		c.nodes[idx].val = val
+		c.moveToFront(idx)
 		return
 	}
-	el := c.ll.PushFront(&lruEntry[K, V]{key: key, val: val})
-	c.items[key] = el
-	for c.ll.Len() > c.cap {
-		tail := c.ll.Back()
-		if tail == nil {
-			break
+	if len(c.nodes) < c.cap {
+		idx := int32(len(c.nodes))
+		c.nodes = append(c.nodes, lruNode[K, V]{
+			key:  key,
+			val:  val,
+			prev: noLRUIdx,
+			next: noLRUIdx,
+		})
+		c.index[key] = idx
+		c.pushFront(idx)
+		if len(c.index) > c.highWater {
+			c.highWater = len(c.index)
 		}
-		entry := tail.Value.(*lruEntry[K, V])
-		c.ll.Remove(tail)
-		delete(c.items, entry.key)
-		c.evictions++
+		return
+	}
+
+	victimIdx := c.tail
+	delete(c.index, c.nodes[victimIdx].key)
+	c.nodes[victimIdx].key = key
+	c.nodes[victimIdx].val = val
+	c.index[key] = victimIdx
+	c.moveToFront(victimIdx)
+	c.evictions++
+	if len(c.index) > c.highWater {
+		c.highWater = len(c.index)
 	}
 }
 
-func (c *lruCache[K, V]) len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.ll.Len()
+func (c *boundedLRU[K, V]) pushFront(idx int32) {
+	c.nodes[idx].prev = noLRUIdx
+	c.nodes[idx].next = c.head
+	if c.head != noLRUIdx {
+		c.nodes[c.head].prev = idx
+	} else {
+		c.tail = idx
+	}
+	c.head = idx
 }
 
-func (c *lruCache[K, V]) evictionsCount() uint64 {
+func (c *boundedLRU[K, V]) moveToFront(idx int32) {
+	if idx == c.head {
+		return
+	}
+	p := c.nodes[idx].prev
+	n := c.nodes[idx].next
+	if p != noLRUIdx {
+		c.nodes[p].next = n
+	}
+	if n != noLRUIdx {
+		c.nodes[n].prev = p
+	} else {
+		c.tail = p
+	}
+	c.pushFront(idx)
+}
+
+func (c *boundedLRU[K, V]) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.index)
+}
+
+func (c *boundedLRU[K, V]) evictionsCount() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.evictions
 }
 
-func (c *lruCache[K, V]) clear() {
+func (c *boundedLRU[K, V]) statsSnapshot() (curLen, maxCap, highWater int, hits, misses, evictions uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ll.Init()
-	clear(c.items)
+	return len(c.index), c.cap, c.highWater, c.hits, c.misses, c.evictions
+}
+
+func (c *boundedLRU[K, V]) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.nodes)
+	c.nodes = c.nodes[:0]
+	clear(c.index)
+	c.head = noLRUIdx
+	c.tail = noLRUIdx
 }
 
 // RenderBridge is the sole gateway between internal/render SVG bytes, WorkspaceFs
@@ -126,8 +202,8 @@ type RenderBridge struct {
 	docPath string
 	epoch   uint64
 
-	handles *lruCache[svgCacheKey, *ui.SVG]
-	images  *lruCache[imageCacheKey, ui.ImageSource]
+	handles *boundedLRU[svgCacheKey, *ui.SVG]
+	images  *boundedLRU[imageCacheKey, ui.ImageSource]
 }
 
 // NewRenderBridge constructs a RenderBridge with a bounded GPU *ui.SVG handle LRU.
@@ -140,8 +216,8 @@ func NewRenderBridge(engine render.RenderEngine, workspaceFS spanfs.WorkspaceFs,
 		fs:      workspaceFS,
 		theme:   theme,
 		epoch:   1,
-		handles: newLRUCache[svgCacheKey, *ui.SVG](handleCap),
-		images:  newLRUCache[imageCacheKey, ui.ImageSource](DefaultImageCacheCapacity),
+		handles: newBoundedLRU[svgCacheKey, *ui.SVG](handleCap),
+		images:  newBoundedLRU[imageCacheKey, ui.ImageSource](DefaultImageCacheCapacity),
 	}
 }
 
@@ -176,10 +252,10 @@ func (b *RenderBridge) Theme() SpanMDTheme {
 	return b.theme
 }
 
-func (b *RenderBridge) measureEpoch() uint64 {
+func (b *RenderBridge) themeAndEpoch() (SpanMDTheme, uint64) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.epoch
+	return b.theme, b.epoch
 }
 
 // HandleCacheCap returns the maximum capacity of the *ui.SVG handle cache.
@@ -190,6 +266,22 @@ func (b *RenderBridge) HandleCacheLen() int { return b.handles.len() }
 
 // HandleCacheEvictions returns total LRU evictions observed.
 func (b *RenderBridge) HandleCacheEvictions() uint64 { return b.handles.evictionsCount() }
+
+// Stats returns a point-in-time snapshot of GPU handle and bitmap cache utilization.
+func (b *RenderBridge) Stats() HandleCacheStats {
+	curLen, maxCap, highWater, hits, misses, evictions := b.handles.statsSnapshot()
+	imgLen, imgCap, _, _, _, _ := b.images.statsSnapshot()
+	return HandleCacheStats{
+		Len:       curLen,
+		Cap:       maxCap,
+		HighWater: highWater,
+		Hits:      hits,
+		Misses:    misses,
+		Evictions: evictions,
+		ImageLen:  imgLen,
+		ImageCap:  imgCap,
+	}
+}
 
 // ClearHandleCache empties the cached *ui.SVG handles.
 func (b *RenderBridge) ClearHandleCache() { b.handles.clear() }
@@ -257,18 +349,24 @@ func (b *RenderBridge) RenderInlineMath(ctx *ui.Context, tex string, size float3
 	if b.engine == nil {
 		return markdown.InlineObject{}, false
 	}
+	th, epoch := b.themeAndEpoch()
+	var measureFn render.TextMeasureFunc
+	if render.Precheck(tex).Reason&render.ReasonNonASCII != 0 {
+		measureFn = b.MeasureTextFunc(ctx, size)
+	} else {
+		epoch = 0
+	}
 	art, err := b.engine.RenderMath(context.Background(), render.MathRequest{
 		LaTeX:        tex,
 		Display:      false,
 		FontSizePx:   size,
-		MeasureText:  b.MeasureTextFunc(ctx, size),
-		MeasureEpoch: b.measureEpoch(),
+		MeasureText:  measureFn,
+		MeasureEpoch: epoch,
 	})
 	if err != nil || art == nil || len(art.SVG) == 0 ||
 		art.Tier == render.TierSourcePill || art.Tier == render.TierErrorCard {
 		return markdown.InlineObject{}, false
 	}
-	th := b.Theme()
 	svgDoc, err := b.ResolveExplicitSVG(art.SVG, false, th.ForegroundHex)
 	if err != nil {
 		return markdown.InlineObject{}, false
@@ -298,18 +396,24 @@ func (b *RenderBridge) RenderInlineMath(ctx *ui.Context, tex string, size float3
 
 // BuildDisplayMathBlock emits native MyGo elements for all 4 display math degradation states.
 func (b *RenderBridge) BuildDisplayMathBlock(ctx *ui.Context, tex string) {
-	th := b.Theme()
+	th, epoch := b.themeAndEpoch()
 	if b.engine == nil {
 		b.renderMathErrorCard(th, "NO_ENGINE", "render engine unavailable", tex)
 		return
 	}
 	emPx := max(th.Typography.BaseFontSize, 14) * 1.1
+	var measureFn render.TextMeasureFunc
+	if render.Precheck(tex).Reason&render.ReasonNonASCII != 0 {
+		measureFn = b.MeasureTextFunc(ctx, emPx)
+	} else {
+		epoch = 0
+	}
 	art, err := b.engine.RenderMath(context.Background(), render.MathRequest{
 		LaTeX:        tex,
 		Display:      true,
 		FontSizePx:   emPx,
-		MeasureText:  b.MeasureTextFunc(ctx, emPx),
-		MeasureEpoch: b.measureEpoch(),
+		MeasureText:  measureFn,
+		MeasureEpoch: epoch,
 	})
 	if err != nil {
 		b.renderMathErrorCard(th, "RENDER_ERR", err.Error(), tex)

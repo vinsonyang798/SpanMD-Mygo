@@ -52,6 +52,7 @@ const (
 	ActionEditorIMEPreeditPrefix     = "editor.ime_preedit:"
 	ActionEditorIMECommitPrefix      = "editor.ime_commit:"
 	ActionEditorPasteImageB64Prefix  = "editor.paste_image_b64:"
+	ActionRenderMetrics              = "render.metrics"
 	ActionQuit                       = "app.quit"
 )
 

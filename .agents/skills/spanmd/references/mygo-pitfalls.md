@@ -1,8 +1,8 @@
 # MyGo 与第三方库实战坑位避坑指南（含已证伪路径记录）
 
-> 本文汇总 Spike 1–6 一手源码审计与实机/无头测试验证出来的 **13 个必防框架与渲染陷阱** 以及 **3 条已证伪淘汰技术路径**，避免后续 Phase G1–G4 重复踩坑或重调研。权威对照：[`SPEC-MYGO.md` §6](../../../../docs/spec/SPEC-MYGO.md#L451-L463) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md)。
+> 本文汇总 Spike 1–6 一手源码审计与实机/无头测试验证出来的 **16 个必防框架与渲染陷阱** 以及 **3 条已证伪淘汰技术路径**，避免后续 Phase G1–G4 重复踩坑或重调研。权威对照：[`SPEC-MYGO.md` §6](../../../../docs/spec/SPEC-MYGO.md#L451-L463) · [`mygo-pure-go-spike-report.md`](../../../../docs/research/mygo-pure-go-spike-report.md)。
 
-## 1. 必守 13 大框架与渲染坑位清单
+## 1. 必守 16 大框架与渲染坑位清单
 
 ### Pitfall 1：`mygo` `Painter.Icon` 对含 `<text>` 的 SVG 永久死锁（红线 `I6`）
 - **触发条件**：对任何含有 `<text>` 元素的 SVG（包括 Tier 1 CJK 槽位公式、Mermaid 图表、Plan B MathJax）调用 `ui.Icon` 或 `Painter.Icon`。
@@ -113,6 +113,22 @@
 - **强制规避**：
   1. 凡涉及真实 `zwp_text_input_v3` 候选框位置、20 帧连续预编辑延迟或 `wp_fractional_scale_v1` 异构多屏 DPI 的实时 Wayland 验证（如 [`scripts/verify-ime-dpi-hyprland.sh`](../../../../scripts/verify-ime-dpi-hyprland.sh)），应在隔离嵌套合成器内使用 `hyprctl output create headless` 创建独立未遮挡虚拟屏幕，既保真 60 Hz 帧节拍又零干扰宿主焦点与物理屏；
   2. `EditorController.ScrollToLine` 在 `ScrollTo` 后紧接 `c.state.Refresh()`，并向外暴露 `CaretRect() (ui.Rect, bool)` 供单测核对编辑器局部逻辑坐标。
+
+### Pitfall 15：`mygo/ui` `e.pictures[*svg.Doc]` 只增不删，磁盘监听误清 `HandleCache` 会持续积累孤儿句柄（`PR-15`）
+- **触发条件**：文件监听器捕获磁盘 `.svg` 或非 Markdown 资源变化时随手调用 `RenderBridge.ClearHandleCache()`，或无上限构造一次性 `*ui.SVG`。
+- **一手根因**：`github.com/egoist/mygo@v1.0.0-beta.10` `ui/engine.go:175` 与 `ui/image.go:780` 将渲染后的 SVG 缓存在引擎内部 `e.pictures` 映射（按 `*svg.Doc` 指针索引）且从未提供淘汰接口；清空 `RenderBridge` 缓存会导致下一次重新 parse 生成新 `*svg.Doc` 地址，而旧句柄永久滞留引擎并占用显存/堆内存。
+- **强制规避**：`WatchCoordinator` 磁盘资源变更仅调用 `bridge.ClearImageCache()` + 递增 `AssetRevSig`；公式/Mermaid 的 `*ui.SVG` 一律走 **`256` 上限的扁平 O(1) `boundedLRU[handleCacheKey, *ui.SVG]`**，在稳态工作集不变时保持句柄指针稳定（实测 300s `hits=1127, evictions=0`），并由 `TestRenderBridge_256CapEvictionAndRebuildNoCorruption` 锁定 `340 -> 256` 淘汰及重绘无损。
+
+### Pitfall 16：`SetReplacements` / `forgetLines` 触发 `O(N)` `rope.Prefix` 与 `ScrollY` 拉扯 `LivePreview` 投影窗（`PR-15`）
+- **触发条件**：
+  1. 大文档（`BlockCount > 64`）每次编辑或步进都将全量 `Replacements`/`Blocks`/`LineStyles` 传入 `st.SetReplacements(...)`；
+  2. 计算 `LivePreview` 视口投影窗口时直接以 `st.ScrollY()` 覆盖刚发生跳章移动的 `st.CursorPos().Line`。
+- **一手根因**：
+  1. `mygo@v1.0.0-beta.10/ui/editor/replace.go` 在 `setReplacements` → `forgetLines` 及 `replacedLines` 路径对涉及字节反复调 `v.text.LineOf`（全量 `rope.Prefix` 符文统计，此前吞掉 **`~73%` CPU**，`BenchmarkDense200KB_UIFrameProfile` 高达 `58.82 ms/op`）；
+  2. 大纲跳章刚移动光标至新行而下一帧 `st.ScrollY()` 尚未落定，`abs(cursorLine - viewMid) > diff` 会把投影窗拉回旧视口，紧接着下一帧再跳回造成双倍重建抖动。
+- **强制规避**：
+  1. 当 `BlockCount > 64` 时，在 `RenderHooks` 启用量化视口窗口 `[bucket-16, bucket+40]` 并对 `Session.BlockSpans()` 二分定位早停（`l0 > winEnd` 即退出），仅在 `hasPrev && cursorLine == lastCursorLine`（纯粹滚轮脱靶）时回退 `viewMid`；
+  2. `BuildLivePreviewPane` 缓存 `prevStyles`/`prevRepls`/`prevBlocks` 先做本地切片比较再决定是否调用 `st.Set*`，将 `boundsSpans` 收窄至 `[active-8, active+16]`（UI 帧中位从 `58.82 ms` 降至 **`6.7552 ms`**）。
 
 ---
 
