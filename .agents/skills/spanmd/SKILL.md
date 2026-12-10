@@ -1,7 +1,7 @@
 ---
 name: spanmd
 description: SpanMD（Go CGO_ENABLED=0 + MyGo 1.0 Native UI）项目知识库。当用户请求：(1) 了解 SpanMD 架构、不变量 I1-I7、包边界或 Phase G1-G4 路线；(2) 查询开发构建、零依赖门禁、spmdctl 自省或 hypruse 验收命令与快捷键；(3) 处理 4 级公式降级、gomathgo/Mermaid 渲染、RenderEngine 契约或 Plan B 触发阈值；(4) 排查 MyGo v1.0.0-beta.10 / gomathgo 已知框架坑（Icon 死锁、currentColor 退黑、Select+Refresh 等）；(5) 查询 Omarchy Wayland / Windows 11 WSL2 / macOS 跨平台规范、内部模块接口或归档 Rust 黄金基线时触发。
-version: "1.0.5"
+version: "1.0.6"
 created_at: "2026-12-10"
 updated_at: "2026-12-10"
 ---
@@ -11,7 +11,7 @@ updated_at: "2026-12-10"
 ## 项目概览
 
 - **项目名称**: SpanMD（主程序 `spanmd`，无头自省 CLI `spmdctl`）
-- **当前阶段**: **Phase G2 Underway（PR-01..PR-05 已合并 `master`）** —— 已完成 Spike 1–6 全量实证与 [`SPEC-MYGO-v1.0`](../../../docs/spec/SPEC-MYGO.md)，`PR-01`–`PR-04` 已完成 Phase G1（`internal/fs` + `internal/render` + `./scripts/verify-render-rss.sh`），`PR-05` 已落地 `internal/doc` 文本/AST/大纲/查找/滚动同步与格式切换核心，下一步进入 `PR-06`（`LivePreview` 与定宽表格 `Block`）；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
+- **当前阶段**: **Phase G2 Underway（PR-01..PR-05 已合并 `master`；PR-06 已在评审分支 `pr/06-doc-live-preview` 验证通过待门禁放行）** —— 已完成 Spike 1–6 全量实证与 [`SPEC-MYGO-v1.0`](../../../docs/spec/SPEC-MYGO.md)，`PR-01`–`PR-04` 已完成 Phase G1（`internal/fs` + `internal/render` + `./scripts/verify-render-rss.sh`），`PR-05` 已落地 `internal/doc` 文本/AST/大纲/查找/滚动同步与格式切换核心，`PR-06` 已落地 `LivePreviewProjector` 与定宽表格 `editor.Block`；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
 - **锁定技术栈**: 纯 Go（`>= 1.27.4`，`CGO_ENABLED=0`）+ `github.com/egoist/mygo@v1.0.0-beta.10`（Native UI / Vulkan / Direct3D / Metal / `ui/editor` / `ui/markdown` / `plugins/automation`）+ `github.com/polestorm/gomathgo@v0.0.0-20261202113617-650a163ea8d8` + `github.com/zkrebbekx/go-mermaid@v0.1.6`（零 WebView、零运行期 JS VM / Wasm）
 - **核心权威文档**: [`AGENTS.md`](../../../AGENTS.md) · [`SPEC-MYGO.md`](../../../docs/spec/SPEC-MYGO.md) · [`PLAN-MYGO.md`](../../../docs/plans/PLAN-MYGO.md) · [`mygo-pure-go-spike-report.md`](../../../docs/research/mygo-pure-go-spike-report.md) · [`archive/rust-gpui/README.md`](../../../archive/rust-gpui/README.md)
 
@@ -29,6 +29,7 @@ updated_at: "2026-12-10"
 
 ## 更新日志
 
+- **v1.0.6 (2026-12-10)**: 完成 `PR-06`（评审门控分支 `pr/06-doc-live-preview`），落地 `internal/doc/{live_preview,table_block}.go`、`DefaultLivePreviewProjector`（标题/代码行样式、内联语法折叠、原子行内公式、`$$` 与 Mermaid 块、可点击任务复选框与 Enter 空行块追踪）及 CJK 加权定宽 GFM 表格（无 `Width(0)+Grow(1)`，实测桌高 **`133.00 px`**；`BenchmarkLivePreviewProject200KB` 5 轮中位数 **`1.3753 ms/op`**）。
 - **v1.0.5 (2026-12-10)**: 完成 `PR-05`（已合入 `master`），落地 `internal/doc/{mode,session,outline,search,scroll_sync,formatting}.go`，验证 200 KB 文档 `CRLF`/`MIXED` 无损保真、`ApplyExternalReload` 不破坏本地 Undo、AVX2 `advanceLineCursor` 消除 `snap.LineOf` 瓶（冷启 `4.0061 ms/op`、纯 AST 增量 `0.6111 ms/op / 6 allocs`、全会话 `ApplyEdit` `0.6185 ms/op`）。
 - **v1.0.4 (2026-12-10)**: 完成 `PR-04` 并通过视觉门禁合入 `master`（上游 `go-mermaid@v0.1.6` `er_diagram` 标签压线为已知 minor、可读无裁剪，v1 接受不做 workaround），落地 `internal/render/{mermaid,cache,engine}.go`、`MeasureEpoch` 键隔离、8 类 Mermaid 暗色图表、`byteLRU`（512/128 槽）与 `EngineService` (`RenderEngine`)，并通过 `./scripts/verify-render-rss.sh`（5 次冷启中位数 `0.939 ms`、全语料后 `VmRSS 11.15 MiB`、缓存命中 `394.0 ns/op`、`BenchmarkMermaid_FlowchartCJK` `43.589 µs/op` 与双暗色基线 PNG）。
 - **v1.0.3 (2026-12-10)**: 完成 `PR-03`，落地 `internal/render/{types,precheck,color,eaw,degrade,math_sobek_planb}.go`（零分配 `Precheck`、STIX 希腊/算符 `TierDirect` 保留、4 级无状态公式降级、`[RGB]`/`[rgb]`/`[HTML]`/`#hex` 显式颜色透传、`+0.25em` 尾空格补偿与 15s 暗色无头视觉基线）。

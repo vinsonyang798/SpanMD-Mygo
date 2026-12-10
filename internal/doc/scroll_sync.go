@@ -122,3 +122,38 @@ func (s *DocumentSession) BlockByteSpan(blockIdx int) (start, end int, ok bool) 
 	b := s.topBlocks[blockIdx]
 	return b.Start, b.End, true
 }
+
+// ActivateBlock returns the clamped start byte offset of top-level blockIdx.
+func (s *DocumentSession) ActivateBlock(blockIdx int) (targetByte int, ok bool) {
+	start, _, ok := s.BlockByteSpan(blockIdx)
+	if !ok {
+		return 0, false
+	}
+	return s.ClampByte(start), true
+}
+
+// StepPrevBlock returns the end byte offset of the last line of the block preceding curBlockIdx.
+func (s *DocumentSession) StepPrevBlock(curBlockIdx int) (targetByte int, ok bool) {
+	if curBlockIdx <= 0 || s.Buffer == nil {
+		return 0, false
+	}
+	prevIdx := curBlockIdx - 1
+	_, endLine, ok := s.BlockLineRange(prevIdx)
+	if !ok {
+		return 0, false
+	}
+	lastLine := max(0, endLine-1)
+	snap := s.Buffer.Snapshot()
+	if lc := snap.LineCount(); lastLine >= lc {
+		lastLine = lc - 1
+	}
+	return snap.LineEnd(lastLine), true
+}
+
+// StepNextBlock returns the start byte offset of the top-level block following curBlockIdx.
+func (s *DocumentSession) StepNextBlock(curBlockIdx int) (targetByte int, ok bool) {
+	if curBlockIdx < 0 || curBlockIdx+1 >= len(s.topBlocks) {
+		return 0, false
+	}
+	return s.ActivateBlock(curBlockIdx + 1)
+}
