@@ -204,6 +204,11 @@ type RenderEngine interface {
 func WithExplicitColor(svgBytes []byte, fgHex string) []byte
 ```
 
+- **已落地实现（`PR-03`）**：
+  - 源码目录：`internal/render/{types,precheck,color,eaw,degrade,math_sobek_planb}.go`，测试 `precheck_test.go`、`degrade_test.go`。
+  - 已提供：`Precheck(latex)`、`WithExplicitColor(svgBytes, fgHex)`、`NewMathRenderer()` / `(*MathRenderer).RenderUncached(ctx, req)`，以及 `//go:build math_sobek_planb` 编译标签隔离的 `planBMathEngine` 占位桩（零 `sobek` 依赖）。
+  - `go-mermaid`、`ByteLRU`（512 条）与统一 `RenderEngine` (`EngineService`) 将于 `PR-04` 落地。
+
 ## 4. `internal/ui` 安全边界组件
 
 - **`ThemeTypography`**：统一解析 `ProseFont()`、`MonoFont()`、`BaseFontSize()`、`CodeFontSize()`（`I5`）。
