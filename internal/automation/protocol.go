@@ -192,19 +192,27 @@ func ErrorResponse(msg string) Response {
 	}
 }
 
-// DefaultSocketEndpoint returns the platform-appropriate default SPANMD_SOCK path.
+// DefaultSocketEndpoint returns the platform-appropriate default SPANMD_SOCK endpoint.
 func DefaultSocketEndpoint() string {
-	pid := os.Getpid()
-	if runtime.GOOS != "windows" {
-		if dir := strings.TrimRight(os.Getenv("XDG_RUNTIME_DIR"), "/"); dir != "" {
-			return fmt.Sprintf("%s/spanmd-%d.sock", dir, pid)
-		}
-		return fmt.Sprintf("/tmp/spanmd-%d.sock", pid)
+	return defaultSocketEndpointForOS(runtime.GOOS, os.TempDir(), os.Getenv("XDG_RUNTIME_DIR"), os.Getpid())
+}
+
+func defaultSocketEndpointForOS(goos, tempDir, runtimeDir string, pid int) string {
+	if goos == "windows" {
+		return fmt.Sprintf(`\\.\pipe\spanmd-%d`, pid)
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("spanmd-%d.sock", pid))
+	if dir := strings.TrimRight(runtimeDir, "/"); dir != "" {
+		return fmt.Sprintf("%s/spanmd-%d.sock", dir, pid)
+	}
+	_ = tempDir
+	return fmt.Sprintf("/tmp/spanmd-%d.sock", pid)
 }
 
 func parseEndpoint(endpoint string) (network, addr string, isFSUnix bool, err error) {
+	return normalizeEndpointForOS(runtime.GOOS, os.TempDir(), endpoint)
+}
+
+func normalizeEndpointForOS(goos, tempDir, endpoint string) (network, addr string, isFSUnix bool, err error) {
 	trimmed := strings.TrimSpace(endpoint)
 	if trimmed == "" {
 		return "", "", false, errors.New("empty automation socket endpoint")
@@ -215,11 +223,32 @@ func parseEndpoint(endpoint string) (network, addr string, isFSUnix bool, err er
 		}
 		return "tcp", tcpAddr, false, nil
 	}
+	isBareName := !strings.ContainsAny(trimmed, "/\\:") && !strings.HasPrefix(trimmed, "@") && trimmed != "." && trimmed != ".."
+	if goos == "windows" {
+		slashNorm := strings.ReplaceAll(trimmed, "/", `\`)
+		if len(slashNorm) >= 9 && strings.EqualFold(slashNorm[:9], `\\.\pipe\`) {
+			pipeName := strings.TrimLeft(slashNorm[9:], `\`)
+			if pipeName == "" {
+				return "", "", false, errors.New("empty windows named pipe endpoint")
+			}
+			return "pipe", `\\.\pipe\` + pipeName, false, nil
+		}
+		if isBareName {
+			return "pipe", `\\.\pipe\` + trimmed, false, nil
+		}
+		return "unix", trimmed, true, nil
+	}
 	if strings.HasPrefix(trimmed, "@") {
 		if len(trimmed) == 1 {
 			return "", "", false, errors.New("empty abstract unix automation endpoint")
 		}
 		return "unix", trimmed, false, nil
+	}
+	if isBareName {
+		if tempDir == "" {
+			tempDir = "/tmp"
+		}
+		return "unix", filepath.Join(tempDir, trimmed), true, nil
 	}
 	return "unix", trimmed, true, nil
 }
@@ -250,66 +279,19 @@ func dialEndpoint(ctx context.Context, endpoint string) (net.Conn, error) {
 		ctx, cancel = context.WithTimeout(ctx, DefaultDialTimeout)
 		defer cancel()
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, network, addr)
+	conn, err := dialPlatformEndpoint(ctx, network, addr)
 	if err != nil {
 		return nil, fmt.Errorf("connect automation endpoint %q: %w", endpoint, err)
 	}
 	return conn, nil
 }
 
-func listenEndpoint(endpoint string) (ln net.Listener, isFSUnix bool, err error) {
+func listenEndpoint(endpoint string) (ln net.Listener, boundAddr string, isFSUnix bool, err error) {
 	network, addr, isFSUnix, err := parseEndpoint(endpoint)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	if network == "tcp" {
-		ln, err = net.Listen("tcp", addr)
-		if err != nil {
-			return nil, false, fmt.Errorf("listen automation endpoint %q: %w", endpoint, err)
-		}
-		return ln, false, nil
-	}
-	if isFSUnix {
-		parent := filepath.Dir(addr)
-		if parent != "" && parent != "." {
-			if err := os.MkdirAll(parent, 0o700); err != nil {
-				return nil, false, fmt.Errorf("create socket parent dir %q: %w", parent, err)
-			}
-		}
-		if fi, statErr := os.Lstat(addr); statErr == nil {
-			switch {
-			case fi.Mode()&os.ModeSocket != 0:
-				probe, dialErr := net.DialTimeout("unix", addr, 50*time.Millisecond)
-				if dialErr == nil {
-					_ = probe.Close()
-					return nil, false, fmt.Errorf("another process is listening on %q", addr)
-				}
-				if rmErr := os.Remove(addr); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-					return nil, false, fmt.Errorf("remove stale socket %q: %w", addr, rmErr)
-				}
-			case !fi.IsDir() && strings.HasSuffix(strings.ToLower(addr), ".sock") && fi.Size() < 1024:
-				if rmErr := os.Remove(addr); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-					return nil, false, fmt.Errorf("remove stale socket placeholder %q: %w", addr, rmErr)
-				}
-			default:
-				return nil, false, fmt.Errorf("%q exists and is not a socket", addr)
-			}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return nil, false, fmt.Errorf("stat socket %q: %w", addr, statErr)
-		}
-		ln, err = listenUnixEndpoint(addr)
-		if err != nil {
-			return nil, false, fmt.Errorf("listen automation socket %q: %w", endpoint, err)
-		}
-		return ln, true, nil
-	}
-
-	ln, err = net.Listen("unix", addr)
-	if err != nil {
-		return nil, false, fmt.Errorf("listen automation socket %q: %w", endpoint, err)
-	}
-	return ln, false, nil
+	return listenPlatformEndpoint(network, addr, isFSUnix)
 }
 
 // readNDJSONLine reads a single newline-delimited message capped at maxBytes.
@@ -413,20 +395,29 @@ func ParseAutomationSockArg(args []string, getenv func(string) string) string {
 // DeriveMyGoSocketPath computes the companion MYGO_AUTOMATION socket endpoint for spanmdSock
 // while staying strictly below the Unix sun_path length limit (~104 bytes on macOS, 108 on Linux).
 func DeriveMyGoSocketPath(spanmdSock string) string {
+	return deriveMyGoSocketPathForOS(runtime.GOOS, os.TempDir(), spanmdSock)
+}
+
+func deriveMyGoSocketPathForOS(goos, tempDir, spanmdSock string) string {
 	trimmed := strings.TrimSpace(spanmdSock)
 	if trimmed == "" {
 		return ""
 	}
-	if !strings.HasPrefix(trimmed, "tcp:") && !strings.HasPrefix(trimmed, "@") {
-		base := strings.TrimSuffix(trimmed, ".sock")
+	network, addr, isFSUnix, err := normalizeEndpointForOS(goos, tempDir, trimmed)
+	if err == nil && network == "unix" && isFSUnix {
+		base := strings.TrimSuffix(addr, ".sock")
 		candidate := base + ".mygo.sock"
 		if len(candidate) <= 98 {
 			return candidate
 		}
 	}
-	sum := sha256.Sum256([]byte(trimmed))
-	dir := os.TempDir()
-	if len(dir) > 60 {
+	hashInput := trimmed
+	if err == nil && addr != "" {
+		hashInput = addr
+	}
+	sum := sha256.Sum256([]byte(hashInput))
+	dir := tempDir
+	if dir == "" || len(dir) > 60 {
 		dir = "/tmp"
 	}
 	return filepath.Join(dir, "spmd-m-"+hex.EncodeToString(sum[:6])+".sock")

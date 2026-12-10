@@ -471,25 +471,35 @@ Branch: `fix/batch-7-automation-ime-verification` (after Batches 1–6 merged in
 - **Reproduction**: Missing parent dir fails `mygo: automation: listen unix .../spanmd.mygo.sock: bind: no such file or directory`.
 - **Fix Plan**: Call `os.MkdirAll(filepath.Dir(mygoSock), 0o700)` before `syscall.Exec` whenever `mygoSock` has a non-empty parent directory.
 - **Acceptance**: Passing `--automation-sock /tmp/newdir/a.sock` creates parent dir and attaches automation cleanly.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch7_PR07_1_BootstrapCreatesMissingParentDir` red->green including real subprocess exec; `bootstrapMyGoEnv` in `internal/automation/bootstrap_unix.go` creates `filepath.Dir(derived)` with `0o700` for filesystem socket paths before `execFn`).
 
 ### 7.2 `PR-07.2` `[P2]` — Plain endpoint resolves CWD-relative and non-Unix lacks Windows Named Pipe support
 - **Location**: [`internal/automation/protocol.go:196-225`](../../internal/automation/protocol.go#L196-L225), [`internal/automation/bootstrap_other.go:12-18`](../../internal/automation/bootstrap_other.go#L12-L18)
 - **Reproduction**: Endpoint `spanmd-99999` binds `dirA/spanmd-99999` unreachable from `dirB`; Windows/non-Unix targets fall back to Unix socket files instead of Named Pipes (`spanmd-<pid>`), while upholding `CGO_ENABLED=0` and zero bloat gate `I7`.
 - **Fix Plan**: Normalize bare endpoint names onto `os.TempDir()` (Unix) / `\\.\pipe\<name>` (Windows), and split `protocol_unix.go` vs `protocol_windows.go` (using pure-Go `golang.org/x/sys/windows` or pure syscall Named Pipe listener/dialer without forbidden JS/CGO deps — verify `go list -deps ./cmd/spanmd` remains gate-clean!).
 - **Acceptance**: Cross-directory clients resolve bare endpoints consistently on Linux, and Windows `GOOS=windows` cross-compile links Named Pipe transport under `CGO_ENABLED=0`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch7_PR07_2_BareEndpointCrossDirAndWindowsPipe` red->green; added `defaultSocketEndpointForOS` / `normalizeEndpointForOS` / `deriveMyGoSocketPathForOS` in `protocol.go`, split `protocol_unix.go` (`!windows`) + pure-Go stdlib `syscall`/`unsafe` overlapped `winPipeListener`/`winPipeConn` in `protocol_windows.go` (`windows`) with zero `go.mod` additions, stored `boundAddr` on `Bridge`, and verified `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet` + `go test -c` + `go list -deps`).
 
 ### 7.3 `PR-13.1` `[P2]` — `verify_ime_popup.py` clips scan at `y_start = int((ry+rh)*scale)-1`, passing upward popup misalignment
 - **Location**: [`scripts/verify-ime-dpi-hyprland.sh:205`](../../scripts/verify-ime-dpi-hyprland.sh#L205)
 - **Reproduction**: Synthetic `-15 DIP` upward popup logs `dy_rect=-1.00`, `exit=0`.
 - **Fix Plan**: Expand vertical scan window above caret (`y_start = max(0, int((ry - 120) * scale))`) while restricting to window/editor region so upward popup displacement (`dy_rect < -4.0`) is caught and fails the gate.
 - **Acceptance**: Synthetic `-15 DIP` upward popup fails non-zero; aligned live run passes `<= 4.0 px`.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch7_PR13_1_VerifyIMEPopupCatchesUpwardMisalignment` red->green; `verify_ime_popup.py` scans `y_start = max(int(68*scale), int((ry-120)*scale))`, filters rows via `max_run >= int(30*scale)` against sparse preedit glyphs, uses strict `y == cur[-1] + 1` adjacency, and trims narrow 1–2px touching underline whiskers; live Hyprland run passes at `1.0x`/`1.5x`/`2.0x` within `0.00–1.33 px`).
 
 ### 7.4 `PR-13.2` `[P2]` — LivePreview IME `[6/7]` checks Step `[5/7]` saved `"你好"` bytes instead of LivePreview commit
 - **Location**: [`scripts/verify-ime-dpi-hyprland.sh:732`](../../scripts/verify-ime-dpi-hyprland.sh#L732)
 - **Reproduction**: `tail -n 2 "${DOC_PATH}" | grep -q "你好"` matches `"Target line: 你好"` written before LivePreview step, passing with 0 LivePreview commit bytes.
 - **Fix Plan**: Require distinct expected text committed specifically in Step `[6/7]` (e.g., append unique marker token via `fcitx5` / assert line diff against Step `[5/7]` file snapshot before Save).
 - **Acceptance**: Zero LivePreview commit exits non-zero; real LivePreview IME commit passes end-to-end.
-- **Status**: [ ]
+- **Status**: [x] Fixed (`TestBatch7_PR13_2_LivePreviewCommitGateRejectsStaleSourceBytes` red->green; added `DOC_BEFORE_LP` pre-Step-[6/7] snapshot and `verify_lp_commit.py` rejecting unchanged bytes and CRLF while requiring newly committed CJK ideographs on `Target line:` — live run verified `LP_COMMIT_OK: target='Target line: 你好中文隐喻测试时' delta='中文隐喻测试时'`).
+
+### Batch 7 Gate Checklist
+- [x] Branch created from `master` (`e32b68a`, Batch 6 merged): `fix/batch-7-automation-ime-verification`
+- [x] Strict TDD Red -> Green (all 4 tests `TestBatch7_PR07_1`, `TestBatch7_PR07_2`, `TestBatch7_PR13_1`, `TestBatch7_PR13_2` in `internal/automation/interrogate_batch7_test.go` & `interrogate_batch7_unix_test.go` failed before fixes and pass 4/4 in `3.352s` after)
+- [x] `CGO_ENABLED=0` (`go.mod` unchanged) `GOOS=windows GOARCH=amd64 go vet ./internal/automation ./cmd/spanmd ./cmd/spmdctl`, `go test -c -o /dev/null ./internal/automation`, and Windows zero-bloat `go list -deps` checks PASS
+- [x] `./scripts/verify-spmdctl-live.sh` 7/7 PASS
+- [x] `HYPRUSE_BACKGROUND=1 ./scripts/verify-ime-dpi-hyprland.sh` 7/7 PASS (`Source 1.0x` `dx=+0.00 dy=+0.00`, `LivePreview 1.0x` `dx=+0.00 dy=+0.00`, `LivePreview 1.5x` `dx=+0.33 dy=+0.33`, `LivePreview 2.0x` `dx=+0.00 dy=+0.00`, `PREEDIT_PERF` `active_median=0.600ms`, `LP_COMMIT_OK`)
+- [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, `go vet`, 7/7 pure-Go & `-race`, `bin/spanmd 17.93 MiB`, `bin/spanmd.exe 18.77 MiB`, `bin/spanmd-darwin-arm64 16.81 MiB`, `bin/spmdctl 3.31 MiB`, Rust archive clean)
+- [x] `kb u` write-back (`SKILL.md` `v1.0.26`, `references/api/internal-contracts.md`)
+- [ ] **Batch 7 Review Gate** (awaiting review/merge approval; `master` remains at `46/50`)

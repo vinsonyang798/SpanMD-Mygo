@@ -192,6 +192,7 @@ type BridgeConfig struct {
 // Bridge serves SpanMD's SPANMD_SOCK NDJSON protocol backed by Registry and MyGoBackend.
 type Bridge struct {
 	endpoint    string
+	boundAddr   string
 	isFSUnix    bool
 	registry    *Registry
 	mygo        MyGoBackend
@@ -223,13 +224,14 @@ func StartBridge(cfg BridgeConfig) (*Bridge, error) {
 		idleTimeout = 3 * time.Second
 	}
 
-	ln, isFSUnix, err := listenEndpoint(endpoint)
+	ln, boundAddr, isFSUnix, err := listenEndpoint(endpoint)
 	if err != nil {
 		return nil, err
 	}
 
 	b := &Bridge{
-		endpoint:    endpoint,
+		endpoint:    boundAddr,
+		boundAddr:   boundAddr,
 		isFSUnix:    isFSUnix,
 		registry:    reg,
 		mygo:        cfg.MyGo,
@@ -518,7 +520,7 @@ func (b *Bridge) Close() error {
 		b.wg.Wait()
 
 		if b.isFSUnix {
-			if err := os.Remove(b.endpoint); err != nil && !errors.Is(err, os.ErrNotExist) && b.closeErr == nil {
+			if err := os.Remove(b.boundAddr); err != nil && !errors.Is(err, os.ErrNotExist) && b.closeErr == nil {
 				b.closeErr = err
 			}
 		}
