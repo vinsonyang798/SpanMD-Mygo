@@ -21,6 +21,7 @@ type RenderHooks struct {
 	RenderTable      func(doc *parser.Document, tableIdx int) ui.Element
 	RenderMath       func(tex string)
 	RenderMermaid    func(src string)
+	RenderImage      func(dest, alt string)
 	RenderInlineMath func(tex string, size float32) (width float32, draw func(e ui.Element, r editor.Replacement))
 }
 
@@ -204,6 +205,48 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 					endProbe = b.End - 1
 				}
 				l1 := advanceLineCursor(src, &curOff, &curLine, endProbe)
+				if hooks.RenderImage != nil {
+					if imgs, ok := paragraphImages(s.AST, i); ok {
+						renderImgs := func(e ui.Element, _ editor.Block) {
+							e.Style(style.Padding(6, 0)).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+									for _, img := range imgs {
+										hooks.RenderImage(img.dest, img.alt)
+									}
+								})
+							})
+						}
+						if !isRangeTouched(touched, l0, l1) {
+							if repStart, repEnd, canHide := blockHideRange(src, b.Start, b.End); canHide {
+								res.Replacements = append(res.Replacements, editor.Replacement{
+									Start: repStart,
+									End:   repEnd,
+								})
+								res.Blocks = append(res.Blocks, editor.Block{
+									Line:    l0,
+									Height:  120,
+									Label:   "Image",
+									Content: renderImgs,
+								})
+							} else {
+								res.Blocks = append(res.Blocks, editor.Block{
+									Line:    l1,
+									Height:  120,
+									Label:   "Image",
+									Content: renderImgs,
+								})
+							}
+						} else {
+							res.Blocks = append(res.Blocks, editor.Block{
+								Line:    l1,
+								Height:  120,
+								Label:   "Image Preview",
+								Content: renderImgs,
+							})
+						}
+						break
+					}
+				}
 				if !isRangeTouched(touched, l0, l1) {
 					projectInlines(s.AST, i, src, baseSize, &res, hooks)
 				}
@@ -375,6 +418,43 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 
 	walk(0)
 	return res
+}
+
+type paragraphImageRef struct {
+	dest string
+	alt  string
+}
+
+func paragraphImages(d *parser.Document, blockIdx int) ([]paragraphImageRef, bool) {
+	if d == nil {
+		return nil, false
+	}
+	in := d.Inlines(blockIdx)
+	if len(in) == 0 {
+		return nil, false
+	}
+	var refs []paragraphImageRef
+	for k := 0; k < len(in); k = in[k].Next {
+		n := in[k]
+		switch n.Kind {
+		case parser.Image:
+			if n.Pending {
+				return nil, false
+			}
+			refs = append(refs, paragraphImageRef{
+				dest: n.Dest,
+				alt:  parser.PlainText(in[k+1 : n.Next]),
+			})
+		case parser.SoftBreak, parser.LineBreak:
+		case parser.Text:
+			if strings.TrimSpace(n.Text) != "" {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	return refs, len(refs) > 0
 }
 
 func headingScale(level int) float32 {

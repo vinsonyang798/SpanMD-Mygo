@@ -1367,8 +1367,11 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, gen uint64, even
 				repaintCb := m.repaintFn
 				m.mu.Unlock()
 
-				if ext == ".svg" && bridge != nil {
-					bridge.ClearHandleCache()
+				if bridge != nil {
+					if ext == ".svg" {
+						bridge.ClearHandleCache()
+					}
+					bridge.ClearImageCache()
 				}
 				m.AssetRevSig.Update(func(n uint64) uint64 { return n + 1 })
 				m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
@@ -1554,6 +1557,11 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 		RenderMermaid: func(src string) {
 			if m.Bridge != nil {
 				m.Bridge.BuildMermaidBlock(src)
+			}
+		},
+		RenderImage: func(dest, alt string) {
+			if m.Bridge != nil {
+				m.Bridge.BuildImageBlock(ctx, dest, alt)
 			}
 		},
 		RenderInlineMath: func(tex string, size float32) (float32, func(e ui.Element, r editor.Replacement)) {
