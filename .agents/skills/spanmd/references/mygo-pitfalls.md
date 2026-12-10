@@ -45,6 +45,15 @@
   1. Pass 2 凡槽位文本以 `' '` 或 `'\u00A0'` 结尾时，宽度强制叠加 **`+0.25em`** 补偿（实测与 EAW 估算仅差 `0.77 px`）；
   2. Pass 3 必须用外层 `<mstyle mathcolor="#faXXXX">` 包裹 `<mrow style="border-top:0.05em solid;padding-top:0.1em"><mspace .../></mrow>`。
 
+### Pitfall 7：热路径循环调 `editor.Snapshot.LineOf` 触发 `rope.Summarize` 全符文重扫（29 ms 瓶颈）
+- **触发条件**：在 AST 派生态刷新（大纲行号、分栏 `BlockSpan` 行区间、`ClampByte`）中按块/按标题频繁调用 `snap.LineOf(offset)` 或 `snap.Line(i)`。
+- **一手根因**：`mygo@v1.0.0-beta.10` `rope.Prefix(offset)` 每次均重新遍历块统计 UTF-8 `CountRunes`（实测 200 KB 文档 ~7,000 次调用占用 `97%` CPU / `28.5 ms`）。
+- **强制规避**：对非递减字节偏移使用单遍增量游标 `advanceLineCursor` + AVX2 `strings.Count(src[prev:target], "\n")`（`0 allocs`，200 KB 耗时仅数十微秒）；字节边界夹紧用 4 字节栈缓冲 `snap.Chunks(max(0,off-3), off+1, ...)`。
+
+### Pitfall 8：`Buffer.EditRemote` 跨行插入时 `lineEnds.made` 沿用后继行尾（`MIXED` 边界）
+- **触发条件**：向含混合行尾的 `editor.Buffer` 用 `EditRemote` 提交跨完整行尾（包含 `\r\n` + 后面 `\n` 行）的整行替换时，`lineEnds.made()`（`ui/editor/lineends.go:133`）会忽略 `own` 而读取 `e.at(endLine)`。
+- **强制规避**：外部热重载diff切片对含尾换行的替换块收敛至末换行符之前（`endOff--` 并剥离替换末行尾符），避免跨越邻行尾；写盘一律调 `SerializedBytes()`/`Buffer.WriteTo`，`MIXED` 文件未修改行严格保持原始换行字节。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）

@@ -109,7 +109,11 @@ type LivePreviewProjector interface {
 
 - **不可打破的编辑契约**：
   - 外部磁盘热重载必须经 `Buffer.EditRemote(...)` 提交，不可清空/污染本地 Undo 栈；
+  - **盘面序列化唯一通道**：`SerializedBytes()` / `SerializedString()`（内部走 `Buffer.WriteTo`）才能写回真实 `LF`/`CRLF`/`MIXED`；`Buffer.String()` 返回内部 `\n` 规范串，严禁用于存盘；
   - `LivePreview` 内表格 `editor.Block` 必须定宽列布局（见 [mygo-pitfalls.md](../mygo-pitfalls.md#L25-L29)）。
+- **已落地实现（`PR-05`）**：
+  - 源码目录：`internal/doc/{mode,session,outline,search,scroll_sync,formatting}.go`，测试 `session_test.go`、`bench_test.go`。
+  - 已提供：`EditorMode` 4 态切换与 JSON、`NewDocumentSession` / `BufferLineEnding` / `SerializedString()`、`ClampByte`（4 字节栈缓冲 `snap.Chunks` 零分配对齐 UTF-8 边界）、`ApplyEdit`（直驱 `AST.Edit` + `\r` 局部规范化）、`SyncASTIfNeeded`、`ApplyExternalReload`（Myers 行 diff + 共享尾换行缩边，保真多行 `CRLF` 替换与本地 `CanUndo`）、`HeadingItem` / `SlugifyHeading` / `NextHeading` / `PrevHeading`、`SearchState` / `FindMatches`（`unicode.SimpleFold` 字节精确检索）、`BlockSpans` `O(log N)` 单调同步，以及 `ToggleBold` / `ToggleItalic` / `ToggleInlineCode` / `ToggleStrikethrough`。
 
 ## 3. `internal/render`：`RenderEngine` & 4 级降级产物（不变量 `I6`/`I7`）
 

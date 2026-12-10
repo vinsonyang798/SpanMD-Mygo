@@ -39,7 +39,7 @@
 | **直出纯 ASCII 公式** | `73.28 µs` (`E=mc^2`) / `168.5 µs` (`\sum`) | **`<= 300 µs/op`** | 无缓存单次实测 |
 | **Tier 1 降级公式** | `71.81–564.14 µs` | **单行 `<= 500 µs/op`；多行 `aligned <= 1.5 ms/op`** | 无缓存单次实测 |
 | **缓存命中延迟** | `311.4 ns/op` (`1 alloc`) | **`<= 1 µs/op`** | LRU Hit |
-| **200 KB 文档解析与增量** | 冷 `3.515 ms`，中段 `0.515 ms` (`5 allocs`) | **冷开 `<= 5 ms`；增量 `<= 1 ms` (`<= 10 allocs`)** | 200 KB 中英混合文档 |
+| **200 KB 文档解析与增量** | 冷 `3.515 ms`，AST 增量 `0.515 ms` (`5 allocs`)；PR-05 实测冷启 `4.006 ms`，AST 增量 `0.611 ms` (`6 allocs`)，全会话 `ApplyEdit` `0.618 ms` | **冷开 `<= 5 ms`；增量 `<= 1 ms`（AST+派生同步 `<= 10 allocs`）** | 200 KB 中英混合文档 |
 | **UI 稳态无 GC 帧耗时** | `1.1–4.8 ms`（首帧含 2 次 GC `145.3 ms`） | **稳态无 GC 帧 `<= 8.3 ms` (120 Hz)** | Hyprland `MYGO_FRAME_STATS=all` |
 | **渲染核心 `VmRSS` / 冷启** | `degrade-bench` `12.42–12.47 MiB RSS`，冷 init `1.23–1.33 ms` | **`degrade-bench` `VmRSS <= 20 MiB`；冷 init `<= 5 ms`** | `/proc/self/status` |
 
@@ -48,7 +48,7 @@
 | 阶段 | 对标 Rust 里程碑 | 核心交付范围与退出门槛 |
 | :--- | :--- | :--- |
 | **Phase G1（已完成：`PR-01..PR-04` 全数合并 `master`）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`；② `PR-02` 落地 `internal/fs` + `./scripts/verify-fs-live.sh`；③ `PR-03` 落地零分配 `Precheck` + 4 级降级；④ `PR-04` 落地 `go-mermaid`、`byteLRU`、`EngineService` 与 `./scripts/verify-render-rss.sh`（5 次独立冷启中位数 `0.939 ms`、全语料 `VmRSS 11.15 MiB`、缓存命中 `394.0 ns/op`、`BenchmarkMermaid_FlowchartCJK 43.589 µs/op` 及 12 公式/8 图表暗色双基线 PNG），并通过 G1 视觉门禁放行 |
-| **Phase G2** | `M1` + `M2` + `M3` | 落地 `internal/doc`（`DocumentSession`、`LivePreview` 定宽表格、大纲/搜索、滚动同步）、`internal/automation` + `spmdctl` 及 `internal/ui`（`EditorController`、`RenderBridge`、**系统剪贴板 PNG 粘贴落盘隔离 E2E**） |
+| **Phase G2（进行中：`PR-05` 已合并，`PR-06..PR-11` 待推进）** | `M1` + `M2` + `M3` | `PR-05` 已落地 `internal/doc`（`DocumentSession`、`SerializedString()`/`ApplyExternalReload`、大纲/搜索、单调 `BlockSpans` 与格式切换）；下一步推进 `PR-06`（`LivePreview` 与定宽表格 `editor.Block` 视觉门禁）、`PR-07` (`internal/automation` + `spmdctl`) 及 `PR-08..PR-11`（`internal/ui`、`RenderBridge`、剪贴板 PNG E2E） |
 | **Phase G3** | `M1/M3 L3` + `M4` | 用 `hypruse` + `spmdctl` 重建 `verify-m{1,2,3}-hypruse.sh` 等效 L3 脚本；完成 **Linux `fcitx5` 候选框/多屏 DPI**、**Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
 | **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
 
