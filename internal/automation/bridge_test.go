@@ -289,6 +289,28 @@ func TestProtocolSerializationGoldenOracleParity(t *testing.T) {
 	}
 }
 
+func TestExtractSemanticBoundsFiltersStructKeys(t *testing.T) {
+	tree := &MyGoTreeResult{
+		Window: 1,
+		Nodes: []MyGoNode{
+			{ID: "1", Role: "heading", Key: "&{{0 0 2 1 false false 0 false } 1 1 0x156d4424f180}", Bounds: MyGoRect{X: 10, Y: 10, Width: 200, Height: 30}},
+			{ID: "2", Role: "image", Key: "{data:image/png;base64,iVBORw0KGgo= Inline Orange  false}", Bounds: MyGoRect{X: 10, Y: 50, Width: 48, Height: 28}},
+			{ID: "3", Role: "generic", Key: "", Bounds: MyGoRect{Width: 10, Height: 10}},
+			{ID: "4", Role: "generic", Key: 42, Bounds: MyGoRect{Width: 10, Height: 10}},
+			{ID: "5", Role: "region", Key: SemanticEditorCanvas, Bounds: MyGoRect{X: 0, Y: 36, Width: 1040, Height: 736}},
+			{ID: "6", Role: "region", Key: SemanticSearchBar, Bounds: MyGoRect{X: 100, Y: 40, Width: 300, Height: 32}},
+			{ID: "7", Role: "region", Key: "editor.preview.block.0", Bounds: MyGoRect{X: 20, Y: 80, Width: 600, Height: 48}},
+		},
+	}
+	got := ExtractSemanticBounds(tree)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 filtered semantic bounds, got %d: %+v", len(got), got)
+	}
+	if got[0].SemanticID != SemanticEditorCanvas || got[1].SemanticID != "editor.preview.block.0" || got[2].SemanticID != SemanticSearchBar {
+		t.Fatalf("unexpected sorted semantic IDs: %+v", got)
+	}
+}
+
 func TestRegistryDoubleBufferedFramesAndConcurrentReaders(t *testing.T) {
 	reg := NewRegistry()
 

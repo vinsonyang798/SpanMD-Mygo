@@ -1,0 +1,589 @@
+package ui
+
+import (
+	"container/list"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+
+	"spanmd/internal/doc"
+	spanfs "spanmd/internal/fs"
+	"spanmd/internal/render"
+)
+
+// DefaultHandleCacheCapacity bounds parsed GPU *ui.SVG handles retained across repaints.
+const DefaultHandleCacheCapacity = 256
+
+type svgCacheKey struct {
+	hash    [32]byte
+	display bool
+	fgHex   string
+}
+
+type svgCacheEntry struct {
+	key svgCacheKey
+	svg *ui.SVG
+}
+
+type svgHandleLRU struct {
+	mu        sync.Mutex
+	cap       int
+	ll        *list.List
+	items     map[svgCacheKey]*list.Element
+	evictions uint64
+}
+
+func newSVGHandleLRU(capacity int) *svgHandleLRU {
+	if capacity <= 0 {
+		capacity = DefaultHandleCacheCapacity
+	}
+	return &svgHandleLRU{
+		cap:   capacity,
+		ll:    list.New(),
+		items: make(map[svgCacheKey]*list.Element, min(capacity, 64)),
+	}
+}
+
+func (c *svgHandleLRU) get(key svgCacheKey) (*ui.SVG, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		c.ll.MoveToFront(el)
+		return el.Value.(*svgCacheEntry).svg, true
+	}
+	return nil, false
+}
+
+func (c *svgHandleLRU) put(key svgCacheKey, val *ui.SVG) {
+	if val == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		el.Value.(*svgCacheEntry).svg = val
+		c.ll.MoveToFront(el)
+		return
+	}
+	el := c.ll.PushFront(&svgCacheEntry{key: key, svg: val})
+	c.items[key] = el
+	for c.ll.Len() > c.cap {
+		tail := c.ll.Back()
+		if tail == nil {
+			break
+		}
+		entry := tail.Value.(*svgCacheEntry)
+		c.ll.Remove(tail)
+		delete(c.items, entry.key)
+		c.evictions++
+	}
+}
+
+func (c *svgHandleLRU) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ll.Len()
+}
+
+func (c *svgHandleLRU) evictionsCount() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.evictions
+}
+
+func (c *svgHandleLRU) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ll.Init()
+	clear(c.items)
+}
+
+// RenderBridge is the sole gateway between internal/render SVG bytes, WorkspaceFs
+// image assets, and MyGo ui.Image / Painter.Image draw calls (Invariant I6).
+type RenderBridge struct {
+	engine render.RenderEngine
+	fs     spanfs.WorkspaceFs
+
+	mu      sync.RWMutex
+	theme   SpanMDTheme
+	docPath string
+	epoch   uint64
+
+	handles *svgHandleLRU
+}
+
+// NewRenderBridge constructs a RenderBridge with a bounded GPU *ui.SVG handle LRU.
+func NewRenderBridge(engine render.RenderEngine, workspaceFS spanfs.WorkspaceFs, theme SpanMDTheme, handleCap int) *RenderBridge {
+	if handleCap <= 0 {
+		handleCap = DefaultHandleCacheCapacity
+	}
+	return &RenderBridge{
+		engine:  engine,
+		fs:      workspaceFS,
+		theme:   theme,
+		epoch:   1,
+		handles: newSVGHandleLRU(handleCap),
+	}
+}
+
+// SetDocPath updates the active document path used to resolve relative Markdown assets.
+func (b *RenderBridge) SetDocPath(path string) {
+	b.mu.Lock()
+	b.docPath = path
+	b.mu.Unlock()
+}
+
+// DocPath returns the current document path for relative asset resolution.
+func (b *RenderBridge) DocPath() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.docPath
+}
+
+// SetTheme updates the active SpanMDTheme and bumps MeasureEpoch when typography changes.
+func (b *RenderBridge) SetTheme(theme SpanMDTheme) {
+	b.mu.Lock()
+	if b.theme.Typography != theme.Typography || b.theme.Dark != theme.Dark {
+		b.epoch++
+	}
+	b.theme = theme
+	b.mu.Unlock()
+}
+
+// Theme returns a snapshot of the active SpanMDTheme.
+func (b *RenderBridge) Theme() SpanMDTheme {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.theme
+}
+
+func (b *RenderBridge) measureEpoch() uint64 {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.epoch
+}
+
+// HandleCacheCap returns the maximum capacity of the *ui.SVG handle cache.
+func (b *RenderBridge) HandleCacheCap() int { return b.handles.cap }
+
+// HandleCacheLen returns the number of cached *ui.SVG handles currently retained.
+func (b *RenderBridge) HandleCacheLen() int { return b.handles.len() }
+
+// HandleCacheEvictions returns total LRU evictions observed.
+func (b *RenderBridge) HandleCacheEvictions() uint64 { return b.handles.evictionsCount() }
+
+// ClearHandleCache empties the cached *ui.SVG handles.
+func (b *RenderBridge) ClearHandleCache() { b.handles.clear() }
+
+// MeasureTextFunc binds ctx.ShapeText into a render.TextMeasureFunc for slot measurement.
+func (b *RenderBridge) MeasureTextFunc(ctx *ui.Context, fontSizePx float32) render.TextMeasureFunc {
+	if ctx == nil || fontSizePx <= 0 {
+		return nil
+	}
+	typo := b.Theme().Typography
+	return func(text string, bold, italic, mono bool) (float64, bool) {
+		st := style.FontSize(fontSizePx)
+		if mono && typo.MonoFont != "" {
+			st = style.Of(st, style.Font(typo.MonoFont))
+		} else if typo.ProseFont != "" {
+			st = style.Of(st, style.Font(typo.ProseFont))
+		}
+		if bold {
+			st = style.Of(st, style.FontWeight(style.Bold))
+		}
+		if italic {
+			st = style.Of(st, style.Italic(true))
+		}
+		layout := ctx.ShapeText(text, st, 0)
+		adv := layout.Width
+		if len(layout.Lines) > 0 && layout.Lines[0].Width > adv {
+			adv = layout.Lines[0].Width
+		}
+		return float64(adv / fontSizePx), adv > 0
+	}
+}
+
+// ResolveExplicitSVG rewrites currentColor -> fgHex and parses/caches a *ui.SVG handle.
+// Callers MUST draw returned handles exclusively via ui.Image or p.Image (never ui.Icon/p.Icon).
+func (b *RenderBridge) ResolveExplicitSVG(svgBytes []byte, display bool, fgHex string) (*ui.SVG, error) {
+	if len(svgBytes) == 0 {
+		return nil, errors.New("empty SVG bytes")
+	}
+	key := svgCacheKey{
+		hash:    sha256.Sum256(svgBytes),
+		display: display,
+		fgHex:   fgHex,
+	}
+	if cached, ok := b.handles.get(key); ok {
+		return cached, nil
+	}
+	explicit := render.WithExplicitColor(svgBytes, fgHex)
+	parsed, err := ui.ParseSVG(explicit)
+	if err != nil {
+		return nil, err
+	}
+	b.handles.put(key, parsed)
+	return parsed, nil
+}
+
+// RenderInlineMath converts a LaTeX fragment into a baseline-aligned markdown.InlineObject.
+func (b *RenderBridge) RenderInlineMath(ctx *ui.Context, tex string, size float32) (markdown.InlineObject, bool) {
+	if b.engine == nil {
+		return markdown.InlineObject{}, false
+	}
+	art, err := b.engine.RenderMath(context.Background(), render.MathRequest{
+		LaTeX:        tex,
+		Display:      false,
+		FontSizePx:   size,
+		MeasureText:  b.MeasureTextFunc(ctx, size),
+		MeasureEpoch: b.measureEpoch(),
+	})
+	if err != nil || art == nil || len(art.SVG) == 0 ||
+		art.Tier == render.TierSourcePill || art.Tier == render.TierErrorCard {
+		return markdown.InlineObject{}, false
+	}
+	th := b.Theme()
+	svgDoc, err := b.ResolveExplicitSVG(art.SVG, false, th.ForegroundHex)
+	if err != nil {
+		return markdown.InlineObject{}, false
+	}
+
+	w := float32(art.Metrics.WidthEm) * size
+	h := float32(art.Metrics.HeightEm) * size
+	d := float32(art.Metrics.DepthEm) * size
+	if w <= 0 || h <= 0 {
+		sw, sh := svgDoc.Size()
+		w, h = sw, sh
+	}
+	w = max(w, 4)
+	h = max(h, size*0.5)
+	d = max(d, 0)
+
+	return markdown.InlineObject{
+		Width:  w,
+		Height: h,
+		Depth:  d,
+		Draw: func(p *ui.Painter, r ui.Rect) {
+			// Invariant I6: p.Image only, NEVER p.Icon on <text> SVGs.
+			p.Image(svgDoc, r, ui.Contain)
+		},
+	}, true
+}
+
+// BuildDisplayMathBlock emits native MyGo elements for all 4 display math degradation states.
+func (b *RenderBridge) BuildDisplayMathBlock(ctx *ui.Context, tex string) {
+	th := b.Theme()
+	if b.engine == nil {
+		b.renderMathErrorCard(th, "NO_ENGINE", "render engine unavailable", tex)
+		return
+	}
+	emPx := max(th.Typography.BaseFontSize, 14) * 1.1
+	art, err := b.engine.RenderMath(context.Background(), render.MathRequest{
+		LaTeX:        tex,
+		Display:      true,
+		FontSizePx:   emPx,
+		MeasureText:  b.MeasureTextFunc(ctx, emPx),
+		MeasureEpoch: b.measureEpoch(),
+	})
+	if err != nil {
+		b.renderMathErrorCard(th, "RENDER_ERR", err.Error(), tex)
+		return
+	}
+
+	switch art.Tier {
+	case render.TierSourcePill:
+		b.renderSourcePillCard(th, tex)
+		return
+	case render.TierErrorCard:
+		b.renderMathErrorCard(th, art.ErrorCode, art.ErrorDetail, tex)
+		return
+	}
+
+	svgDoc, perr := b.ResolveExplicitSVG(art.SVG, true, th.ForegroundHex)
+	if perr != nil {
+		b.renderMathErrorCard(th, "SVG_PARSE", perr.Error(), tex)
+		return
+	}
+
+	w := float32(art.Metrics.WidthEm) * emPx
+	h := float32(art.Metrics.HeightEm+art.Metrics.DepthEm) * emPx
+	if w <= 0 || h <= 0 {
+		sw, sh := svgDoc.Size()
+		w, h = sw, sh
+	}
+	w = max(w, 12)
+	h = max(h, 24)
+
+	ui.Column().Style(
+		style.Background(th.CardBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.CardBorder),
+		style.Radius(8),
+		style.Padding(10, 14, 10, 14),
+		style.Gap(6),
+		style.Width(style.Percent(100)),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0))
+			ui.Image(svgDoc).Fit(ui.Contain).Style(
+				style.Width(w),
+				style.Height(h),
+				style.MaxWidth(style.Percent(100)),
+			)
+			if len(art.RowTags) > 0 {
+				ui.Column().Style(
+					style.Grow(1),
+					style.Basis(0),
+					style.Align(style.End),
+					style.Justify(style.SpaceAround),
+					style.Height(h),
+				).Children(func() {
+					for _, tag := range art.RowTags {
+						lbl := tag
+						if lbl == "" {
+							lbl = " "
+						}
+						ui.Text(lbl).Style(style.TextColor(th.MutedText), style.FontSize(14))
+					}
+				})
+			} else {
+				ui.Box().Style(style.Grow(1), style.Basis(0))
+			}
+		})
+		if len(art.DegradeNotes) > 0 {
+			ui.Text("Note: "+strings.Join(art.DegradeNotes, " · ")).
+				Style(style.TextColor(th.MutedText), style.FontSize(11))
+		}
+	})
+}
+
+func (b *RenderBridge) renderSourcePillCard(th SpanMDTheme, tex string) {
+	ui.Column().Style(
+		style.Background(th.PillBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.PillBorder),
+		style.Radius(8),
+		style.Padding(8, 12, 8, 12),
+		style.Gap(4),
+		style.Width(style.Percent(100)),
+	).Children(func() {
+		ui.Text("[Extended Syntax · Source Retained]").
+			Style(style.TextColor(th.PillText), style.FontSize(12), style.FontWeight(style.Semibold))
+		ui.Text("$$ "+tex+" $$").
+			Style(style.TextColor(th.TextColor), style.Font(th.Typography.MonoFont), style.FontSize(13))
+	})
+}
+
+func (b *RenderBridge) renderMathErrorCard(th SpanMDTheme, code, detail, raw string) {
+	title := "[Math Syntax Error]"
+	if code != "" {
+		title = fmt.Sprintf("[Math Error · %s]", code)
+	}
+	if detail != "" {
+		title += " " + detail
+	}
+	ui.Column().Style(
+		style.Background(th.ErrorBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.ErrorBorder),
+		style.Radius(8),
+		style.Padding(8, 12, 8, 12),
+		style.Gap(4),
+		style.Width(style.Percent(100)),
+	).Children(func() {
+		ui.Text(title).Style(style.TextColor(th.ErrorText), style.FontSize(12), style.FontWeight(style.Semibold))
+		ui.Text(raw).Style(style.TextColor(th.TextColor), style.Font(th.Typography.MonoFont), style.FontSize(13))
+	})
+}
+
+// BuildMermaidBlock renders a fenced ```mermaid code block as a vector diagram card.
+func (b *RenderBridge) BuildMermaidBlock(src string) {
+	th := b.Theme()
+	if b.engine == nil {
+		b.renderMermaidFallback(th, "render engine unavailable", src)
+		return
+	}
+	art, err := b.engine.RenderMermaid(context.Background(), src, th.Dark)
+	if err != nil {
+		b.renderMermaidFallback(th, err.Error(), src)
+		return
+	}
+	if art == nil || art.IsFallback || len(art.SVG) == 0 {
+		msg := "diagram fallback"
+		if art != nil && art.ErrorMsg != "" {
+			msg = art.ErrorMsg
+		}
+		b.renderMermaidFallback(th, msg, src)
+		return
+	}
+
+	svgDoc, perr := b.ResolveExplicitSVG(art.SVG, true, th.ForegroundHex)
+	if perr != nil {
+		b.renderMermaidFallback(th, perr.Error(), src)
+		return
+	}
+
+	w, h := art.WidthPx, art.HeightPx
+	if w <= 0 || h <= 0 {
+		w, h = svgDoc.Size()
+	}
+	if w <= 0 || h <= 0 {
+		w, h = 420, 180
+	}
+	const maxW, maxH float32 = 820, 440
+	scale := float32(1.0)
+	if scale*w > maxW {
+		scale = maxW / w
+	}
+	if scale*h > maxH {
+		scale = maxH / h
+	}
+	drawW := w * scale
+	drawH := h * scale
+	if drawH < 80 {
+		boost := min(80/drawH, maxW/max(drawW, 1))
+		drawW *= boost
+		drawH *= boost
+	}
+
+	ui.Column().Style(
+		style.Background(th.CardBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.CardBorder),
+		style.Radius(8),
+		style.Padding(12, 16, 12, 16),
+		style.Gap(8),
+		style.Width(style.Percent(100)),
+		style.Align(style.Center),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Text("Mermaid Diagram").Style(style.TextColor(th.MutedText), style.FontSize(11), style.FontWeight(style.Semibold))
+		})
+		ui.Image(svgDoc).Fit(ui.Contain).Style(
+			style.Width(drawW),
+			style.Height(drawH),
+			style.MaxWidth(style.Percent(100)),
+		)
+	})
+}
+
+func (b *RenderBridge) renderMermaidFallback(th SpanMDTheme, msg, src string) {
+	ui.Column().Style(
+		style.Background(th.ErrorBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.ErrorBorder),
+		style.Radius(8),
+		style.Padding(8, 12, 8, 12),
+		style.Gap(4),
+		style.Width(style.Percent(100)),
+	).Children(func() {
+		ui.Text("[Mermaid Fallback] "+msg).Style(style.TextColor(th.ErrorText), style.FontSize(12), style.FontWeight(style.Semibold))
+		ui.Text(strings.TrimSpace(src)).Style(style.TextColor(th.TextColor), style.Font(th.Typography.MonoFont), style.FontSize(12))
+	})
+}
+
+// LoadMarkdownImage resolves local files and data: URIs exclusively through WorkspaceFs (Invariant I3).
+func (b *RenderBridge) LoadMarkdownImage(rawLink string) (ui.ImageSource, error) {
+	if b.fs == nil {
+		return nil, errors.New("workspace filesystem not configured")
+	}
+	ctx := context.Background()
+	resolved, err := b.fs.ResolveAsset(ctx, b.DocPath(), rawLink)
+	if err != nil {
+		return nil, err
+	}
+	switch resolved.Kind {
+	case spanfs.AssetDataURI:
+		return decodeDataURIImage(resolved.RawURI, b.Theme().ForegroundHex)
+	case spanfs.AssetLocal:
+		data, err := b.fs.ReadBytes(ctx, resolved.LocalPath)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(filepath.Ext(resolved.LocalPath), ".svg") {
+			return ui.ParseSVG(render.WithExplicitColor(data, b.Theme().ForegroundHex))
+		}
+		return ui.DecodeBitmap(data)
+	case spanfs.AssetExternal:
+		return nil, fmt.Errorf("external image fetch disabled offline: %s", resolved.RawURI)
+	default:
+		return nil, fmt.Errorf("unsupported asset kind for %q", rawLink)
+	}
+}
+
+func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
+	rest, ok := strings.CutPrefix(rawURI, "data:")
+	if !ok {
+		return nil, errors.New("not a data URI")
+	}
+	meta, payload, ok := strings.Cut(rest, ",")
+	if !ok {
+		return nil, errors.New("malformed data URI")
+	}
+	isBase64 := false
+	isSVG := false
+	for _, part := range strings.Split(meta, ";") {
+		p := strings.ToLower(strings.TrimSpace(part))
+		switch p {
+		case "base64":
+			isBase64 = true
+		case "image/svg+xml":
+			isSVG = true
+		}
+	}
+	var data []byte
+	var err error
+	if isBase64 {
+		data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(payload))
+		if err != nil {
+			data, err = base64.RawStdEncoding.DecodeString(strings.TrimSpace(payload))
+		}
+	} else {
+		decoded, decErr := url.PathUnescape(payload)
+		if decErr == nil {
+			data = []byte(decoded)
+		} else {
+			err = decErr
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if isSVG {
+		return ui.ParseSVG(render.WithExplicitColor(data, fgHex))
+	}
+	return ui.DecodeBitmap(data)
+}
+
+// MarkdownOptions builds a markdown.Options backed by RenderBridge and WorkspaceFs.
+func (b *RenderBridge) MarkdownOptions(ctx *ui.Context) *markdown.Options {
+	th := b.Theme()
+	return &markdown.Options{
+		Theme:      th.MarkdownTheme(),
+		Extensions: doc.DefaultMarkdownExtensions,
+		LoadImage:  b.LoadMarkdownImage,
+		InlineMath: func(tex string, size float32) (markdown.InlineObject, bool) {
+			return b.RenderInlineMath(ctx, tex, size)
+		},
+		Math: func(tex string) {
+			b.BuildDisplayMathBlock(ctx, tex)
+		},
+		Code: map[string]func(cb *markdown.CodeBlockView){
+			"mermaid": func(cb *markdown.CodeBlockView) {
+				ui.Dynamic(func() {
+					b.BuildMermaidBlock(cb.Code())
+				})
+			},
+		},
+	}
+}

@@ -32,15 +32,15 @@
 
 | 指标项 | Spike 实测基准 | **规格硬上限 / SLA** | 测量条件 |
 | :--- | :--- | :--- | :--- |
-| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`) | **`<= 18.00 MiB`**（严禁迫近 `sobek` `27.23 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
-| **`windows/amd64` 体积** | `17.22 MiB` (`18,054,144 B`) | **`<= 19.00 MiB`** | 同上 |
-| **`darwin/arm64` 体积** | `15.41 MiB` (`16,153,922 B`) | **`<= 17.00 MiB`** | 同上 |
+| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`)；PR-08 实测 **`15.87 MiB`** (`16,642,311 B`) | **`<= 18.00 MiB`**（严禁迫近 `sobek` `27.23 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
+| **`windows/amd64` 体积** | `17.22 MiB` (`18,054,144 B`)；PR-08 实测 **`16.64 MiB`** (`17,445,888 B`) | **`<= 19.00 MiB`** | 同上 |
+| **`darwin/arm64` 体积** | `15.41 MiB` (`16,153,922 B`)；PR-08 实测 **`14.93 MiB`** (`15,659,186 B`) | **`<= 17.00 MiB`** | 同上 |
 | **`Precheck` 纯 ASCII 开销** | `12.70–108.3 ns/op` (`0 allocs`) | **`<= 200 ns/op` 且严格 `0 B/op, 0 allocs/op`** | `go test -bench` |
 | **直出纯 ASCII 公式** | `73.28 µs` (`E=mc^2`) / `168.5 µs` (`\sum`) | **`<= 300 µs/op`** | 无缓存单次实测 |
 | **Tier 1 降级公式** | `71.81–564.14 µs` | **单行 `<= 500 µs/op`；多行 `aligned <= 1.5 ms/op`** | 无缓存单次实测 |
 | **缓存命中延迟** | `311.4 ns/op` (`1 alloc`) | **`<= 1 µs/op`** | LRU Hit |
 | **200 KB 文档解析与增量** | 冷 `3.515 ms`，AST 增量 `0.515 ms` (`5 allocs`)；PR-05 实测冷启 `4.006 ms`，AST 增量 `0.611 ms` (`6 allocs`)，全会话 `ApplyEdit` `0.618 ms` | **冷开 `<= 5 ms`；增量 `<= 1 ms`（AST+派生同步 `<= 10 allocs`）** | 200 KB 中英混合文档 |
-| **UI 稳态无 GC 帧耗时** | `1.1–4.8 ms`（首帧含 2 次 GC `145.3 ms`） | **稳态无 GC 帧 `<= 8.3 ms` (120 Hz)** | Hyprland `MYGO_FRAME_STATS=all` |
+| **UI 稳态无 GC 帧耗时** | `1.1–4.8 ms`；PR-08 Hyprland GPU Vulkan DMA-BUF 实测 **`0.3–4.3 ms`（中位 `0.90 ms`）** | **稳态无 GC 帧 `<= 8.3 ms` (120 Hz)** | Hyprland `MYGO_FRAME_STATS=all` |
 | **渲染核心 `VmRSS` / 冷启** | `degrade-bench` `12.42–12.47 MiB RSS`，冷 init `1.23–1.33 ms` | **`degrade-bench` `VmRSS <= 20 MiB`；冷 init `<= 5 ms`** | `/proc/self/status` |
 
 ## 4. 分阶段实施路线（Phases G1–G4）与待真机验证清单
@@ -48,7 +48,7 @@
 | 阶段 | 对标 Rust 里程碑 | 核心交付范围与退出门槛 |
 | :--- | :--- | :--- |
 | **Phase G1（已完成：`PR-01..PR-04` 全数合并 `master`）** | 地基 + `spanmd-fs` + `spanmd-render` | ① `PR-01` 落地 `go.mod`、`cmd/{spanmd,spmdctl}` 骨架与 `./scripts/check-gates.sh`；② `PR-02` 落地 `internal/fs` + `./scripts/verify-fs-live.sh`；③ `PR-03` 落地零分配 `Precheck` + 4 级降级；④ `PR-04` 落地 `go-mermaid`、`byteLRU`、`EngineService` 与 `./scripts/verify-render-rss.sh`（5 次独立冷启中位数 `0.939 ms`、全语料 `VmRSS 11.15 MiB`、缓存命中 `394.0 ns/op`、`BenchmarkMermaid_FlowchartCJK 43.589 µs/op` 及 12 公式/8 图表暗色双基线 PNG），并通过 G1 视觉门禁放行 |
-| **Phase G2（进行中：`PR-05`–`PR-07` 已合入，`PR-08..PR-11` 待推进）** | `M1` + `M2` + `M3` | `PR-05`/`PR-06` 已合入 `master`（`internal/doc` + `LivePreviewProjector` 定宽表格 **`133.00 px`**，200 KB 投影 **`1.3753 ms/op`**）；`PR-07` 已落地并合入 `internal/automation` + `spmdctl`（`3.30 MiB`）与 `./scripts/verify-spmdctl-live.sh --perf`（CLI `state`/`bounds` 中位 **`1.579 / 1.675 ms/op`**）；下一步进入 **`PR-08`（M1 Read-mode UI）** 并接续 `PR-09..PR-11`（M2 chrome + M3 + 剪贴板 PNG E2E） |
+| **Phase G2（进行中：`PR-05`–`PR-07` 已合入，`PR-08` 待视觉门禁放行，`PR-09..PR-11` 待推进）** | `M1` + `M2` + `M3` | `PR-05`/`PR-06` 已合入 `master`（`internal/doc` + `LivePreviewProjector` 定宽表格 **`133.00 px`**，200 KB 投影 **`1.3753 ms/op`**）；`PR-07` 已合入 `internal/automation` + `spmdctl`（CLI 中位 **`1.579 / 1.675 ms/op`**）；`PR-08` 在 `pr/08-ui-m1-read-shell` 完成 `internal/ui` M1 Read 壳与 Hyprland 原生 Wayland Vulkan 实测（稳态帧中位 **`0.90 ms`**，三端体积 **`15.87 / 16.64 / 14.93 MiB`**），待门禁放行；后续推进 `PR-09..PR-11`（M2 chrome + M3 + 剪贴板 PNG E2E） |
 | **Phase G3** | `M1/M3 L3` + `M4` | 用 `hypruse` + `spmdctl` 重建 `verify-m{1,2,3}-hypruse.sh` 等效 L3 脚本；完成 **Linux `fcitx5` 候选框/多屏 DPI**、**Windows 11 + WSL2 真机 9P 轮询/DirectWrite** 与 **macOS Metal/CoreText 真机**验收；**仅在全量绿灯后才可评估淘汰 Rust Golden Oracle** |
 | **Phase G4** | 稳态压测与运营 | 200 KB+ 密集公式+Mermaid 长文档连续编辑/滚动 GC 停顿与 `*ui.SVG` 显存池长稳压测；观测 Tier 2 胶囊命中率决定 Plan B 演进 |
 

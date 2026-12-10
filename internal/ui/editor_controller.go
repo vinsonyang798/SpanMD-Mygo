@@ -1,0 +1,101 @@
+package ui
+
+import "github.com/egoist/mygo/ui/editor"
+
+// EditorController is the sole authorized mutator for programmatic editor
+// selections, pairing st.Select with st.Refresh (Pitfall 3 guardrail).
+type EditorController struct {
+	state *editor.State
+}
+
+// NewEditorController wraps st in an EditorController.
+func NewEditorController(st *editor.State) *EditorController {
+	return &EditorController{state: st}
+}
+
+// Bind rebinds the controller to a new *editor.State.
+func (c *EditorController) Bind(st *editor.State) {
+	c.state = st
+}
+
+// State returns the underlying *editor.State.
+func (c *EditorController) State() *editor.State {
+	return c.state
+}
+
+// SelectAndRefresh clamps [start, end] to the buffer length, applies the
+// selection via st.Select, and immediately calls st.Refresh() so reactive
+// readers and LivePreview Effect listeners stay synchronized.
+func (c *EditorController) SelectAndRefresh(start, end int) {
+	if c == nil || c.state == nil {
+		return
+	}
+	st := c.state
+	if st.Buffer != nil {
+		n := st.Buffer.Len()
+		start = clampInt(start, 0, n)
+		end = clampInt(end, 0, n)
+	} else {
+		start = max(0, start)
+		end = max(0, end)
+	}
+	st.Select(start, end)
+	st.Refresh()
+}
+
+// MoveCaretAndRefresh collapses the caret to offset and refreshes state.
+func (c *EditorController) MoveCaretAndRefresh(offset int) {
+	c.SelectAndRefresh(offset, offset)
+}
+
+// Selection returns the active selection range.
+func (c *EditorController) Selection() editor.Selection {
+	if c == nil || c.state == nil {
+		return editor.Selection{}
+	}
+	return c.state.Selection()
+}
+
+// CursorPos returns the 0-based line and column of the primary caret.
+func (c *EditorController) CursorPos() editor.Pos {
+	if c == nil || c.state == nil {
+		return editor.Pos{}
+	}
+	return c.state.CursorPos()
+}
+
+// SelectionLen returns the absolute byte length of the active selection.
+func (c *EditorController) SelectionLen() int {
+	sel := c.Selection()
+	d := sel.Head - sel.Anchor
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+// ScrollToLine scrolls line to the top of the editor viewport.
+func (c *EditorController) ScrollToLine(line int) {
+	if c == nil || c.state == nil {
+		return
+	}
+	c.state.ScrollTo(max(0, line))
+}
+
+// Refresh flushes pending editor layout/reactive state.
+func (c *EditorController) Refresh() {
+	if c == nil || c.state == nil {
+		return
+	}
+	c.state.Refresh()
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

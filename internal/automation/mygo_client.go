@@ -292,7 +292,22 @@ func (c *MyGoClient) Capture(ctx context.Context, window int) (*CapturePayload, 
 	return &res, nil
 }
 
-// ExtractSemanticBounds converts all MyGo tree nodes carrying a non-empty string Key
+func isSemanticKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// ExtractSemanticBounds converts all MyGo tree nodes carrying a valid semantic Key
 // into sorted ElementRecords suitable for `bounds` queries.
 func ExtractSemanticBounds(tree *MyGoTreeResult) []ElementRecord {
 	if tree == nil || len(tree.Nodes) == 0 {
@@ -301,7 +316,7 @@ func ExtractSemanticBounds(tree *MyGoTreeResult) []ElementRecord {
 	byID := make(map[string]ElementRecord, len(tree.Nodes))
 	for _, node := range tree.Nodes {
 		key, ok := node.Key.(string)
-		if !ok || key == "" {
+		if !ok || !isSemanticKey(key) {
 			continue
 		}
 		rec := ElementRecord{
