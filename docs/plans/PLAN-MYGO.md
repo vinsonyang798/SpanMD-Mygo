@@ -241,7 +241,7 @@ Every perf box in this plan follows the same reporting rules so numbers stay tru
     2. `M2 frame=18 11.8ms [cold_mount:m2_cold_source_mount]` (`anim=0.0 layout=5.2 paint=4.7 present=0.0 other=1.9 allocs=15429 text_layouts=131` — upstream `view.go:347` per-rune Pango `Shape` + CJK Cairo rasterization);
     3. `M2 frame=20 9.8ms [cold_mount:m2_cold_second_tab_split]` (`anim=0.0 layout=1.7 paint=1.3 present=0.0 other=6.7 allocs=8521 text_layouts=36` — upstream `view.go:347` per-rune Pango `Shape` + CJK Cairo rasterization).
   - Across all 9 windows / 3 runs: `p50` `0.200..1.450 ms <= 5.0 ms`, every interactive frame `0.0..7.5 ms <= 8.3 ms` (`0` interactive violations), every cold mount `<= 14.2 ms <= 20.0 ms`, M3 `interactive_max` `3.100..3.400 ms` with zero `> 8.3 ms` frames.
-- [ ] **Review gate:** Review-gated. Operator compares M1, M2, and M3 lossless screenshots against the Rust Golden Oracle criteria before hardware sign-off.
+- [x] **Review gate:** Approved 2026-12-10 (user approved Option A frame budget + cua-driver verification; merged pr/12-hyprland-l3-suite into master after 3/3 verify-all-l3.sh passes, full cua-driver M1/M2/M3 check, 9+3 visual PNG inspections, and 6/6 check-gates green).
 
 ### PR-13. Linux Hyprland `fcitx5` live IME cursor-rect and multi-monitor DPI verification
 
