@@ -73,9 +73,16 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			m.SyncFromEditor()
 
 			spans := sess.BlockSpans()
-			recs := make([]automation.ElementRecord, 0, len(spans))
+			boundsSpans := spans
+			if len(spans) > 128 {
+				active := max(0, res.ActiveBlockIndex)
+				lo := max(0, active-32)
+				hi := min(len(spans), active+96)
+				boundsSpans = spans[lo:hi]
+			}
+			recs := make([]automation.ElementRecord, 0, len(boundsSpans))
 			lineH := max(float32(20), m.Theme.Typography.CodeFontSize*1.5)
-			for _, span := range spans {
+			for _, span := range boundsSpans {
 				if span.Index == res.ActiveBlockIndex {
 					continue
 				}
