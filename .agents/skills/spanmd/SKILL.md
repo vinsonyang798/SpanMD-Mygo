@@ -11,7 +11,7 @@ updated_at: "2026-12-10"
 ## 项目概览
 
 - **项目名称**: SpanMD（主程序 `spanmd`，无头自省 CLI `spmdctl`）
-- **当前阶段**: **Phase G2 — PR-09 Review-Gated（`pr/09-ui-m2-workspace-chrome` 已完成全量实现、6 项门禁、Hyprland 实机 L3 与 500 文件/200 KB 基准，待用户视觉审阅后合入 `master` 并进入 PR-10）** —— `PR-01`–`PR-08` 已合入 `master`，`PR-09` 已在分支 `pr/09-ui-m2-workspace-chrome` 落地 `sidebar`、`outline_panel`、`tabs_bar`、`search_bar`、`TabBook`/`WatchCoordinator` 与 M2 `Shell`；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
+- **当前阶段**: **Phase G2 Active — PR-01..PR-09 已合入 `master`，推进 PR-10（M3 四模式编辑与双向同步）** —— `PR-01`–`PR-09` 已合入 `master`，当前在 `pr/10-ui-m3-editing-modes` 推进 `Source`、`Split`、`LivePreview`、`Ctrl+B/I/E`、`Ctrl+S` 与脏保护；原 Rust + GPUI（M1–M3，42/42 测试）已完整只读归档于 [`archive/rust-gpui/`](../../../archive/rust-gpui/README.md) 作为行为黄金基线（Golden Oracle）
 - **锁定技术栈**: 纯 Go（`>= 1.27.4`，`CGO_ENABLED=0`）+ `github.com/egoist/mygo@v1.0.0-beta.10`（Native UI / Vulkan / Direct3D / Metal / `ui/editor` / `ui/markdown` / `plugins/automation`）+ `github.com/polestorm/gomathgo@v0.0.0-20261202113617-650a163ea8d8` + `github.com/zkrebbekx/go-mermaid@v0.1.6`（零 WebView、零运行期 JS VM / Wasm）
 - **核心权威文档**: [`AGENTS.md`](../../../AGENTS.md) · [`SPEC-MYGO.md`](../../../docs/spec/SPEC-MYGO.md) · [`PLAN-MYGO.md`](../../../docs/plans/PLAN-MYGO.md) · [`mygo-pure-go-spike-report.md`](../../../docs/research/mygo-pure-go-spike-report.md) · [`archive/rust-gpui/README.md`](../../../archive/rust-gpui/README.md)
 
