@@ -12,7 +12,7 @@
 | Batch | Local Branch | Depends On | Items | Severities | Focus Module(s) | Review Gate |
 | :--- | :--- | :--- | :---: | :---: | :--- | :---: |
 | **Batch 1** | `fix/batch-1-p1-data-loss-and-pr15` | `master` (`e5c3faf`) | 7 | `3 P1, 4 P2` | `PR-05.2`, `PR-08.2`, `PR-10.1` (P1 data/line-ending loss) + `PR-15.1`..`PR-15.4` (LivePreview refresh/wheel/Read jump/Plan B telemetry) | [x] (`6160193`, 7/50) |
-| **Batch 2** | `fix/batch-2-fs-gitignore-wsl-poll` | Batch 1 merged | 5 | `5 P2` | `internal/fs`: `PR-02.1`..`PR-02.5` (`.gitignore` negation/ancestors, WSL2 UNC `ResolveAsset`, `PollWatcher`, file mode preservation) | [ ] |
+| **Batch 2** | `fix/batch-2-fs-gitignore-wsl-poll` | Batch 1 merged | 5 | `5 P2` | `internal/fs`: `PR-02.1`..`PR-02.5` (`.gitignore` negation/ancestors, WSL2 UNC `ResolveAsset`, `PollWatcher`, file mode preservation) | [x] (`c7b77b3`, 12/50) |
 | **Batch 3** | `fix/batch-3-render-math-cache-mermaid` | Batch 1 merged | 12 | `12 P2` | `internal/render`: `PR-03.1`..`PR-03.8` (sentinels, `\ref`, `%` comments, macro pass ordering, color pool/models/`NaN`, `\bm`/`aligned` tags) + `PR-04.1`..`PR-04.4` (slice clone, `MeasureEpoch`, `Close()` race, Mermaid validation) | [ ] |
 | **Batch 4** | `fix/batch-4-doc-session-livepreview` | Batch 1 merged | 4 | `4 P2` | `internal/doc`: `PR-05.1` (AST sync on direct `Buffer`/`State` edits), `PR-06.1`..`PR-06.3` (table AST snapshot, EOF blocks without `\n`, nested list/task overlapping replacements) | [ ] |
 | **Batch 5** | `fix/batch-5-ui-actions-search-focus-nav` | Batch 1 & 2 merged | 8 | `8 P2` | `internal/ui` M1/M2: `PR-08.1` (`file.open_dialog`/`Ctrl+O`/`editor.cut` — verify MyGo native dialog API first), `PR-08.3`, `PR-08.4`, `PR-09.1`..`PR-09.5` | [ ] |
@@ -159,7 +159,7 @@ Branch: `fix/batch-2-fs-gitignore-wsl-poll` (after Batch 1 merged into `master`)
 - [x] `./scripts/verify-fs-live.sh` (`TestLiveFsExternalHarness` PASS, `0.55s`) & `BenchmarkListDir` 5 rounds (`1.137–1.965 ms/op`, `8699 allocs/op`)
 - [x] `./scripts/check-gates.sh` (`6/6 PASS`: zero banned deps, DAG/guardrails, 7/7 pure-Go & `-race`, 3-platform + `spmdctl` binary sizes within SLA, Rust archive clean)
 - [x] `kb u` write-back (`SKILL.md` `v1.0.16`, `references/cross-platform-wsl.md`)
-- [ ] **Batch 2 Review Gate** (awaiting review/approval on `fix/batch-2-fs-gitignore-wsl-poll` before merging to `master`)
+- [x] **Batch 2 Review Gate** (approved & merged to `master` as `c7b77b3`; progress `12/50`)
 
 ---
 
