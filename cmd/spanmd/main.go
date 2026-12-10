@@ -204,7 +204,7 @@ func launchGUI(opts cliOptions) error {
 							model.RecordError(loadErr.Error())
 							return
 						}
-						model.ApplyReload(loaded)
+						_ = model.ApplyReloadChecked(loaded)
 					})
 				}
 			}()
@@ -290,9 +290,13 @@ func launchGUI(opts cliOptions) error {
 				})
 				return nil, loadErr
 			}
+			var applyErr error
 			mygo.RunOnMain(func() {
-				model.ApplyReload(loaded)
+				applyErr = model.ApplyReloadChecked(loaded)
 			})
+			if applyErr != nil {
+				return nil, applyErr
+			}
 			return map[string]any{"dispatched": trimmed, "reloaded": true}, nil
 		}
 		if trimmed == uiapp.ActionEditorSave {

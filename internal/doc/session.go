@@ -27,6 +27,16 @@ type DocumentSession struct {
 	Outline []HeadingItem
 
 	topBlocks []BlockSpan
+	endingRev uint64
+}
+
+// EndingRev increments whenever ApplyExternalReload alters buffer line endings
+// so UI caches refresh even if normalized AST/Buffer versions match.
+func (s *DocumentSession) EndingRev() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.endingRev
 }
 
 // NewDocumentSession initializes a DocumentSession from raw on-disk text while preserving
@@ -245,8 +255,9 @@ func (s *DocumentSession) ApplyExternalReload(rawDiskContent string, markSaved b
 
 	if len(edits) > 0 {
 		s.Buffer.EditRemote(edits...)
-	} else {
-		// Text matches identically after LF normalization, only line-ending bytes changed on disk.
+	}
+	// Preserve exact on-disk line-ending bytes when EditRemote inherited old breaks or when only endings changed.
+	if s.SerializedString() != rawDiskContent {
 		switch uniformDiskEnding(newLines) {
 		case "\r\n":
 			s.Buffer.SetLineEnding("\r\n")
@@ -254,12 +265,12 @@ func (s *DocumentSession) ApplyExternalReload(rawDiskContent string, markSaved b
 			s.Buffer.SetLineEnding("\r")
 		case "\n":
 			s.Buffer.SetLineEnding("\n")
-		default:
-			if !s.Buffer.CanUndo() && !s.Buffer.CanRedo() {
-				s.Buffer.Reset(rawDiskContent)
-			}
+		}
+		if s.SerializedString() != rawDiskContent {
+			s.Buffer.Reset(rawDiskContent)
 		}
 	}
+	s.endingRev++
 
 	if markSaved {
 		s.Buffer.MarkSaved()

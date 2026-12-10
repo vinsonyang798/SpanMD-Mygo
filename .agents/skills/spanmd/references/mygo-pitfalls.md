@@ -130,6 +130,16 @@
   1. 当 `BlockCount > 64` 时，在 `RenderHooks` 启用量化视口窗口 `[bucket-16, bucket+40]` 并对 `Session.BlockSpans()` 二分定位早停（`l0 > winEnd` 即退出），仅在 `hasPrev && cursorLine == lastCursorLine`（纯粹滚轮脱靶）时回退 `viewMid`；
   2. `BuildLivePreviewPane` 缓存 `prevStyles`/`prevRepls`/`prevBlocks` 先做本地切片比较再决定是否调用 `st.Set*`，将 `boundsSpans` 收窄至 `[active-8, active+16]`（UI 帧中位从 `58.82 ms` 降至 **`6.7552 ms`**）。
 
+### Pitfall 17：`Buffer.EditRemote` `lineEnds.made` 忽略非空缓冲区的新增行尾，`MIXED`/转换重载须复核字节并维护 `EndingRev`（`$interrogate` Batch 1）
+- **触发条件**：对已有内容的 `editor.Buffer` 调用 `ApplyExternalReload`，当磁盘把 `LF` 全局改为 `CRLF`、或向 `LF` 末尾追加 `\r\n` 行变为 `MIXED`、或伴随撤销栈仅改行尾时。
+- **一手根因**：`mygo@v1.0.0-beta.10/ui/editor/lineends.go:133` (`lineEnds.made`) 在目标行前后已有行尾记录时会继承旧缓冲行尾而忽略 `own` 中的 `\r\n`；若 LF 归一化后文本相同，`computeRemoteLineEdits` 返回空切片且 `EditRemote` 不推进规范版本号（`Buffer.Version()` 不变）。
+- **强制规避**：`ApplyExternalReload` 在 `EditRemote` 后统一检查 `s.SerializedString() != rawDiskContent`：一致行尾通过 `Buffer.SetLineEnding` 切换以保留 `Undo/Redo` 栈，不可兼容的 `MIXED` 布局退回 `Buffer.Reset(rawDiskContent)` 保证逐字节相等；同步递增 `DocumentSession.EndingRev()` 并纳入 UI 内容缓存比较键，避免 `ContentSig` 跳过纯行尾变更刷新。
+
+### Pitfall 18：`editor.State.ScrollY()` 与 `VisibleLines()` 非响应式，`LivePreview` 视口裁剪须通过 `DrawOver` + 去重 `ctx.Post` 追踪真实可见行（`$interrogate` Batch 1）
+- **触发条件**：在大文档（`BlockCount > 64`）`LivePreview` 中仅在 `ui.WatchFunc` 内读取 `st.ScrollY()` / `lineH`，并用纯几何除法 `ScrollY/lineH` 推算投影窗口。
+- **一手根因**：`mygo/ui/editor/state.go:392,790` 中滚轮/滚动条滚动仅修改内部 `st.ed.scrollY` 与 `st.ed.shown`（`VisibleLines()`），既不改变 `st.Version()` 也不写任何响应式 `Signal`，导致 `WatchFunc` 在滚轮滑动时完全冻结；同时上方渲染后的 `editor.Block` 高度不等，导致 `ScrollY/lineH` 与真实 `VisibleLines()` 彻底脱节、高视口（如 `960x1440`）底部漏投影。
+- **强制规避**：在 `editor.View(st)` 上挂载轻量 `.DrawOver(...)` 读取当帧布局后的真实 `st.VisibleLines()`，当 `[first, last]` 接近或越出当前量化窗 `[curWinStart+4, curWinEnd-4]` 时结合 `lastPostedStart/End` 去重并仅在跨窗时通过 `ctx.Post` 写 `viewportSig`，零空转追踪任意高度视口、鼠标滚轮、`SetScrollY` 与 `force_repaint`。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）

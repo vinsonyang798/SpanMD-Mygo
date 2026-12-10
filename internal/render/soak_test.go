@@ -257,6 +257,111 @@ func BenchmarkSoak200KB_RenderCorpusCold(b *testing.B) {
 	}
 }
 
+func TestPlanBMetricsWarmCacheResetAndBoundary(t *testing.T) {
+	// Boundary consistency against SPEC-MYGO.md §8 (> 5%-8%).
+	boundaryCases := []struct {
+		rate        float64
+		wantStatus  string
+		thresh      float64
+		wantTrigger bool
+	}{
+		{0.05, PlanBStatusBelow, PlanBTierSourcePillThresholdLow, false},
+		{0.0501, PlanBStatusWatchBand, PlanBTierSourcePillThresholdLow, true},
+		{0.08, PlanBStatusWatchBand, PlanBTierSourcePillThresholdHigh, false},
+		{0.0801, PlanBStatusTriggered, PlanBTierSourcePillThresholdHigh, true},
+	}
+	for _, bc := range boundaryCases {
+		if got := ClassifyPlanBStatus(bc.rate); got != bc.wantStatus {
+			t.Fatalf("ClassifyPlanBStatus(%.4f) = %q, want %q", bc.rate, got, bc.wantStatus)
+		}
+		snap := MetricsSnapshot{
+			TotalMathRenders:             1,
+			TierDirectCalls:              1,
+			TierSourcePillRateValidCalls: bc.rate,
+		}
+		if got := snap.PlanBTriggered(bc.thresh); got != bc.wantTrigger {
+			t.Fatalf("PlanBTriggered(rate=%.4f, thresh=%.2f) = %v, want %v", bc.rate, bc.thresh, got, bc.wantTrigger)
+		}
+	}
+
+	ctx := context.Background()
+
+	// 1. Warm cache: 49 cached Tier0 hits + 1 uncached Tier2 (2% valid Tier2 calls -> below_threshold).
+	svc1, err := NewEngineService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc1.Close() }()
+	for i := 0; i < 49; i++ {
+		if _, err := svc1.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`x + %d`, i), Display: false}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc1.ResetMetrics()
+	for i := 0; i < 49; i++ {
+		if _, err := svc1.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`x + %d`, i), Display: false}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc1.RenderMath(ctx, MathRequest{LaTeX: `\ce{H2O}`, Display: true}); err != nil {
+		t.Fatal(err)
+	}
+	m1 := svc1.Metrics()
+	if m1.PlanBStatus != PlanBStatusBelow || m1.PlanBTriggered(PlanBTierSourcePillThresholdLow) {
+		t.Fatalf("warm 2%% Tier2 inverted: %+v", m1)
+	}
+
+	// 2. Warm cache: 10 cached Tier2 hits + 1 uncached Tier0 (90.9% valid Tier2 calls -> triggered).
+	svc2, err := NewEngineService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc2.Close() }()
+	for i := 0; i < 10; i++ {
+		if _, err := svc2.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`\ce{H%dO}`, i+1), Display: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc2.ResetMetrics()
+	for i := 0; i < 10; i++ {
+		if _, err := svc2.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`\ce{H%dO}`, i+1), Display: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc2.RenderMath(ctx, MathRequest{LaTeX: `y + 1`, Display: false}); err != nil {
+		t.Fatal(err)
+	}
+	m2 := svc2.Metrics()
+	if m2.PlanBStatus != PlanBStatusTriggered || !m2.PlanBTriggered(PlanBTierSourcePillThresholdHigh) {
+		t.Fatalf("warm 90.9%% Tier2 inverted: %+v", m2)
+	}
+
+	// 3. Warm cache: 100 cached Tier2 hits + 1 uncached Tier3 syntax error (100% valid Tier2 calls -> triggered).
+	svc3, err := NewEngineService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc3.Close() }()
+	for i := 0; i < 20; i++ {
+		if _, err := svc3.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`\ce{N%d}`, i+1), Display: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc3.ResetMetrics()
+	for i := 0; i < 100; i++ {
+		if _, err := svc3.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`\ce{N%d}`, (i%20)+1), Display: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc3.RenderMath(ctx, MathRequest{LaTeX: `\frac{1}{`, Display: false}); err != nil {
+		t.Fatal(err)
+	}
+	m3 := svc3.Metrics()
+	if m3.PlanBStatus != PlanBStatusTriggered || !m3.PlanBTriggered(PlanBTierSourcePillThresholdHigh) {
+		t.Fatalf("warm 100%% valid Tier2 with cold error inverted: %+v", m3)
+	}
+}
+
 func BenchmarkSoak200KB_RenderCorpusWarm(b *testing.B) {
 	svc, err := NewEngineService()
 	if err != nil {
@@ -292,3 +397,4 @@ func BenchmarkSoak200KB_RenderCorpusWarm(b *testing.B) {
 		}
 	}
 }
+

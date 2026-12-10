@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -10,6 +11,12 @@ import (
 
 	"spanmd/internal/automation"
 )
+
+type livePreviewViewport struct {
+	valid bool
+	first int
+	last  int
+}
 
 type livePreviewWatchKey struct {
 	ver        uint64
@@ -69,7 +76,18 @@ func sameEditorReplacements(a, b []editor.Replacement) bool {
 	return true
 }
 
-func livePreviewProjectionWindow(st *editor.State, blockCount int, lineH float32, lastCursorLine int, hasPrev bool) (enabled bool, startLine, endLine, cursorLine int) {
+func quantizedViewportWindow(first, last int) (startLine, endLine int) {
+	if last < first {
+		last = first
+	}
+	bucketStart := (max(0, first) / 16) * 16
+	bucketEnd := ((max(0, last) / 16) + 1) * 16
+	startLine = max(0, bucketStart-16)
+	endLine = max(startLine+56, bucketEnd+24)
+	return startLine, endLine
+}
+
+func livePreviewProjectionWindow(st *editor.State, blockCount int, vp livePreviewViewport, lastCursorLine int, hasPrev bool) (enabled bool, startLine, endLine, cursorLine int) {
 	if st == nil || blockCount <= splitPerBlockThreshold {
 		if st != nil {
 			cursorLine = st.CursorPos().Line
@@ -77,18 +95,26 @@ func livePreviewProjectionWindow(st *editor.State, blockCount int, lineH float32
 		return false, 0, 0, cursorLine
 	}
 	cursorLine = st.CursorPos().Line
-	centerLine := cursorLine
-	if hasPrev && cursorLine == lastCursorLine && st.ViewportHeight() > 0 {
-		if lineH <= 0 {
-			lineH = 20
-		}
-		viewMid := int((st.ScrollY() + st.ViewportHeight()*0.5) / float64(lineH))
-		if diff := cursorLine - viewMid; diff > 36 || diff < -36 {
-			centerLine = viewMid
-		}
+	visFirst, visLast := st.VisibleLines()
+	hasVis := st.ViewportHeight() > 0 && (visLast > visFirst || st.ScrollY() > 0)
+	if !hasVis && vp.valid {
+		visFirst, visLast, hasVis = vp.first, vp.last, true
 	}
-	bucket := (centerLine / 16) * 16
-	return true, max(0, bucket-16), bucket + 40, cursorLine
+
+	if !hasPrev || !hasVis {
+		bucket := (cursorLine / 16) * 16
+		return true, max(0, bucket-16), bucket + 40, cursorLine
+	}
+	if cursorLine != lastCursorLine {
+		if cursorLine >= visFirst && cursorLine <= visLast {
+			startLine, endLine = quantizedViewportWindow(visFirst, visLast)
+			return true, startLine, endLine, cursorLine
+		}
+		bucket := (cursorLine / 16) * 16
+		return true, max(0, bucket-16), bucket + 40, cursorLine
+	}
+	startLine, endLine = quantizedViewportWindow(visFirst, visLast)
+	return true, startLine, endLine, cursorLine
 }
 
 // BuildLivePreviewPane mounts the LivePreview mode editor pane under
@@ -118,18 +144,26 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		m.ConfigureEditorState(sess, dispatch)
 		st := sess.State
 		proj := m.Projector()
-		lineH := max(float32(20), m.Theme.Typography.CodeFontSize*1.5)
+		viewportSig := ui.NewSignal(livePreviewViewport{})
 		var (
-			hasPrevDecor   bool
-			lastCursorLine = -1
-			prevStyles     []editor.LineStyle
-			prevRepls      []editor.Replacement
-			prevBlocks     []editor.Block
+			hasPrevDecor    bool
+			lastCursorLine  = -1
+			curWinEnabled   bool
+			curWinStart     int
+			curWinEnd       int
+			lastPostedValid bool
+			lastPostedStart int
+			lastPostedEnd   int
+			prevStyles      []editor.LineStyle
+			prevRepls       []editor.Replacement
+			prevBlocks      []editor.Block
 		)
+		var alive atomic.Bool
+		alive.Store(true)
 
 		// WatchFunc keeps signal/bound writes in apply (outside owned reactive scope)
 		// while reactively tracking editor version, selections, asset revisions, and
-		// quantized viewport/caret windows for large documents.
+		// laid-out viewport/caret windows for large documents.
 		ui.WatchFunc(func() livePreviewWatchKey {
 			var assetRev uint64
 			if m.AssetRevSig != nil {
@@ -138,7 +172,8 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if m.FrameTickSig != nil {
 				_ = m.FrameTickSig.Get()
 			}
-			winOn, winStart, winEnd, cursorLine := livePreviewProjectionWindow(st, sess.BlockCount(), lineH, lastCursorLine, hasPrevDecor)
+			vp := viewportSig.Get()
+			winOn, winStart, winEnd, cursorLine := livePreviewProjectionWindow(st, sess.BlockCount(), vp, lastCursorLine, hasPrevDecor)
 			return livePreviewWatchKey{
 				ver:        st.Version(),
 				sels:       st.Selections(),
@@ -153,6 +188,9 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				return
 			}
 			lastCursorLine = v.cursorLine
+			curWinEnabled = v.winEnabled
+			curWinStart = v.winStart
+			curWinEnd = v.winEnd
 			hooks := m.LivePreviewRenderHooks(ctx, 760)
 			hooks.WindowEnabled = v.winEnabled
 			hooks.WindowStartLine = v.winStart
@@ -163,11 +201,11 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				st.SetLineStyles(res.LineStyles)
 				prevStyles = res.LineStyles
 			}
-			if !hasPrevDecor || v.assetRev != prev.assetRev || !sameEditorReplacements(prevRepls, res.Replacements) {
+			if !hasPrevDecor || v.ver != prev.ver || v.assetRev != prev.assetRev || !sameEditorReplacements(prevRepls, res.Replacements) {
 				st.SetReplacements(res.Replacements)
 				prevRepls = res.Replacements
 			}
-			if !hasPrevDecor || v.assetRev != prev.assetRev || !sameEditorBlocks(prevBlocks, res.Blocks) {
+			if !hasPrevDecor || v.ver != prev.ver || v.assetRev != prev.assetRev || !sameEditorBlocks(prevBlocks, res.Blocks) {
 				st.SetBlocks(res.Blocks)
 				prevBlocks = res.Blocks
 			}
@@ -239,6 +277,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		}, equalLivePreviewWatchKey)
 
 		ui.OnCleanup(func() {
+			alive.Store(false)
 			m.ClearPreviewBlockBounds()
 		})
 
@@ -282,6 +321,34 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				}
 
 				editor.View(st).
+					DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+						if !alive.Load() || sess.BlockCount() <= splitPerBlockThreshold || st.ViewportHeight() <= 0 {
+							return
+						}
+						first, last := st.VisibleLines()
+						if last <= first && st.ScrollY() == 0 {
+							return
+						}
+						need := !curWinEnabled ||
+							(first > 0 && curWinStart > 0 && first < curWinStart+4) ||
+							first < curWinStart ||
+							last > curWinEnd-4
+						if !need {
+							return
+						}
+						wantStart, wantEnd := quantizedViewportWindow(first, last)
+						if lastPostedValid && first >= lastPostedStart && last <= lastPostedEnd && wantStart == lastPostedStart && wantEnd == lastPostedEnd {
+							return
+						}
+						lastPostedValid = true
+						lastPostedStart = wantStart
+						lastPostedEnd = wantEnd
+						ctx.Post(func() {
+							if alive.Load() {
+								viewportSig.Set(livePreviewViewport{valid: true, first: first, last: last})
+							}
+						})
+					}).
 					Style(
 						style.Grow(1),
 						style.MinWidth(0),
