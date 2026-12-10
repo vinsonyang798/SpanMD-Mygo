@@ -45,7 +45,7 @@
 
 ## 4. `go-mermaid` 图表与缓存设计
 
-- **`go-mermaid@v0.1.6`（`internal/render/mermaid.go`）**：8/8 类合法图表（`flowchart` ASCII/CJK、`sequence_cjk`、`class`、`state_v2`、`er`、`gantt`、`pie`）+ YAML frontmatter 暗色/亮色矢量 SVG 全数通过 `ui.ParseSVG`（`unsup=[]`、`foreignObject=false`、`filter=false`）；`BenchmarkMermaid_FlowchartCJK` 实测 **中位数 `43.589 µs/op`（`27.4 KB / 420 allocs`）**；语法错误/空白输入安全返回 `DiagramArtifact{IsFallback: true}` 不崩。同样含 `<text>`，严禁走 `Icon()`。
+- **`go-mermaid@v0.1.6`（`internal/render/mermaid.go`）**：8/8 类合法图表（`flowchart` ASCII/CJK、`sequence_cjk`、`class`、`state_v2`、`er`、`gantt`、`pie`）+ YAML frontmatter 暗色/亮色矢量 SVG 全数通过 `ui.ParseSVG`（`unsup=[]`、`foreignObject=false`、`filter=false`）；`BenchmarkMermaid_FlowchartCJK` 实测 **中位数 `43.589 µs/op`（`27.4 KB / 420 allocs`）**；语法错误/空白输入安全返回 `DiagramArtifact{IsFallback: true}` 不崩。注：`er_diagram` 中 `0..N`/`contains` 标签在纵线上略有压线属上游 `go-mermaid@v0.1.6` 已知排版特征（可读无裁剪，v1 验收放行不做 workaround）。同样含 `<text>`，严禁走 `Icon()`。
 - **两级解耦缓存**：
   - `internal/render`（`byteLRU` + `EngineService`，公式默认上限 **512** 条、Mermaid 默认上限 **128** 条）：公式键为 `(sha256(latex), display, measureEpoch)`（仅 `MeasureText == nil || MeasureEpoch != 0` 入缓存；`MeasureEpoch == 0` 的临时闭包跳过缓存），Mermaid 键为 `(sha256(src), dark)`；底层使用连续切片 + int32 双向链索引、入池深拷贝、出池只读值拷贝，实测 `BenchmarkRender_CacheHit` **中位数 `394.0 ns/op` (`208 B/op, 1 allocs/op`)**；独立冷进程 `./scripts/verify-render-rss.sh`（5 次实测）冷启中位数 **`0.939 ms`**、全语料后 `VmRSS` **`11.15 MiB`**（限额 `<= 20 MiB`）。
   - `internal/ui` `RenderBridge`（`HandleCache`，建议上限 **256** 条）：按 `(hash, display, fgHex)` 隔离已着色的 GPU `*ui.SVG`，防止复用 `*ui.SVG` 覆写 `e.pictures` 与显存无界增长。
