@@ -950,12 +950,13 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	}
 	m.chrome.searchOpen = true
 	sess := m.activeSessionLocked()
+	var match doc.SearchMatch
+	hasMatch := false
 	if sess != nil && sess.Buffer != nil {
 		m.chrome.search.Update(sess.Buffer.Snapshot(), query, false)
-		if match, ok := m.chrome.search.Current(); ok {
-			m.Controller.SelectAndRefresh(match.Start, match.End)
-			m.Controller.ScrollToLine(match.Line)
-			m.syncBlocksFromCursorLocked(sess)
+		if cur, ok := m.chrome.search.Current(); ok {
+			match = cur
+			hasMatch = true
 		}
 	} else {
 		m.chrome.search.Clear()
@@ -964,6 +965,12 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	if hasMatch {
+		m.Controller.SelectAndRefresh(match.Start, match.End)
+		m.Controller.ScrollToLine(match.Line)
+		m.syncSignalsOnly()
+		return
+	}
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
@@ -973,16 +980,21 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 // SearchNext advances to the next match (wrapping) and selects it via EditorController.
 func (m *WorkspaceModel) SearchNext() {
 	m.mu.Lock()
-	if match, ok := m.chrome.search.Next(); ok {
-		m.Controller.SelectAndRefresh(match.Start, match.End)
-		m.Controller.ScrollToLine(match.Line)
-		if sess := m.activeSessionLocked(); sess != nil {
-			m.syncBlocksFromCursorLocked(sess)
-		}
+	var match doc.SearchMatch
+	hasMatch := false
+	if cur, ok := m.chrome.search.Next(); ok {
+		match = cur
+		hasMatch = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	if hasMatch {
+		m.Controller.SelectAndRefresh(match.Start, match.End)
+		m.Controller.ScrollToLine(match.Line)
+		m.syncSignalsOnly()
+		return
+	}
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
@@ -992,16 +1004,21 @@ func (m *WorkspaceModel) SearchNext() {
 // SearchPrev steps to the previous match (wrapping) and selects it via EditorController.
 func (m *WorkspaceModel) SearchPrev() {
 	m.mu.Lock()
-	if match, ok := m.chrome.search.Prev(); ok {
-		m.Controller.SelectAndRefresh(match.Start, match.End)
-		m.Controller.ScrollToLine(match.Line)
-		if sess := m.activeSessionLocked(); sess != nil {
-			m.syncBlocksFromCursorLocked(sess)
-		}
+	var match doc.SearchMatch
+	hasMatch := false
+	if cur, ok := m.chrome.search.Prev(); ok {
+		match = cur
+		hasMatch = true
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
+	if hasMatch {
+		m.Controller.SelectAndRefresh(match.Start, match.End)
+		m.Controller.ScrollToLine(match.Line)
+		m.syncSignalsOnly()
+		return
+	}
 	m.applySignals(sigSnap)
 	if titleCb != nil {
 		titleCb(title)
@@ -1036,19 +1053,14 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	}
 	h := sess.Outline[idx]
 	m.chrome.activeHeadingIdx = idx
-	m.Controller.MoveCaretAndRefresh(h.Start)
-	m.Controller.ScrollToLine(h.Line)
-	m.syncBlocksFromCursorLocked(sess)
 	mv := m.markdownView.Load()
-	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
-	m.applySignals(sigSnap)
+	m.Controller.MoveCaretAndRefresh(h.Start)
+	m.Controller.ScrollToLine(h.Line)
+	m.SyncFromEditor()
 	if mv != nil {
 		mv.ScrollToAnchor(h.AnchorID)
-	}
-	if titleCb != nil {
-		titleCb(title)
 	}
 	return nil
 }
@@ -1482,11 +1494,9 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 				return
 			}
 			applied := sess.ApplyEdit(start, end, nextText)
-			if applied {
-				m.Controller.Refresh()
-			}
 			m.mu.Unlock()
 			if applied {
+				m.Controller.Refresh()
 				m.SyncFromEditor()
 			}
 		},
@@ -1522,10 +1532,20 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 // SyncFromEditor synchronizes AST, active/sync block indices, reactive signals,
 // automation snapshot, and window title after an editor buffer or cursor change.
 func (m *WorkspaceModel) SyncFromEditor() {
+	m.syncEditorState(true)
+}
+
+func (m *WorkspaceModel) syncSignalsOnly() {
+	m.syncEditorState(false)
+}
+
+func (m *WorkspaceModel) syncEditorState(allowRecomputeSearch bool) {
 	m.mu.Lock()
 	if sess := m.activeSessionLocked(); sess != nil {
-		sess.SyncASTIfNeeded()
-		m.recomputeSearchLocked(sess)
+		astChanged := sess.SyncASTIfNeeded()
+		if allowRecomputeSearch && astChanged {
+			m.recomputeSearchLocked(sess)
+		}
 		m.syncBlocksFromCursorLocked(sess)
 	} else {
 		m.activeBlockIdx = nil
@@ -1651,11 +1671,9 @@ func (m *WorkspaceModel) formatInline(toggle func(s *doc.DocumentSession, start,
 	}
 	sel := sess.State.Selection()
 	ns, ne, changed := toggle(sess, sel.Start(), sel.End())
-	if changed {
-		m.Controller.SelectAndRefresh(ns, ne)
-	}
 	m.mu.Unlock()
 	if changed {
+		m.Controller.SelectAndRefresh(ns, ne)
 		m.SyncFromEditor()
 	}
 	return changed
@@ -1685,11 +1703,9 @@ func (m *WorkspaceModel) Undo() bool {
 		return false
 	}
 	ok := sess.Undo()
-	if ok {
-		m.Controller.Refresh()
-	}
 	m.mu.Unlock()
 	if ok {
+		m.Controller.Refresh()
 		m.SyncFromEditor()
 	}
 	return ok
@@ -1704,11 +1720,9 @@ func (m *WorkspaceModel) Redo() bool {
 		return false
 	}
 	ok := sess.Redo()
-	if ok {
-		m.Controller.Refresh()
-	}
 	m.mu.Unlock()
 	if ok {
+		m.Controller.Refresh()
 		m.SyncFromEditor()
 	}
 	return ok
@@ -1722,13 +1736,16 @@ func (m *WorkspaceModel) InsertText(text string) bool {
 		m.mu.Unlock()
 		return false
 	}
+	st := sess.State
+	buf := sess.Buffer
 	var beforeVer uint64
-	if sess.Buffer != nil {
-		beforeVer = sess.Buffer.Version()
+	if buf != nil {
+		beforeVer = buf.Version()
 	}
-	sess.State.Insert(text)
-	changed := sess.Buffer != nil && sess.Buffer.Version() != beforeVer
 	m.mu.Unlock()
+
+	st.Insert(text)
+	changed := buf != nil && buf.Version() != beforeVer
 	if changed || text != "" {
 		m.SyncFromEditor()
 	}
@@ -1744,15 +1761,10 @@ func (m *WorkspaceModel) SetCursorByte(off int) bool {
 		return false
 	}
 	clamped := sess.ClampByte(off)
-	m.Controller.MoveCaretAndRefresh(clamped)
-	m.syncBlocksFromCursorLocked(sess)
-	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
-	m.applySignals(sigSnap)
-	if titleCb != nil {
-		titleCb(title)
-	}
+	m.Controller.MoveCaretAndRefresh(clamped)
+	m.SyncFromEditor()
 	return true
 }
 
@@ -1766,15 +1778,10 @@ func (m *WorkspaceModel) SelectByteRange(start, end int) bool {
 	}
 	s := sess.ClampByte(start)
 	e := sess.ClampByte(end)
-	m.Controller.SelectAndRefresh(s, e)
-	m.syncBlocksFromCursorLocked(sess)
-	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
-	m.applySignals(sigSnap)
-	if titleCb != nil {
-		titleCb(title)
-	}
+	m.Controller.SelectAndRefresh(s, e)
+	m.SyncFromEditor()
 	return true
 }
 
@@ -1793,17 +1800,24 @@ func (m *WorkspaceModel) ActivateBlock(idx int) error {
 		m.mu.Unlock()
 		return fmt.Errorf("block index %d out of range (len=%d)", idx, n)
 	}
+	line := sess.LineForBlockIndex(idx)
+	m.mu.Unlock()
+
 	m.Controller.MoveCaretAndRefresh(targetByte)
-	m.Controller.ScrollToLine(sess.LineForBlockIndex(idx))
-	switch sess.Mode {
-	case doc.ModeLivePreview:
-		m.activeBlockIdx = intPtr(idx)
-	case doc.ModeSplit:
-		m.activeBlockIdx = nil
-		m.previewSyncBlock = intPtr(idx)
-	default:
-		m.activeBlockIdx = nil
-		m.previewSyncBlock = nil
+	m.Controller.ScrollToLine(line)
+
+	m.mu.Lock()
+	if cur := m.activeSessionLocked(); cur == sess {
+		switch sess.Mode {
+		case doc.ModeLivePreview:
+			m.activeBlockIdx = intPtr(idx)
+		case doc.ModeSplit:
+			m.activeBlockIdx = nil
+			m.previewSyncBlock = intPtr(idx)
+		default:
+			m.activeBlockIdx = nil
+			m.previewSyncBlock = nil
+		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -1847,15 +1861,18 @@ func (m *WorkspaceModel) CommitIME(text string) bool {
 		}
 		return false
 	}
+	st := sess.State
+	buf := sess.Buffer
 	var beforeVer uint64
-	if sess.Buffer != nil {
-		beforeVer = sess.Buffer.Version()
+	if buf != nil {
+		beforeVer = buf.Version()
 	}
-	if text != "" {
-		sess.State.Insert(text)
-	}
-	changed := sess.Buffer != nil && sess.Buffer.Version() != beforeVer
 	m.mu.Unlock()
+
+	if text != "" {
+		st.Insert(text)
+	}
+	changed := buf != nil && buf.Version() != beforeVer
 	m.SyncFromEditor()
 	return changed
 }
