@@ -164,13 +164,16 @@ type livePreviewViewport struct {
 }
 
 type livePreviewWatchKey struct {
-	ver        uint64
-	sels       []editor.Selection
-	assetRev   uint64
-	winEnabled bool
-	winStart   int
-	winEnd     int
-	cursorLine int
+	ver             uint64
+	sels            []editor.Selection
+	assetRev        uint64
+	winEnabled      bool
+	winStart        int
+	winEnd          int
+	cursorLine      int
+	tableAct        doc.TableCellRef
+	tableSourceTick uint64
+	modelToggleSeq  uint64
 }
 
 func equalLivePreviewWatchKey(a, b livePreviewWatchKey) bool {
@@ -179,6 +182,9 @@ func equalLivePreviewWatchKey(a, b livePreviewWatchKey) bool {
 		a.winEnabled == b.winEnabled &&
 		a.winStart == b.winStart &&
 		a.winEnd == b.winEnd &&
+		a.tableAct == b.tableAct &&
+		a.tableSourceTick == b.tableSourceTick &&
+		a.modelToggleSeq == b.modelToggleSeq &&
 		slices.Equal(a.sels, b.sels)
 }
 
@@ -311,10 +317,68 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			needsPostLayoutBounds bool
 			lastBoundsFP          livePreviewBoundsFP
 			boundsPostPending     bool
+			tableSourceActive     bool
+			tableSourceLine       = -1
+			tableSourceTickSig    = ui.NewSignal[uint64](0)
+			lastModelToggleSeq    uint64
 		)
+		if m.TableSourceToggleSig != nil {
+			lastModelToggleSeq = m.TableSourceToggleSig.Peek()
+		}
 		var alive atomic.Bool
 		alive.Store(true)
 		outlineSync := newEditorOutlineScrollSync(m)
+
+		var tableCtrl *doc.TableEditController
+		toggleTableSource := func(tableLine int, curCursorLine int) {
+			if tableSourceActive && tableSourceLine == tableLine {
+				tableSourceActive = false
+				tableSourceLine = -1
+				return
+			}
+			tableSourceActive = true
+			tableSourceLine = tableLine
+			tableCtrl.ClearActiveCell()
+			tStart, tEnd, ok := doc.TableLineRangeAt(sess, tableLine)
+			if curCursorLine < 0 || !ok || curCursorLine < tStart || curCursorLine > tEnd {
+				off := doc.SessionLineStartByte(sess, tableLine)
+				if ok && tEnd > tStart {
+					off = doc.SessionLineStartByte(sess, min(tStart+1, tEnd))
+				}
+				m.Controller.SelectAndRefresh(off, off)
+			}
+			ctx.Post(func() {
+				if alive.Load() && edEl.Valid() {
+					edEl.Focus()
+				}
+			})
+		}
+
+		tableCtrl = doc.NewTableEditController(doc.TableEditCallbacks{
+			ApplyCellEdit: m.ApplyTableCellEdit,
+			SyncCaretByte: func(off int) {
+				off = sess.ClampByte(off)
+				m.Controller.SelectAndRefresh(off, off)
+				m.SyncFromEditor()
+			},
+			FocusEditorAt: func(off int) {
+				off = sess.ClampByte(off)
+				m.Controller.SelectAndRefresh(off, off)
+				m.SyncFromEditor()
+				ctx.Post(func() {
+					if alive.Load() && edEl.Valid() {
+						edEl.Focus()
+					}
+				})
+			},
+			ToggleSourceAt: func(tableLine int) {
+				toggleTableSource(tableLine, -1)
+				tableSourceTickSig.Set(tableSourceTickSig.Peek() + 1)
+				st.Refresh()
+			},
+			Undo: m.Undo,
+			Redo: m.Redo,
+		})
 
 		// WatchFunc keeps signal/bound writes in apply (outside owned reactive scope)
 		// while reactively tracking editor version, selections, asset revisions, and
@@ -327,20 +391,46 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if m.FrameTickSig != nil {
 				_ = m.FrameTickSig.Get()
 			}
+			var modelToggleSeq uint64
+			if m.TableSourceToggleSig != nil {
+				modelToggleSeq = m.TableSourceToggleSig.Get()
+			}
 			vp := viewportSig.Get()
 			winOn, winStart, winEnd, cursorLine := livePreviewProjectionWindow(st, sess.BlockCount(), vp, lastCursorLine, hasPrevDecor)
 			return livePreviewWatchKey{
-				ver:        st.Version(),
-				sels:       st.Selections(),
-				assetRev:   assetRev,
-				winEnabled: winOn,
-				winStart:   winStart,
-				winEnd:     winEnd,
-				cursorLine: cursorLine,
+				ver:             st.Version(),
+				sels:            st.Selections(),
+				assetRev:        assetRev,
+				winEnabled:      winOn,
+				winStart:        winStart,
+				winEnd:          winEnd,
+				cursorLine:      cursorLine,
+				tableAct:        tableCtrl.ActiveSig.Get(),
+				tableSourceTick: tableSourceTickSig.Get(),
+				modelToggleSeq:  modelToggleSeq,
 			}
 		}, func(v, prev livePreviewWatchKey) {
 			if proj == nil {
 				return
+			}
+			if v.modelToggleSeq != lastModelToggleSeq {
+				lastModelToggleSeq = v.modelToggleSeq
+				targetLine := tableCtrl.ActiveTableLine()
+				if targetLine < 0 {
+					if tStart, _, ok := doc.TableLineRangeAt(sess, v.cursorLine); ok {
+						targetLine = tStart
+					}
+				}
+				if targetLine >= 0 {
+					toggleTableSource(targetLine, v.cursorLine)
+				}
+			}
+			if tableSourceActive && tableSourceLine >= 0 {
+				tStart, tEnd, ok := doc.TableLineRangeAt(sess, tableSourceLine)
+				if !ok || v.cursorLine < tStart || v.cursorLine > tEnd {
+					tableSourceActive = false
+					tableSourceLine = -1
+				}
 			}
 			lastCursorLine = v.cursorLine
 			curWinEnabled = v.winEnabled
@@ -350,7 +440,10 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			hooks.WindowEnabled = v.winEnabled
 			hooks.WindowStartLine = v.winStart
 			hooks.WindowEndLine = v.winEnd
-			res := proj.Project(sess, v.sels, hooks)
+			hooks.TableEditor = tableCtrl
+			hooks.TableSourceActive = tableSourceActive
+			hooks.TableSourceLine = tableSourceLine
+			res := proj.Project(sess, st.Selections(), hooks)
 			st.LineBackgrounds = res.LineBackgrounds
 			if !hasPrevDecor || !sameLineStyles(prevStyles, res.LineStyles) {
 				st.SetLineStyles(res.LineStyles)
@@ -360,7 +453,13 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				st.SetReplacements(res.Replacements)
 				prevRepls = res.Replacements
 			}
-			if !hasPrevDecor || v.ver != prev.ver || v.assetRev != prev.assetRev || !sameEditorBlocks(prevBlocks, res.Blocks) {
+			keepMountedTable := tableCtrl.ActiveTableLine() >= 0 &&
+				!tableSourceActive &&
+				hasPrevDecor &&
+				v.assetRev == prev.assetRev &&
+				sameEditorBlocks(prevBlocks, res.Blocks) &&
+				(v.ver == tableCtrl.LastOwnEditVer || tableCtrl.LastSyncPreservedStructure())
+			if !keepMountedTable && (!hasPrevDecor || v.ver != prev.ver || v.assetRev != prev.assetRev || !sameEditorBlocks(prevBlocks, res.Blocks)) {
 				st.SetBlocks(res.Blocks)
 				prevBlocks = res.Blocks
 			}
@@ -384,6 +483,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 
 		ui.OnCleanup(func() {
 			alive.Store(false)
+			tableCtrl.ClearActiveCell()
 			outlineSync.Stop()
 			m.ClearPreviewBlockBounds()
 		})

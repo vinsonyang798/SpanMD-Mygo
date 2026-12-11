@@ -130,6 +130,7 @@ hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', windo
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除 Hyprland 隐藏工作区 VSync `idle` 节流 |
 | `render.metrics` | （仅 `spmdctl action` / `Dispatch`） | 同左 | 全局（只读） | 返回 JSON：`bridge_stats`（LRU 水位/命中/淘汰）、`render_metrics`（Tier 0–3 统计与 Plan B 比率）、`engine_stats` 与 Go `runtime` 内存读数 |
 | `editor.{undo,redo,bold,italic,inline_code,cut,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+X`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+X` 经 `ClipboardWriter` 剪切；`Ctrl+V` 检出 PNG 优先落盘 `./assets/` 并渲染（`SearchBar` 保留原生文本剪切/粘贴） |
+| `editor.toggle_table_source` | `Ctrl+Shift+T`（或双击表头分隔条）；表内导航 `Tab`/`Shift+Tab`/`Enter`/`Shift+Enter`/`Up`/`Down`/`Esc` | `Cmd+Shift+T`（导航键同左） | `EditorCanvas` / `LivePreview` 表格单元格 | 在 `LivePreview` 保持渲染态点击单格就地编辑（保留对齐行、行尾与 `\|` 转义）；`Ctrl+Shift+T` 或双击表头底边切换原始 Markdown 源码，光标离开表格自动折回 |
 | `editor.paste_image_b64:<b64>` | （仅 `spmdctl action` / `Dispatch`） | 同左 | IPC | 免剪贴板注入 base64 PNG 落盘并插入段落隔离图片链接（L3 自动验证用） |
 
 > **全局挂载约束**：全局快捷键必须挂载于 Window / 应用菜单栏（Menu Shortcuts），防止 `ui.Dynamic` 切换视图销毁获焦控件后丢失快捷键响应。

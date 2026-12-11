@@ -44,6 +44,7 @@ const (
 	ActionEditorSave                 = "editor.save"
 	ActionEditorUndo                 = "editor.undo"
 	ActionEditorRedo                 = "editor.redo"
+	ActionToggleTableSource          = "editor.toggle_table_source"
 	ActionEditorBold                 = "editor.bold"
 	ActionEditorItalic               = "editor.italic"
 	ActionEditorCode                 = "editor.inline_code"
@@ -216,4 +217,5 @@ func RegisterRootShortcutsWithScope(dispatch func(action string), isEditable fun
 	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, fire(ActionTabsPrev))
 	ui.Shortcut(ui.Cmd, ui.KeyW, fire(ActionTabsClose))
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, fire(ActionToggleSplitPane))
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, fireEditable(ActionToggleTableSource))
 }

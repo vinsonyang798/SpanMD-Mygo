@@ -171,7 +171,8 @@ type WorkspaceModel struct {
 	OpenPathOpenSig      *ui.Signal[bool]
 	OpenPathValueSig     *ui.Signal[string]
 	OpenPathFocusTickSig *ui.Signal[uint64]
-	TreeSig             *ui.Signal[[]SidebarRow]
+	TableSourceToggleSig *ui.Signal[uint64]
+	TreeSig              *ui.Signal[[]SidebarRow]
 	OutlineSig          *ui.Signal[[]doc.HeadingItem]
 	ActiveHeadingIdxSig *ui.Signal[int]
 	TabsSig             *ui.Signal[[]TabItem]
@@ -288,6 +289,7 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		OpenPathOpenSig:      ui.NewSignal(false),
 		OpenPathValueSig:     ui.NewSignal(""),
 		OpenPathFocusTickSig: ui.NewSignal[uint64](0),
+		TableSourceToggleSig: ui.NewSignal[uint64](0),
 		TreeSig:             ui.NewSignalFunc[[]SidebarRow](nil, slices.Equal),
 		OutlineSig:          ui.NewSignalFunc[[]doc.HeadingItem](nil, slices.Equal),
 		ActiveHeadingIdxSig: ui.NewSignal(-1),
@@ -2022,6 +2024,24 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 	return "", false
 }
 
+// ApplyTableCellEdit updates one cell inside the rendered GFM table at tableLine
+// while keeping AST/line endings/alignment delimiter row intact.
+func (m *WorkspaceModel) ApplyTableCellEdit(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return 0, 0, false
+	}
+	ver, caretByte, applied := doc.ApplyTableCellEdit(sess, tableLine, rowIdx, colIdx, newRaw)
+	m.mu.Unlock()
+	if applied {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ver, caretByte, applied
+}
+
 // LivePreviewRenderHooks builds doc.RenderHooks wired to RenderBridge and WorkspaceModel edits.
 func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx float32) doc.RenderHooks {
 	if tableWidthPx <= 0 {
@@ -3486,6 +3506,16 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"dirty":      snap.Dirty,
 			"can_undo":   snap.CanUndo,
 			"can_redo":   snap.CanRedo,
+		}, nil
+
+	case trimmed == ActionToggleTableSource:
+		if m.TableSourceToggleSig != nil {
+			m.TableSourceToggleSig.Set(m.TableSourceToggleSig.Peek() + 1)
+		}
+		m.Controller.Refresh()
+		return map[string]any{
+			"dispatched": trimmed,
+			"toggled":    true,
 		}, nil
 
 	case trimmed == ActionEditorBold:
