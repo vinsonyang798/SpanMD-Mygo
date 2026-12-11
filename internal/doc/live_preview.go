@@ -18,10 +18,13 @@ type RenderHooks struct {
 	CodeFontFamily   string
 	TableWidthPx     float32
 	Dark             bool
-	WindowEnabled    bool
-	WindowStartLine  int
-	WindowEndLine    int
-	OnToggleTask     func(start, end int, nextText string)
+	WindowEnabled     bool
+	WindowStartLine   int
+	WindowEndLine     int
+	TableSourceActive bool
+	TableSourceLine   int
+	TableEditor       *TableEditController
+	OnToggleTask      func(start, end int, nextText string)
 	RenderTable      func(doc *parser.Document, tableIdx int) ui.Element
 	RenderMath       func(tex string)
 	RenderMermaid    func(src string)
@@ -280,11 +283,20 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 			if !inLineWindow(winOn, winStart, winEnd, l0, l1) {
 				return
 			}
-			if !isRangeTouched(touched, l0, l1) {
+			showRawSource := false
+			if hooks.TableEditor != nil {
+				showRawSource = hooks.TableSourceActive && hooks.TableSourceLine == l0 && isRangeTouched(touched, l0, l1)
+			} else {
+				showRawSource = isRangeTouched(touched, l0, l1)
+			}
+			if !showRawSource {
 				if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
 					tableSnap, snapOK := ExtractTableSnapshot(s.AST, i, tableWidth)
 					if !snapOK {
 						return
+					}
+					if hooks.TableEditor != nil {
+						hooks.TableEditor.SyncSnapshot(tableSnap, s.Buffer.Version())
 					}
 					var tableDoc *parser.Document
 					localTableIdx := 0
@@ -299,18 +311,24 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 						}
 					}
 					renderTable := hooks.RenderTable
+					tableCtrl := hooks.TableEditor
 					dark := hooks.Dark
 					res.Replacements = append(res.Replacements, editor.Replacement{
 						Start: repStart,
 						End:   repEnd,
 					})
 					res.Blocks = append(res.Blocks, editor.Block{
-						Line:   l0,
-						Height: float32(max(len(tableSnap.Rows), 2)) * 30,
-						Label:  "Table",
+						Line:        l0,
+						Height:      float32(max(len(tableSnap.Rows), 2)) * 30,
+						Interactive: tableCtrl != nil,
+						Label:       "Table",
 						Content: func(e ui.Element, _ editor.Block) {
 							if renderTable != nil && localTableIdx > 0 {
 								e.Children(func() { renderTable(tableDoc, localTableIdx) })
+								return
+							}
+							if tableCtrl != nil {
+								BuildInteractiveTableBlock(e, tableCtrl, tableSnap, dark)
 								return
 							}
 							BuildFixedWidthTableSnapshot(e, tableSnap, dark)

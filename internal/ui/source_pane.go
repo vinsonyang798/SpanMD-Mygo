@@ -85,11 +85,6 @@ func (s *editorOutlineScrollSync) Observe(ctx *ui.Context, m *WorkspaceModel, st
 	}
 }
 
-type sourceEditorSyncKey struct {
-	version    uint64
-	selections []editor.Selection
-}
-
 // BuildSourcePane mounts the editable Source mode pane under
 // automation.SemanticEditorSourcePane, clearing any LivePreview decorations and
 // syncing editor buffer/selection changes back to WorkspaceModel.
@@ -152,15 +147,24 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 				m.ClearPreviewBlockBounds()
 				m.ConfigureEditorState(sess, dispatch)
 
-				ui.WatchFunc(func() sourceEditorSyncKey {
-					return sourceEditorSyncKey{
-						version:    st.Version(),
-						selections: st.Selections(),
+				var (
+					lastSyncVer  uint64
+					lastSyncSels []editor.Selection
+					hasSyncKey   bool
+					syncRev      uint64
+				)
+				ui.Watch(func() uint64 {
+					ver := st.Version()
+					sels := st.Selections()
+					if !hasSyncKey || ver != lastSyncVer || !slices.Equal(sels, lastSyncSels) {
+						lastSyncVer = ver
+						lastSyncSels = sels
+						hasSyncKey = true
+						syncRev++
 					}
-				}, func(_, _ sourceEditorSyncKey) {
+					return syncRev
+				}, func(_, _ uint64) {
 					m.SyncFromEditor()
-				}, func(a, b sourceEditorSyncKey) bool {
-					return a.version == b.version && slices.Equal(a.selections, b.selections)
 				})
 
 				ui.Show(func() bool {

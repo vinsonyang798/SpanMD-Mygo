@@ -1,6 +1,10 @@
 package ui
 
 import (
+	"math"
+	"strconv"
+	"strings"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -8,15 +12,12 @@ import (
 	"spanmd/internal/automation"
 )
 
-type readPaneKey struct {
-	path     string
-	assetRev uint64
-	large    bool
-}
-
-type readScrollPos struct {
-	y    float32
-	maxY float32
+func formatPreviewPaneKey(path string, assetRev uint64, large bool) string {
+	prefix := "0|"
+	if large {
+		prefix = "1|"
+	}
+	return prefix + strconv.FormatUint(assetRev, 16) + "|" + path
 }
 
 func watchReadScrollOutline(m *WorkspaceModel, onScroll func(y, maxY float32)) {
@@ -24,17 +25,19 @@ func watchReadScrollOutline(m *WorkspaceModel, onScroll func(y, maxY float32)) {
 		return
 	}
 	lastJumpSeq := m.OutlineJumpSeq()
-	ui.Watch(func() readScrollPos {
-		return readScrollPos{y: m.ReadScroll.Y(), maxY: m.ReadScroll.MaxY()}
-	}, func(cur, prev readScrollPos) {
-		if cur == prev && cur.y == 0 {
+	ui.Watch(func() uint64 {
+		return uint64(math.Float32bits(m.ReadScroll.Y()))<<32 | uint64(math.Float32bits(m.ReadScroll.MaxY()))
+	}, func(cur, prev uint64) {
+		y := math.Float32frombits(uint32(cur >> 32))
+		maxY := math.Float32frombits(uint32(cur))
+		if cur == prev && y == 0 {
 			return
 		}
 		if seq := m.OutlineJumpSeq(); seq != lastJumpSeq {
 			lastJumpSeq = seq
 			return
 		}
-		onScroll(cur.y, cur.maxY)
+		onScroll(y, maxY)
 	})
 }
 
@@ -63,21 +66,17 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 			style.Overflow(style.Clip),
 			style.Background(th.CanvasBg),
 		).Children(func() {
-		ui.DynamicOn(func() readPaneKey {
+		ui.DynamicOn(func() string {
 			large := false
 			if m.LargeDocSig != nil {
 				large = m.LargeDocSig.Get()
 			} else if sess := m.ActiveSession(); sess != nil {
 				large = sess.BlockCount() > splitPerBlockThreshold
 			}
-			return readPaneKey{
-				path:     m.DocPathSig.Get(),
-				assetRev: m.AssetRevSig.Get(),
-				large:    large,
-			}
-		}, func(k readPaneKey) {
+			return formatPreviewPaneKey(m.DocPathSig.Get(), m.AssetRevSig.Get(), large)
+		}, func(k string) {
 			mdOpts := m.Bridge.MarkdownOptions(ctx)
-			if k.large {
+			if strings.HasPrefix(k, "1|") {
 				m.SetMarkdownView(nil)
 				blockOpts := mdOpts
 				if blockOpts == nil {

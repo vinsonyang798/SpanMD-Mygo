@@ -3,7 +3,6 @@ package automation
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -132,6 +132,15 @@ func (r *Registry) ReplaceBounds(records []ElementRecord) uint64 {
 	return r.snapshot.FrameSeq
 }
 
+func sortElementRecords(out []ElementRecord) {
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SemanticID != out[j].SemanticID {
+			return out[i].SemanticID < out[j].SemanticID
+		}
+		return out[i].Role < out[j].Role
+	})
+}
+
 // ListBounds returns a sorted slice of all published ElementRecords (never nil).
 func (r *Registry) ListBounds() []ElementRecord {
 	r.mu.RLock()
@@ -140,9 +149,7 @@ func (r *Registry) ListBounds() []ElementRecord {
 	for _, rec := range r.publishedBounds {
 		out = append(out, rec)
 	}
-	slices.SortFunc(out, func(a, b ElementRecord) int {
-		return cmp.Compare(a.SemanticID, b.SemanticID)
-	})
+	sortElementRecords(out)
 	return out
 }
 
@@ -365,9 +372,7 @@ func (b *Bridge) mergedBounds(ctx context.Context) ([]ElementRecord, error) {
 	for _, rec := range merged {
 		out = append(out, rec)
 	}
-	slices.SortFunc(out, func(a, b ElementRecord) int {
-		return cmp.Compare(a.SemanticID, b.SemanticID)
-	})
+	sortElementRecords(out)
 	return out, nil
 }
 

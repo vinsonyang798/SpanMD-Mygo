@@ -10,12 +10,6 @@ import (
 	"spanmd/internal/automation"
 )
 
-type outlineRowItem struct {
-	Index int
-	Level int
-	Title string
-}
-
 // BuildOutlinePanel mounts the document heading outline drawer under SemanticWorkspaceOutline.
 // Visibility is controlled reactively by m.OutlineOpenSig via ui.Show.
 func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
@@ -108,30 +102,30 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 				ui.Show(func() bool {
 					return m.OutlineSig != nil && len(m.OutlineSig.Get()) > 0
 				}, func() {
-					listEl := ui.List(func() []outlineRowItem {
+					listEl := ui.List(func() []previewBlockItem {
 						if m.OutlineSig == nil {
 							return nil
 						}
 						items := m.OutlineSig.Get()
-						out := make([]outlineRowItem, 0, len(items))
+						out := make([]previewBlockItem, 0, len(items))
 						for i, h := range items {
 							title := strings.TrimSpace(h.Title)
 							if title == "" {
 								title = "(untitled)"
 							}
-							out = append(out, outlineRowItem{
+							out = append(out, previewBlockItem{
 								Index: i,
 								Level: h.Level,
-								Title: title,
+								Text:  title,
 							})
 						}
 						return out
-					}, func(it outlineRowItem) int {
+					}, func(it previewBlockItem) int {
 						return it.Index
-					}, func(it outlineRowItem, _ ui.ListRow) {
+					}, func(it previewBlockItem, _ ui.ListRow) {
 						idx := it.Index
 						leftPad := float32(10 + max(0, it.Level-1)*12)
-						title := it.Title
+						title := it.Text
 
 						ui.ButtonBase().
 							Key(fmt.Sprintf("workspace.outline.item.%d", idx)).
