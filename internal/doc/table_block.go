@@ -149,7 +149,7 @@ func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float
 	src := doc.Source()
 	srcLen := len(src)
 	tStart := max(0, min(tableBlock.Start, srcLen))
-	tEnd := max(tStart, min(tableBlock.End, srcLen))
+	tEnd := tableEndInSource(src, tStart, tableBlock.End)
 	endProbe := tStart
 	if tEnd > tStart {
 		endProbe = tEnd - 1
@@ -188,6 +188,10 @@ func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float
 	}
 	if len(allRows) == 0 {
 		return TableSnapshot{}, false
+	}
+	if lastLineEnd := allRows[len(allRows)-1].LineEnd; lastLineEnd > tEnd {
+		tEnd = lastLineEnd
+		endLine = max(endLine, strings.Count(src[:max(tStart, tEnd-1)], "\n"))
 	}
 
 	var headers []string
@@ -446,21 +450,25 @@ var inactiveTableCell = TableCellRef{TableLine: -1, Row: -1, Col: -1}
 
 // TableEditCallbacks wires doc-layer interactive table widgets to editor state and workspace actions.
 type TableEditCallbacks struct {
-	ApplyCellEdit  func(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool)
-	SyncCaretByte  func(off int)
-	FocusEditorAt  func(off int)
-	ToggleSourceAt func(tableLine int)
-	Undo           func() bool
-	Redo           func() bool
+	ApplyCellEdit            func(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool)
+	AppendRowAt              func(tableLine int) (uint64, int, bool)
+	DeleteTrailingEmptyRowAt func(tableLine int) (uint64, int, bool)
+	ExitBelowTable           func(tableLine int) (int, bool)
+	SyncCaretByte            func(off int)
+	FocusEditorAt            func(off int)
+	ToggleSourceAt           func(tableLine int)
+	Undo                     func() bool
+	Redo                     func() bool
 }
 
 type mountedTableState struct {
-	snap            TableSnapshot
-	snapVer         *ui.Signal[uint64]
-	draftSig        *ui.Signal[string]
-	activeArea      *ui.TextAreaElement
-	pendingCaret    int
-	pendingFocusSeq uint64
+	snap              TableSnapshot
+	snapVer           *ui.Signal[uint64]
+	draftSig          *ui.Signal[string]
+	activeArea        *ui.TextAreaElement
+	pendingCaret      int
+	pendingFocusSeq   uint64
+	lastSyncPreserved bool
 }
 
 // TableEditController coordinates mounted interactive table state and draft synchronization
@@ -512,9 +520,18 @@ func (c *TableEditController) ActiveCellDraft() string {
 	return mt.draftSig.Peek()
 }
 
-// LastSyncPreservedStructure reports whether the latest SyncSnapshot preserved row/column counts.
+// LastSyncPreservedStructure reports whether the latest SyncSnapshot preserved row/column counts
+// for the active table (or the latest synced table when inactive).
 func (c *TableEditController) LastSyncPreservedStructure() bool {
-	return c != nil && c.lastSyncPreserved
+	if c == nil {
+		return false
+	}
+	if act := c.ActiveSig.Peek(); act.TableLine >= 0 {
+		if mt, ok := c.mounted[act.TableLine]; ok {
+			return mt.lastSyncPreserved
+		}
+	}
+	return c.lastSyncPreserved
 }
 
 // ClearActiveCell deactivates any focused table cell without modifying document content.
@@ -575,18 +592,22 @@ func (c *TableEditController) SyncSnapshot(snap TableSnapshot, bufVer uint64) {
 	mt, existed := c.mounted[snap.StartLine]
 	if !existed {
 		mt = c.ensureMounted(snap)
-		c.lastSyncPreserved = true
+		mt.lastSyncPreserved = true
 	} else {
 		old := mt.snap
-		c.lastSyncPreserved = len(old.Rows) == len(snap.Rows) && len(old.ColWidths) == len(snap.ColWidths)
+		mt.lastSyncPreserved = len(old.Rows) == len(snap.Rows) && len(old.ColWidths) == len(snap.ColWidths)
 		mt.snap = snap
 		mt.snapVer.Set(mt.snapVer.Peek() + 1)
 	}
+	c.lastSyncPreserved = mt.lastSyncPreserved
 
 	act := c.ActiveSig.Peek()
 	if act.TableLine == snap.StartLine && bufVer != c.LastOwnEditVer {
 		if act.Row < 0 || act.Row >= len(snap.Rows) || act.Col < 0 || act.Col >= len(snap.ColWidths) {
 			c.ClearActiveCell()
+			return
+		}
+		if mt.activeArea != nil && mt.activeArea.Valid() && mt.activeArea.Composing() {
 			return
 		}
 		nextDraft := tableCellRawOrPlain(snap, act.Row, act.Col)
@@ -657,7 +678,26 @@ func (c *TableEditController) moveCell(mt *mountedTableState, tableLine, rowIdx,
 	c.activateCell(mt, tableLine, nr, nc, -1)
 }
 
-func (c *TableEditController) handleCellTextKey(k ui.TextKey, mt *mountedTableState, tableLine, rowIdx, colIdx int) bool {
+func isTableRowEmpty(r TableRowSnapshot) bool {
+	cells := r.RawCells
+	if len(cells) == 0 {
+		cells = r.Cells
+	}
+	for _, c := range cells {
+		if strings.TrimSpace(c) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func flattenCellPaste(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.ReplaceAll(s, "\n", " ")
+}
+
+func (c *TableEditController) handleCellTextKey(k ui.TextKey, mt *mountedTableState, tableLine, rowIdx, colIdx int, canMoveRowUp, canMoveRowDown bool) bool {
 	switch {
 	case k.Key == ui.KeyTab && k.Mods == 0:
 		c.moveCell(mt, tableLine, rowIdx, colIdx, 0, 1, true)
@@ -666,15 +706,56 @@ func (c *TableEditController) handleCellTextKey(k ui.TextKey, mt *mountedTableSt
 		c.moveCell(mt, tableLine, rowIdx, colIdx, 0, -1, true)
 		return true
 	case k.Key == ui.KeyEnter && k.Mods == 0:
+		snap := mt.snap
+		if rowIdx == len(snap.Rows)-1 && len(snap.Rows) > 0 {
+			last := snap.Rows[rowIdx]
+			if !last.Header && isTableRowEmpty(last) && strings.TrimSpace(mt.draftSig.Peek()) == "" && c.cb.DeleteTrailingEmptyRowAt != nil {
+				if ver, focusByte, ok := c.cb.DeleteTrailingEmptyRowAt(tableLine); ok {
+					c.LastOwnEditVer = ver
+					c.ClearActiveCell()
+					if c.cb.FocusEditorAt != nil {
+						c.cb.FocusEditorAt(focusByte)
+					}
+					return true
+				}
+			}
+			if c.cb.AppendRowAt != nil {
+				if ver, newRow, ok := c.cb.AppendRowAt(tableLine); ok {
+					c.LastOwnEditVer = ver
+					mt.pendingCaret = 0
+					mt.pendingFocusSeq = c.focusSeq.Add(1)
+					c.suppressOnChange = true
+					mt.draftSig.Set("")
+					c.suppressOnChange = false
+					c.ActiveSig.Set(TableCellRef{TableLine: tableLine, Row: newRow, Col: 0})
+					return true
+				}
+			}
+		}
 		c.moveCell(mt, tableLine, rowIdx, colIdx, 1, 0, false)
 		return true
 	case k.Key == ui.KeyEnter && k.Mods == ui.Shift:
 		c.moveCell(mt, tableLine, rowIdx, colIdx, -1, 0, false)
 		return true
 	case k.Key == ui.KeyDown && k.Mods == 0:
+		if !canMoveRowDown {
+			return false
+		}
+		if rowIdx >= len(mt.snap.Rows)-1 && c.cb.ExitBelowTable != nil {
+			if focusByte, ok := c.cb.ExitBelowTable(tableLine); ok {
+				c.ClearActiveCell()
+				if c.cb.FocusEditorAt != nil {
+					c.cb.FocusEditorAt(focusByte)
+				}
+				return true
+			}
+		}
 		c.moveCell(mt, tableLine, rowIdx, colIdx, 1, 0, false)
 		return true
 	case k.Key == ui.KeyUp && k.Mods == 0:
+		if !canMoveRowUp {
+			return false
+		}
 		c.moveCell(mt, tableLine, rowIdx, colIdx, -1, 0, false)
 		return true
 	case k.Key == ui.KeyEscape && k.Mods == 0:
@@ -855,7 +936,7 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 								})
 
 								area.OnChange(func() {
-									if ctrl.suppressOnChange || ctrl.cb.ApplyCellEdit == nil {
+									if ctrl.suppressOnChange || area.Composing() || ctrl.cb.ApplyCellEdit == nil {
 										return
 									}
 									ver, caretByte, ok := ctrl.cb.ApplyCellEdit(tableLine, rIdx, cIdx, mt.draftSig.Peek())
@@ -867,8 +948,31 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 									}
 								})
 
+								area.OnPaste(func(text string) bool {
+									if !strings.ContainsAny(text, "\r\n") {
+										return false
+									}
+									flat := flattenCellPaste(text)
+									s, e := area.TextSelection()
+									area.ReplaceText(s, e, flat)
+									return true
+								})
+
 								area.OnTextKey(func(k ui.TextKey) bool {
-									return ctrl.handleCellTextKey(k, mt, tableLine, rIdx, cIdx)
+									canUp, canDown := true, true
+									if (k.Key == ui.KeyUp || k.Key == ui.KeyDown) && k.Mods == 0 && ctx != nil {
+										txt := k.Text()
+										if layout := ctx.ShapeText(txt, cellStyle, innerW); layout != nil && len(layout.Lines) > 1 {
+											s, e := area.TextSelection()
+											if k.Key == ui.KeyUp && layout.LineAt(min(s, e)) > 0 {
+												canUp = false
+											}
+											if k.Key == ui.KeyDown && layout.LineAt(max(s, e)) < len(layout.Lines)-1 {
+												canDown = false
+											}
+										}
+									}
+									return ctrl.handleCellTextKey(k, mt, tableLine, rIdx, cIdx, canUp, canDown)
 								})
 
 								area.OnFocus(func(focused bool) {
@@ -879,7 +983,7 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 										if ctrl.ActiveSig.Peek() != thisRef {
 											return
 										}
-										if area.Valid() && area.Focused() {
+										if area.Valid() && (area.Focused() || area.Composing()) {
 											return
 										}
 										ctrl.ClearActiveCell()
@@ -919,6 +1023,30 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 	})
 }
 
+// tableEndInSource clamps rawEnd to [tStart, len(src)] and extends an incomplete final line
+// (because MyGo parser.Table.End can stop before trailing " |" on the last row).
+func tableEndInSource(src string, tStart, rawEnd int) int {
+	srcLen := len(src)
+	if tStart < 0 {
+		tStart = 0
+	} else if tStart > srcLen {
+		tStart = srcLen
+	}
+	if rawEnd < tStart {
+		rawEnd = tStart
+	} else if rawEnd > srcLen {
+		rawEnd = srcLen
+	}
+	if rawEnd > tStart && rawEnd < srcLen && src[rawEnd-1] != '\n' {
+		end := lineEndInSource(src, rawEnd)
+		if end > rawEnd && src[end-1] == '\r' {
+			end--
+		}
+		rawEnd = end
+	}
+	return rawEnd
+}
+
 // TableLineRangeAt returns the 0-based inclusive [startLine, endLine] of the GFM table
 // covering line, if any exists in sess.
 func TableLineRangeAt(sess *DocumentSession, line int) (startLine, endLine int, ok bool) {
@@ -937,7 +1065,7 @@ func TableLineRangeAt(sess *DocumentSession, line int) (startLine, endLine int, 
 			continue
 		}
 		tStart := max(0, min(b.Start, srcLen))
-		tEnd := max(tStart, min(b.End, srcLen))
+		tEnd := tableEndInSource(src, tStart, b.End)
 		endProbe := tStart
 		if tEnd > tStart {
 			endProbe = tEnd - 1
@@ -961,15 +1089,13 @@ func SessionLineStartByte(sess *DocumentSession, line int) int {
 	return snap.LineStart(max(0, min(line, lc-1)))
 }
 
-// ApplyTableCellEdit performs a surgical in-place replacement of one cell in the GFM table
-// starting at tableLine inside sess, returning the new buffer version and caret byte offset.
-func ApplyTableCellEdit(sess *DocumentSession, tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
+func findTableSnapshotAtLine(sess *DocumentSession, tableLine int) (TableSnapshot, string, bool) {
 	if sess == nil || sess.Buffer == nil {
-		return 0, 0, false
+		return TableSnapshot{}, "", false
 	}
 	sess.SyncASTIfNeeded()
 	if sess.AST == nil {
-		return 0, 0, false
+		return TableSnapshot{}, "", false
 	}
 	src := sess.Buffer.String()
 	srcLen := len(src)
@@ -982,18 +1108,97 @@ func ApplyTableCellEdit(sess *DocumentSession, tableLine, rowIdx, colIdx int, ne
 			continue
 		}
 		snap, ok := ExtractTableSnapshot(sess.AST, i, DefaultTableWidthPx)
-		if !ok || rowIdx < 0 || rowIdx >= len(snap.Rows) {
-			return 0, 0, false
-		}
-		r := snap.Rows[rowIdx]
-		es, ee, repl, offInRepl, ok := ComputeTableCellEdit(src, r.LineStart, r.LineEnd, len(snap.ColWidths), colIdx, EscapeTableCellText(newRaw))
 		if !ok {
-			return 0, 0, false
+			return TableSnapshot{}, "", false
 		}
-		if !sess.ApplyEdit(es, ee, repl) {
-			return sess.Buffer.Version(), es + offInRepl, false
-		}
-		return sess.Buffer.Version(), es + offInRepl, true
+		return snap, src, true
 	}
-	return 0, 0, false
+	return TableSnapshot{}, "", false
+}
+
+// ApplyTableCellEdit performs a surgical in-place replacement of one cell in the GFM table
+// starting at tableLine inside sess, returning the new buffer version and caret byte offset.
+func ApplyTableCellEdit(sess *DocumentSession, tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
+	snap, src, ok := findTableSnapshotAtLine(sess, tableLine)
+	if !ok || rowIdx < 0 || rowIdx >= len(snap.Rows) {
+		return 0, 0, false
+	}
+	r := snap.Rows[rowIdx]
+	es, ee, repl, offInRepl, ok := ComputeTableCellEdit(src, r.LineStart, r.LineEnd, len(snap.ColWidths), colIdx, EscapeTableCellText(newRaw))
+	if !ok {
+		return 0, 0, false
+	}
+	if !sess.ApplyEdit(es, ee, repl) {
+		return sess.Buffer.Version(), es + offInRepl, false
+	}
+	return sess.Buffer.Version(), es + offInRepl, true
+}
+
+// AppendTableRow appends a blank GFM body row preserving column count and buffer line endings (Invariant I2).
+func AppendTableRow(sess *DocumentSession, tableLine int) (uint64, int, bool) {
+	snap, _, ok := findTableSnapshotAtLine(sess, tableLine)
+	if !ok || len(snap.Rows) == 0 || len(snap.ColWidths) == 0 {
+		return 0, 0, false
+	}
+	lastRow := snap.Rows[len(snap.Rows)-1]
+	var b strings.Builder
+	b.WriteString("\n|")
+	for c := 0; c < len(snap.ColWidths); c++ {
+		b.WriteString("  |")
+	}
+	if !sess.ApplyEdit(lastRow.LineEnd, lastRow.LineEnd, b.String()) {
+		return 0, 0, false
+	}
+	return sess.Buffer.Version(), len(snap.Rows), true
+}
+
+// DeleteTrailingEmptyTableRow removes the final non-header row if all cells are empty
+// and returns a clean byte offset right below the table for exiting edit mode.
+func DeleteTrailingEmptyTableRow(sess *DocumentSession, tableLine int) (uint64, int, bool) {
+	snap, src, ok := findTableSnapshotAtLine(sess, tableLine)
+	if !ok || len(snap.Rows) < 2 {
+		return 0, 0, false
+	}
+	lastRow := snap.Rows[len(snap.Rows)-1]
+	if lastRow.Header || !isTableRowEmpty(lastRow) {
+		return 0, 0, false
+	}
+	delStart := lastRow.LineStart
+	if delStart >= 1 && src[delStart-1] == '\n' {
+		delStart--
+	}
+	delEnd := lastRow.LineEnd
+	repl := ""
+	focusOff := delStart
+	if delEnd >= len(src) {
+		repl = "\n"
+		focusOff = delStart + 1
+	} else if src[delEnd] == '\n' {
+		focusOff = delStart + 1
+	}
+	if !sess.ApplyEdit(delStart, delEnd, repl) {
+		return 0, 0, false
+	}
+	return sess.Buffer.Version(), focusOff, true
+}
+
+// ExitBelowTable returns the byte offset of the line immediately after the table,
+// appending a trailing line break at EOF when the table ends at EOF without one.
+func ExitBelowTable(sess *DocumentSession, tableLine int) (int, bool) {
+	snap, src, ok := findTableSnapshotAtLine(sess, tableLine)
+	if !ok || len(snap.Rows) == 0 {
+		return 0, false
+	}
+	lastRow := snap.Rows[len(snap.Rows)-1]
+	after := lastRow.LineEnd
+	if after < len(src) {
+		if src[after] == '\n' {
+			return after + 1, true
+		}
+		return after, true
+	}
+	if !sess.ApplyEdit(after, after, "\n") {
+		return after, true
+	}
+	return after + 1, true
 }

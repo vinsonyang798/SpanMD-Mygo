@@ -148,3 +148,118 @@ func TestLivePreview_TableInPlaceEditSaveAndUndo(t *testing.T) {
 		t.Fatalf("expected rendered Table block restored after toggling source back, texts=%v", tt.Texts())
 	}
 }
+
+func TestLivePreview_TableEnterAppendRowDoubleEnterAndEOFDownExit(t *testing.T) {
+	svc, err := render.NewEngineService()
+	if err != nil {
+		t.Fatalf("NewEngineService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	tmp := t.TempDir()
+	docPath := filepath.Join(tmp, "table-eof.md")
+	// EOF table ending right at trailing '|' with no trailing newline.
+	initialMD := strings.Join([]string{
+		"# EOF Table",
+		"",
+		"| Name | Status |",
+		"| :--- | :---: |",
+		"| Alpha | Ready |",
+	}, "\n")
+	if err := os.WriteFile(docPath, []byte(initialMD), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	reg := automation.NewRegistry()
+	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	drainMain := attachTesterMainQueue(model)
+	if err := model.OpenPath(context.Background(), docPath); err != nil {
+		t.Fatalf("OpenPath: %v", err)
+	}
+	model.SetMode(doc.ModeLivePreview)
+
+	shell := NewShell(model, nil)
+	tt := ui.NewTesterWith(shell.Build, 1080, 720, ui.TesterOptions{Dark: true})
+	defer func() {
+		model.StopWatching()
+		drainMain()
+		tt.Close()
+	}()
+	tt.Frame()
+	tt.Advance(25 * time.Millisecond)
+	tt.Frame()
+
+	// Click "Alpha" on the last row -> press Enter to append a new row -> type "Gamma".
+	rAlpha, ok := tt.Find("Alpha")
+	if !ok {
+		t.Fatalf("expected rendered cell 'Alpha', texts=%v", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: rAlpha.X + rAlpha.W*0.5, Y: rAlpha.Y + rAlpha.H*0.5})
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+
+	if tt.HasText("| :--- | :---: |") {
+		t.Fatalf("Enter append-row flipped table to raw source")
+	}
+	sess := model.ActiveSession()
+	if !strings.Contains(sess.Buffer.String(), "|  |  |") {
+		t.Fatalf("expected appended empty GFM row in buffer, got:\n%q", sess.Buffer.String())
+	}
+
+	tt.Type("Gamma")
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	if !strings.Contains(sess.Buffer.String(), "| Gamma |") {
+		t.Fatalf("expected typing after Enter row-append to populate new row col 0, got:\n%q", sess.Buffer.String())
+	}
+
+	// Double-Enter from non-empty last row: 1st Enter appends blank row, 2nd Enter deletes blank row & exits cleanly below table.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	if !strings.Contains(sess.Buffer.String(), "| Gamma |") || !strings.Contains(sess.Buffer.String(), "|  |  |") {
+		t.Fatalf("expected 1st Enter to append blank trailing row, got:\n%q", sess.Buffer.String())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	if strings.Contains(sess.Buffer.String(), "|  |  |") {
+		t.Fatalf("expected 2nd Enter on blank trailing row to remove blank row, got:\n%q", sess.Buffer.String())
+	}
+	if !strings.HasSuffix(sess.Buffer.String(), "\n") {
+		t.Fatalf("expected trailing newline below EOF table after double-Enter exit, got:\n%q", sess.Buffer.String())
+	}
+
+	// Re-click last row cell and verify KeyDown at EOF exits cleanly onto trailing line.
+	rGamma, ok := tt.Find("Gamma")
+	if !ok {
+		t.Fatalf("expected 'Gamma' cell to remain rendered after exit, texts=%v", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: rGamma.X + rGamma.W*0.5, Y: rGamma.Y + rGamma.H*0.5})
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	drainMain()
+	tt.Frame()
+	// Verify caret left table and table remained rendered.
+	if tt.HasText("| :--- | :---: |") {
+		t.Fatalf("KeyDown exit unexpectedly flipped table to raw source")
+	}
+}

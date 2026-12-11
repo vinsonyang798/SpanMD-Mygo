@@ -259,7 +259,7 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 			}
 			keepTable := ctrl.ActiveTableLine() >= 0 && !tableSourceActive &&
 				len(prevBlocks) == len(res.Blocks) &&
-				(v.ver == ctrl.LastOwnEditVer || ctrl.LastSyncPreservedStructure())
+				ctrl.LastSyncPreservedStructure()
 			if !keepTable {
 				st.SetBlocks(res.Blocks)
 				prevBlocks = res.Blocks
@@ -388,5 +388,270 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		if blk.Label == "Display Math" {
 			t.Fatalf("non-table MathBlock should still expand to source when cursor enters it")
 		}
+	}
+}
+
+func TestTableSnapshotAndExitBelow_EOFTrailingPipeNoNewline(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		eol  string
+	}{
+		{name: "LF", eol: "\n"},
+		{name: "CRLF", eol: "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := strings.Join([]string{
+				"| A | B |",
+				"| --- | ---: |",
+				"| left | right |",
+			}, tc.eol)
+
+			// Direct parser test verifies TableEnd strips neither trailing pipe nor EOF row.
+			direct := parser.New(DefaultMarkdownExtensions)
+			direct.Set(src)
+			directIdx := -1
+			for i := range direct.Children(0) {
+				if direct.Block(i).Kind == parser.Table {
+					directIdx = i
+					break
+				}
+			}
+			if directIdx <= 0 {
+				t.Fatalf("expected direct table AST block")
+			}
+			directSnap, ok := ExtractTableSnapshot(direct, directIdx, 680)
+			if !ok || directSnap.TableEnd != len(src) {
+				t.Fatalf("direct ExtractTableSnapshot ok=%v TableEnd=%d, want %d", ok, directSnap.TableEnd, len(src))
+			}
+
+			sess := NewDocumentSession("eof-pipe.md", src, ModeLivePreview)
+			sess.SyncASTIfNeeded()
+			bufSrc := sess.AST.Source()
+			tableIdx := -1
+			for i := range sess.AST.Children(0) {
+				if sess.AST.Block(i).Kind == parser.Table {
+					tableIdx = i
+					break
+				}
+			}
+			if tableIdx <= 0 {
+				t.Fatalf("expected table AST block")
+			}
+			snap, ok := ExtractTableSnapshot(sess.AST, tableIdx, 680)
+			if !ok {
+				t.Fatalf("ExtractTableSnapshot failed")
+			}
+			if snap.TableEnd != len(bufSrc) {
+				t.Fatalf("TableEnd = %d, want %d (trailing pipe must not be cut)", snap.TableEnd, len(bufSrc))
+			}
+			l0, l1, ok := TableLineRangeAt(sess, 2)
+			if !ok || l0 != 0 || l1 != 2 {
+				t.Fatalf("TableLineRangeAt(2) = (%d, %d, %v), want (0, 2, true)", l0, l1, ok)
+			}
+
+			proj := NewLivePreviewProjector()
+			// Empty selection simulates untouched EOF table -> full hide range [0, len(bufSrc)].
+			res := proj.Project(sess, nil, RenderHooks{BaseFontSize: 14, TableWidthPx: 680})
+			var coveredEOF bool
+			for _, rep := range res.Replacements {
+				if rep.Start == 0 && rep.End == len(bufSrc) {
+					coveredEOF = true
+				}
+			}
+			if !coveredEOF {
+				t.Fatalf("expected blockHideRange to cover [0,%d], got %+v", len(bufSrc), res.Replacements)
+			}
+
+			focusOff, ok := ExitBelowTable(sess, 0)
+			if !ok {
+				t.Fatalf("ExitBelowTable failed")
+			}
+			wantSerialized := src + tc.eol
+			if sess.SerializedString() != wantSerialized {
+				t.Fatalf("after ExitBelowTable: got %q, want %q", sess.SerializedString(), wantSerialized)
+			}
+			if focusOff != len(sess.Buffer.String()) {
+				t.Fatalf("focusOff = %d, want %d", focusOff, len(sess.Buffer.String()))
+			}
+		})
+	}
+}
+
+func TestTableRowAppendDoubleEnterAndCRLF(t *testing.T) {
+	crlfSrc := strings.Join([]string{
+		"| Col1 | Col2 |",
+		"| :--- | ---: |",
+		"| One | Two |",
+	}, "\r\n")
+	sess := NewDocumentSession("append-crlf.md", crlfSrc, ModeLivePreview)
+
+	_, newRowIdx, ok := AppendTableRow(sess, 0)
+	if !ok || newRowIdx != 2 {
+		t.Fatalf("AppendTableRow = (row=%d, ok=%v), want (2, true)", newRowIdx, ok)
+	}
+	wantAppended := strings.Join([]string{
+		"| Col1 | Col2 |",
+		"| :--- | ---: |",
+		"| One | Two |",
+		"|  |  |",
+	}, "\r\n")
+	if got := sess.SerializedString(); got != wantAppended {
+		t.Fatalf("after AppendTableRow:\ngot:  %q\nwant: %q", got, wantAppended)
+	}
+
+	_, focusOff, ok := DeleteTrailingEmptyTableRow(sess, 0)
+	if !ok {
+		t.Fatalf("DeleteTrailingEmptyTableRow failed")
+	}
+	wantExited := strings.Join([]string{
+		"| Col1 | Col2 |",
+		"| :--- | ---: |",
+		"| One | Two |",
+		"",
+	}, "\r\n")
+	if got := sess.SerializedString(); got != wantExited {
+		t.Fatalf("after DeleteTrailingEmptyTableRow at EOF:\ngot:  %q\nwant: %q", got, wantExited)
+	}
+	if focusOff != len(sess.Buffer.String()) {
+		t.Fatalf("focusOff = %d, want %d", focusOff, len(sess.Buffer.String()))
+	}
+}
+
+func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
+	src := strings.Join([]string{
+		"| Long Col | B | C | D |",
+		"| :--- | :--- | :--- | :--- |",
+		"| Alpha Beta Gamma Delta Epsilon Zeta Theta | x | y | z |",
+		"| Row2 | r2b | r2c | r2d |",
+		"",
+	}, "\n")
+	sess := NewDocumentSession("wrap-ime-paste.md", src, ModeLivePreview)
+	proj := NewLivePreviewProjector()
+	st := &editor.State{
+		Buffer:          sess.Buffer,
+		Label:           "Wrap IME Paste",
+		Font:            editor.Font{Size: 13},
+		LineHeight:      1.5,
+		Theme:           editor.DefaultTheme(ui.DarkTheme()),
+		NoScrollPastEnd: true,
+	}
+
+	var ctrl *TableEditController
+	var edEl ui.Element
+	ctrl = NewTableEditController(TableEditCallbacks{
+		ApplyCellEdit: func(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
+			return ApplyTableCellEdit(sess, tableLine, rowIdx, colIdx, newRaw)
+		},
+		SyncCaretByte: func(off int) {
+			off = sess.ClampByte(off)
+			st.Select(off, off)
+		},
+		FocusEditorAt: func(off int) {
+			off = sess.ClampByte(off)
+			st.Select(off, off)
+			st.Refresh()
+			if edEl.Valid() {
+				edEl.Focus()
+			}
+		},
+	})
+
+	tt := ui.NewTesterWith(func() {
+		ui.WatchFunc(func() struct {
+			ver  uint64
+			sels []editor.Selection
+			act  TableCellRef
+		} {
+			return struct {
+				ver  uint64
+				sels []editor.Selection
+				act  TableCellRef
+			}{ver: st.Version(), sels: st.Selections(), act: ctrl.ActiveSig.Get()}
+		}, func(v, _ struct {
+			ver  uint64
+			sels []editor.Selection
+			act  TableCellRef
+		}) {
+			res := proj.Project(sess, v.sels, RenderHooks{
+				BaseFontSize: 13,
+				TableWidthPx: 360,
+				Dark:         true,
+				TableEditor:  ctrl,
+			})
+			st.SetLineStyles(res.LineStyles)
+			st.SetReplacements(res.Replacements)
+			keepTable := ctrl.ActiveTableLine() >= 0 && ctrl.LastSyncPreservedStructure()
+			if !keepTable {
+				st.SetBlocks(res.Blocks)
+			}
+		}, func(a, b struct {
+			ver  uint64
+			sels []editor.Selection
+			act  TableCellRef
+		}) bool {
+			return a.ver == b.ver && slices.Equal(a.sels, b.sels) && a.act == b.act
+		})
+		edEl = editor.View(st).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 960, 720, ui.TesterOptions{Dark: true})
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Click near top-left of wrapped cell (row 1, col 0) -> places caret on visual line 0.
+	rLong, ok := tt.Find("Alpha Beta Gamma Delta Epsilon Zeta Theta")
+	if !ok {
+		t.Fatalf("expected wrapped cell 'Alpha Beta Gamma Delta Epsilon Zeta Theta', texts=%v", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: rLong.X + 4, Y: rLong.Y + 4})
+	tt.Frame()
+	tt.Frame()
+	if got := ctrl.ActiveSig.Peek(); got.Row != 1 || got.Col != 0 {
+		t.Fatalf("expected active cell (1,0), got %+v", got)
+	}
+
+	// First KeyDown must move inside the wrapped cell instead of jumping immediately to row 2.
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Frame()
+	if got := ctrl.ActiveSig.Peek(); got.Row != 1 || got.Col != 0 {
+		t.Fatalf("expected first KeyDown in wrapped multi-line cell to stay in (1,0), got %+v", got)
+	}
+
+	// Pressing KeyDown down past the last visual line transitions cleanly to (2, 0).
+	for i := 0; i < 6 && ctrl.ActiveSig.Peek().Row == 1; i++ {
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+		tt.Frame()
+	}
+	if got := ctrl.ActiveSig.Peek(); got.Row != 2 || got.Col != 0 {
+		t.Fatalf("expected KeyDown at bottom line of wrapped cell to advance to (2,0), got %+v", got)
+	}
+
+	// 2. IME composition preedit MUST NOT pollute sess.Buffer before commit.
+	tt.Compose("zhong", 5)
+	tt.Frame()
+	if strings.Contains(sess.Buffer.String(), "zhong") {
+		t.Fatalf("IME preedit leaked into Markdown buffer before commit:\n%s", sess.Buffer.String())
+	}
+	tt.Type("中")
+	tt.Frame()
+	tt.Frame()
+	if !strings.Contains(sess.Buffer.String(), "Row2中") {
+		t.Fatalf("expected committed IME text in Markdown buffer, got:\n%s", sess.Buffer.String())
+	}
+
+	// 3. Multi-line paste flattens newlines to spaces and escapes unescaped pipes cleanly.
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	tt.Frame()
+	tt.SetClipboard("hello\nworld\r\nfoo | bar")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	tt.Frame()
+	if !strings.Contains(sess.Buffer.String(), `hello world foo \| bar`) {
+		t.Fatalf("expected sanitized single-line GFM cell paste with escaped pipe, got:\n%s", sess.Buffer.String())
+	}
+	if got := ctrl.ActiveCellDraft(); !strings.Contains(got, "hello world foo | bar") {
+		t.Fatalf("expected unescaped flattened draft in cell, got %q", got)
 	}
 }

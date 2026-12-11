@@ -20,19 +20,9 @@ import (
 
 const splitPerBlockThreshold = 64
 
-type splitEditorSyncKey struct {
-	ver  uint64
-	sels []editor.Selection
-}
-
-type splitPreviewModeKey struct {
-	path     string
-	assetRev uint64
-	large    bool
-}
-
 type previewBlockItem struct {
 	Index int
+	Level int
 	Text  string
 }
 
@@ -464,17 +454,26 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 
 						// Watch runs sync via ctx.Post (off the reactive flush stack) so st.Selection()->ensure()
 						// inside WorkspaceModel.syncEditorState never re-entrantly deadlocks on m.mu.
-						ui.WatchFunc(func() splitEditorSyncKey {
-							return splitEditorSyncKey{
-								ver:  st.Version(),
-								sels: st.Selections(),
+						var (
+							lastSyncVer  uint64
+							lastSyncSels []editor.Selection
+							hasSyncKey   bool
+							syncRev      uint64
+						)
+						ui.Watch(func() uint64 {
+							ver := st.Version()
+							sels := st.Selections()
+							if !hasSyncKey || ver != lastSyncVer || !slices.Equal(sels, lastSyncSels) {
+								lastSyncVer = ver
+								lastSyncSels = sels
+								hasSyncKey = true
+								syncRev++
 							}
-						}, func(_, _ splitEditorSyncKey) {
+							return syncRev
+						}, func(_, _ uint64) {
 							ctx.Post(func() {
 								m.SyncFromEditor()
 							})
-						}, func(a, b splitEditorSyncKey) bool {
-							return a.ver == b.ver && slices.Equal(a.sels, b.sels)
 						})
 
 						ui.Show(func() bool {
@@ -609,7 +608,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 					style.TextColor(th.TextColor),
 				).
 				Children(func() {
-					ui.DynamicOn(func() splitPreviewModeKey {
+					ui.DynamicOn(func() string {
 						var path string
 						if m.DocPathSig != nil {
 							path = m.DocPathSig.Get()
@@ -624,18 +623,14 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 						} else if sess := m.ActiveSession(); sess != nil {
 							large = sess.BlockCount() > splitPerBlockThreshold
 						}
-						return splitPreviewModeKey{
-							path:     path,
-							assetRev: assetRev,
-							large:    large,
-						}
-					}, func(k splitPreviewModeKey) {
+						return formatPreviewPaneKey(path, assetRev, large)
+					}, func(k string) {
 						var mdOpts *markdown.Options
 						if m.Bridge != nil {
 							mdOpts = m.Bridge.MarkdownOptions(ctx)
 						}
 
-						if k.large {
+						if strings.HasPrefix(k, "1|") {
 							m.SetMarkdownView(nil)
 							blockOpts := &markdown.Options{ShareSelection: true}
 							if m.Bridge != nil {

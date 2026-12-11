@@ -2042,6 +2042,59 @@ func (m *WorkspaceModel) ApplyTableCellEdit(tableLine, rowIdx, colIdx int, newRa
 	return ver, caretByte, applied
 }
 
+// AppendTableRowAt appends a blank body row to the GFM table at tableLine.
+func (m *WorkspaceModel) AppendTableRowAt(tableLine int) (uint64, int, bool) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return 0, 0, false
+	}
+	ver, newRowIdx, applied := doc.AppendTableRow(sess, tableLine)
+	m.mu.Unlock()
+	if applied {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ver, newRowIdx, applied
+}
+
+// DeleteTrailingEmptyTableRowAt removes an empty trailing body row on double-Enter.
+func (m *WorkspaceModel) DeleteTrailingEmptyTableRowAt(tableLine int) (uint64, int, bool) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return 0, 0, false
+	}
+	ver, focusByte, applied := doc.DeleteTrailingEmptyTableRow(sess, tableLine)
+	m.mu.Unlock()
+	if applied {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ver, focusByte, applied
+}
+
+// ExitBelowTableAt returns a safe editor caret offset below the GFM table at tableLine.
+func (m *WorkspaceModel) ExitBelowTableAt(tableLine int) (int, bool) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return 0, false
+	}
+	prevVer := sess.Buffer.Version()
+	focusByte, ok := doc.ExitBelowTable(sess, tableLine)
+	mutated := sess.Buffer.Version() != prevVer
+	m.mu.Unlock()
+	if mutated {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return focusByte, ok
+}
+
 // LivePreviewRenderHooks builds doc.RenderHooks wired to RenderBridge and WorkspaceModel edits.
 func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx float32) doc.RenderHooks {
 	if tableWidthPx <= 0 {

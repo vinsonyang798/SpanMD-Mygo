@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,11 +16,6 @@ type Shell struct {
 	Model       *WorkspaceModel
 	Dispatch    func(action string)
 	fontsWarmed bool
-}
-
-type canvasViewKey struct {
-	mode    doc.EditorMode
-	docPath string
 }
 
 // NewShell constructs a Shell around model and an optional custom dispatcher
@@ -224,13 +220,12 @@ func (s *Shell) Build() {
 					style.Height(style.Fill),
 					style.Background(th.CanvasBg),
 				).Children(func() {
-				ui.DynamicOn(func() canvasViewKey {
-					return canvasViewKey{
-						mode:    m.ModeSig.Get(),
-						docPath: m.DocPathSig.Get(),
-					}
-				}, func(k canvasViewKey) {
-					switch k.mode {
+				ui.DynamicOn(func() string {
+					return m.ModeSig.Get().ID() + "\x00" + m.DocPathSig.Get()
+				}, func(k string) {
+					modeID, _, _ := strings.Cut(k, "\x00")
+					mode, _ := doc.ParseEditorMode(modeID)
+					switch mode {
 					case doc.ModeSource:
 						BuildSourcePane(ctx, m, s.Dispatch)
 					case doc.ModeSplit:

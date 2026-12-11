@@ -163,6 +163,26 @@ type livePreviewViewport struct {
 	last  int
 }
 
+func packLivePreviewViewport(v livePreviewViewport) uint64 {
+	if !v.valid {
+		return 0
+	}
+	f := uint32(max(0, v.first))
+	l := uint32(max(0, v.last))
+	return (uint64(1) << 63) | (uint64(f&0x7fffffff) << 31) | uint64(l&0x7fffffff)
+}
+
+func unpackLivePreviewViewport(u uint64) livePreviewViewport {
+	if u&(uint64(1)<<63) == 0 {
+		return livePreviewViewport{}
+	}
+	return livePreviewViewport{
+		valid: true,
+		first: int((u >> 31) & 0x7fffffff),
+		last:  int(u & 0x7fffffff),
+	}
+}
+
 type livePreviewWatchKey struct {
 	ver             uint64
 	sels            []editor.Selection
@@ -295,7 +315,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		m.ConfigureEditorState(sess, dispatch)
 		st := sess.State
 		proj := m.Projector()
-		viewportSig := ui.NewSignal(livePreviewViewport{})
+		viewportSig := ui.NewSignal[uint64](0)
 		var (
 			hasPrevDecor          bool
 			lastCursorLine        = -1
@@ -355,7 +375,10 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		}
 
 		tableCtrl = doc.NewTableEditController(doc.TableEditCallbacks{
-			ApplyCellEdit: m.ApplyTableCellEdit,
+			ApplyCellEdit:            m.ApplyTableCellEdit,
+			AppendRowAt:              m.AppendTableRowAt,
+			DeleteTrailingEmptyRowAt: m.DeleteTrailingEmptyTableRowAt,
+			ExitBelowTable:           m.ExitBelowTableAt,
 			SyncCaretByte: func(off int) {
 				off = sess.ClampByte(off)
 				m.Controller.SelectAndRefresh(off, off)
@@ -380,10 +403,15 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			Redo: m.Redo,
 		})
 
-		// WatchFunc keeps signal/bound writes in apply (outside owned reactive scope)
-		// while reactively tracking editor version, selections, asset revisions, and
-		// laid-out viewport/caret windows for large documents.
-		ui.WatchFunc(func() livePreviewWatchKey {
+		// Watch tracks reactive key transitions via uint64 revisions while keeping
+		// equalLivePreviewWatchKey comparisons and apply-phase writes identical.
+		var (
+			curWatchKey  livePreviewWatchKey
+			prevWatchKey livePreviewWatchKey
+			hasWatchKey  bool
+			watchRev     uint64
+		)
+		ui.Watch(func() uint64 {
 			var assetRev uint64
 			if m.AssetRevSig != nil {
 				assetRev = m.AssetRevSig.Get()
@@ -395,9 +423,9 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if m.TableSourceToggleSig != nil {
 				modelToggleSeq = m.TableSourceToggleSig.Get()
 			}
-			vp := viewportSig.Get()
+			vp := unpackLivePreviewViewport(viewportSig.Get())
 			winOn, winStart, winEnd, cursorLine := livePreviewProjectionWindow(st, sess.BlockCount(), vp, lastCursorLine, hasPrevDecor)
-			return livePreviewWatchKey{
+			cur := livePreviewWatchKey{
 				ver:             st.Version(),
 				sels:            st.Selections(),
 				assetRev:        assetRev,
@@ -409,7 +437,15 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				tableSourceTick: tableSourceTickSig.Get(),
 				modelToggleSeq:  modelToggleSeq,
 			}
-		}, func(v, prev livePreviewWatchKey) {
+			if !hasWatchKey || !equalLivePreviewWatchKey(cur, curWatchKey) {
+				prevWatchKey = curWatchKey
+				curWatchKey = cur
+				hasWatchKey = true
+				watchRev++
+			}
+			return watchRev
+		}, func(_, _ uint64) {
+			v, prev := curWatchKey, prevWatchKey
 			if proj == nil {
 				return
 			}
@@ -458,7 +494,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				hasPrevDecor &&
 				v.assetRev == prev.assetRev &&
 				sameEditorBlocks(prevBlocks, res.Blocks) &&
-				(v.ver == tableCtrl.LastOwnEditVer || tableCtrl.LastSyncPreservedStructure())
+				tableCtrl.LastSyncPreservedStructure()
 			if !keepMountedTable && (!hasPrevDecor || v.ver != prev.ver || v.assetRev != prev.assetRev || !sameEditorBlocks(prevBlocks, res.Blocks)) {
 				st.SetBlocks(res.Blocks)
 				prevBlocks = res.Blocks
@@ -479,7 +515,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			}
 			publishLivePreviewBounds(m, sess, st, res, edEl, paneEl, v.winEnabled, v.winStart, v.winEnd)
 			needsPostLayoutBounds = true
-		}, equalLivePreviewWatchKey)
+		})
 
 		ui.OnCleanup(func() {
 			alive.Store(false)
@@ -583,7 +619,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 						lastPostedEnd = wantEnd
 						ctx.Post(func() {
 							if alive.Load() {
-								viewportSig.Set(livePreviewViewport{valid: true, first: first, last: last})
+								viewportSig.Set(packLivePreviewViewport(livePreviewViewport{valid: true, first: first, last: last}))
 							}
 						})
 					}).

@@ -3,7 +3,6 @@ package automation
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"image/png"
 	"io"
 	"net"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -343,8 +341,6 @@ func ExtractSemanticBounds(tree *MyGoTreeResult) []ElementRecord {
 	for _, rec := range byID {
 		out = append(out, rec)
 	}
-	slices.SortFunc(out, func(a, b ElementRecord) int {
-		return cmp.Compare(a.SemanticID, b.SemanticID)
-	})
+	sortElementRecords(out)
 	return out
 }
