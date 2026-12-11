@@ -150,17 +150,60 @@ func itoaDecimal(n int) string {
 	return string(buf[i:])
 }
 
-// OutlineIndexAtByte returns the index of the active heading at or before byteOffset, or -1 if none.
-func (s *DocumentSession) OutlineIndexAtByte(byteOffset int) int {
-	active := -1
-	for i := range s.Outline {
-		if s.Outline[i].Start <= byteOffset {
-			active = i
+const (
+	outlineKeyByte  uint8 = 0
+	outlineKeyLine  uint8 = 1
+	outlineKeyBlock uint8 = 2
+)
+
+// outlineIndexAtLE returns the last heading index whose selected offset <= target via binary search, or -1.
+func outlineIndexAtLE(outline []HeadingItem, target int, kind uint8) int {
+	if len(outline) == 0 {
+		return -1
+	}
+	lo, hi := 0, len(outline)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		var v int
+		switch kind {
+		case outlineKeyLine:
+			v = outline[mid].Line
+		case outlineKeyBlock:
+			v = outline[mid].BlockIndex
+		default:
+			v = outline[mid].Start
+		}
+		if v <= target {
+			lo = mid + 1
 		} else {
-			break
+			hi = mid
 		}
 	}
-	return active
+	return lo - 1
+}
+
+// OutlineIndexAtByte returns the index of the active heading at or before byteOffset, or -1 if none.
+func (s *DocumentSession) OutlineIndexAtByte(byteOffset int) int {
+	if s == nil {
+		return -1
+	}
+	return outlineIndexAtLE(s.Outline, byteOffset, outlineKeyByte)
+}
+
+// OutlineIndexAtLine returns the index of the active heading at or before 0-indexed line, or -1 if none.
+func (s *DocumentSession) OutlineIndexAtLine(line int) int {
+	if s == nil {
+		return -1
+	}
+	return outlineIndexAtLE(s.Outline, line, outlineKeyLine)
+}
+
+// OutlineIndexAtBlock returns the index of the active heading at or before top-level blockIdx, or -1 if none.
+func (s *DocumentSession) OutlineIndexAtBlock(blockIdx int) int {
+	if s == nil {
+		return -1
+	}
+	return outlineIndexAtLE(s.Outline, blockIdx, outlineKeyBlock)
 }
 
 // NextHeading returns the next outline heading after byteOffset, wrapping to index 0.

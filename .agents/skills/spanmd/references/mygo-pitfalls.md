@@ -150,6 +150,15 @@
 - **一手根因**：① `st.Rect`/`st.LineTop`（`mygo/ui/editor/state.go:439,458`）内部均调用 `st.ensure() -> ed.update() -> ed.root.Relayout()`，在绘制回调中触发重排违反单向布局顺序；且仅用 `WatchFunc` 采集的 `st.Rect` 会在首次排版前得出固定默认宽 `640`、未加容器原点 `(rect.X, rect.Y)` 及滚动偏移后的负 `Y`；② `markdown.Options` 内含 `sync.Map`（带 `sync.noCopy` 锁值），值拷贝触发 `go vet` `copylocks` 门禁失败。
 - **强制规避**：`DrawOver` 仅读取纯字段（`edEl.Bounds()`、`st.ScrollY()`、`st.ViewportHeight()`、`st.VisibleLines()`、`sess.Buffer.Version()`），并与上一帧指纹比对后通过单一去重 `ctx.Post` 在绘制外调用 `publishLivePreviewBounds` / `st.LineTop`；块纵坐标按半开区间 `[StartLine, EndLine)`（`bot = st.LineTop(EndLine) - ScrollY`）计算，叠加上下文容器 `Bounds()` 并执行视口宽裁剪与离屏（`bot <= 0 || top >= viewH`）剔除；需要修改 `ShareSelection` 时通过 `Bridge.MarkdownOptions(ctx)` 获取新指针而非解引用值拷贝。
 
+### Pitfall 21：MyGo Linux `GtkFileDialog` 静默丢弃 `gerr` 并无限阻塞，无 Portal 会话须 `NO_AUTO_START` 预检 + 内联路径栏降级
+- **触发条件**：在缺少 `xdg-desktop-portal` / `FileChooser` 后端、D-Bus 会话不可用、或门户进程卡死的 Linux 环境下按下 `Ctrl+O` / 触发 `file.open_dialog`。
+- **一手根因**：`mygo@v1.0.0-beta.10/internal/linux/dialog.go` 内部调 GTK4 `GtkFileDialog` 后在阻塞 `runModal` 中静默丢弃 `gerr`（或等待门户应答无超时），导致 UI/IPC 线程长期挂起且 `last_error` 为 `null`。
+- **强制规避**：① [`cmd/spanmd/portal_linux.go`](../../../../cmd/spanmd/portal_linux.go) 使用纯标准库 D-Bus 协议（`net.DialTimeout("unix", ...)` + `EXTERNAL` SASL + `Hello` + `NO_AUTO_START (0x02)` 标志调 `NameHasOwner("org.freedesktop.portal.Desktop")` 与 `Properties.Get("org.freedesktop.portal.FileChooser", "version")`，总限 `500 ms`）预检，避免未设 `NO_AUTO_START` 时反过来激活宿主/隔离总线上的门户服务；② [`cmd/spanmd/main.go`](../../../../cmd/spanmd/main.go) 将 `mygo.Dialog.Open` 包入 `openDialogActive` 并发防重入与 `ctx.Done()` 选择，一旦探测失败/超时/报错立即经 `OpenPathFallback` 写入 `ErrorSig`/`LastError` 并展开非阻塞 [`OpenPathBar`](../../../../internal/ui/open_path_bar.go)（提交 `file.open_path_submit` -> `WorkspaceFs`，`Escape` 关栏并还焦）；③ **测试环境陷阱**：裸跑 `dbus-daemon --session` 会加载 `/usr/share/dbus-1/session.conf` 的 `<standard_session_servicedirs/>`，导致 GTK4 启动阶段即自动拉起宿主 `/usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service`；做无 Portal 隔离实机复验时必须传不含 `<standard_session_servicedirs/>` 的 `--config-file`。
+
+### Known CUA Tool Limitations (P2, Tooling-Side — Documented, No App Workaround)
+1. **`cua-driver` AT-SPI 仅见根节点**：在 MyGo GTK4/Vulkan 画布窗口上 `get_window_state` 仅返回根窗口节点（`elements=1`, `[0] window ""`）；控件定位须改用 `max_image_dimension=0` 原生截图视觉坐标或 `spmdctl bounds`（`MYGO_AUTOMATION` 语义树）。
+2. **后台未聚焦 Hyprland 工作区 `cua-driver scroll` 空转**：在静默后台工作区（如 `workspace 99 silent`）下向未聚焦窗口投递指针滚轮事件属于 Wayland 安全模型下的无响应空操（no-op）；实机滚屏与坐标交互验证须改用键盘导航（`Ctrl+Home`/`End`/`PageDown`）、`spmdctl` 动作或带未遮挡虚拟屏的隔离嵌套 Hyprland（`HL-100`）。
+
 ---
 
 ## 2. 已证伪与已淘汰技术路径档案（Do Not Re-Investigate）

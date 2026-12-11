@@ -109,6 +109,128 @@ func runCLI(args []string, getenv func(string) string, stdout, stderr io.Writer,
 	return 0
 }
 
+func loadPathAsyncUI(winPtr *atomic.Pointer[mygo.Window], model *uiapp.WorkspaceModel, path string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		loaded, loadErr := model.LoadFromPath(ctx, path)
+		if w := winPtr.Load(); w != nil {
+			w.Update(func() {
+				if loadErr != nil {
+					model.RecordError(loadErr.Error())
+					return
+				}
+				model.ApplyLoadedDocument(loaded)
+			})
+		}
+	}()
+}
+
+func loadAndActivateIPC(ctx context.Context, model *uiapp.WorkspaceModel, path string) (string, error) {
+	loaded, loadErr := model.LoadFromPath(ctx, path)
+	if loadErr != nil {
+		mygo.RunOnMain(func() {
+			model.RecordError(loadErr.Error())
+		})
+		return "", loadErr
+	}
+	var activePath string
+	mygo.RunOnMain(func() {
+		model.ApplyLoadedDocument(loaded)
+		activePath = model.DocPathSig.Peek()
+	})
+	return activePath, nil
+}
+
+func ipcOpenDialog(ctx context.Context, model *uiapp.WorkspaceModel, action string) (any, error) {
+	var (
+		dialogFn   uiapp.OpenFileDialogFunc
+		defaultDir string
+		activePath string
+	)
+	mygo.RunOnMain(func() {
+		dialogFn = model.OpenFileDialogFunc()
+		defaultDir = model.DefaultOpenDir()
+		activePath = model.DocPathSig.Peek()
+	})
+	if dialogFn == nil {
+		err := fmt.Errorf("file open dialog unavailable")
+		mygo.RunOnMain(func() {
+			model.OpenPathFallback(defaultDir, err.Error())
+		})
+		return nil, err
+	}
+	chosen, dlgErr := dialogFn(ctx, defaultDir)
+	if dlgErr != nil {
+		mygo.RunOnMain(func() {
+			model.OpenPathFallback(defaultDir, dlgErr.Error())
+		})
+		return nil, dlgErr
+	}
+	if strings.TrimSpace(chosen) == "" {
+		return map[string]any{
+			"dispatched":  action,
+			"opened":      false,
+			"cancelled":   true,
+			"active_file": activePath,
+		}, nil
+	}
+	activePath, loadErr := loadAndActivateIPC(ctx, model, chosen)
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	return map[string]any{
+		"dispatched":  action,
+		"opened":      true,
+		"cancelled":   false,
+		"active_file": activePath,
+	}, nil
+}
+
+func openNativeFileDialog(ctx context.Context, win *mygo.Window, defaultDir string, active *atomic.Bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if err := probeNativeFileDialog(probeCtx); err != nil {
+		return "", err
+	}
+	if !active.CompareAndSwap(false, true) {
+		return "", fmt.Errorf("file open dialog is already open")
+	}
+	type openRes struct {
+		paths []string
+		err   error
+	}
+	ch := make(chan openRes, 1)
+	go func() {
+		defer active.Store(false)
+		paths, dlgErr := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      win,
+			Title:       "Open Markdown File",
+			DefaultPath: defaultDir,
+			Filters: []mygo.FileFilter{
+				{Name: "Markdown Files", Extensions: []string{"md", "markdown", "mdown", "mkd", "txt"}},
+				{Name: "All Files", Extensions: []string{"*"}},
+			},
+		})
+		ch <- openRes{paths: paths, err: dlgErr}
+	}()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			return "", res.err
+		}
+		if len(res.paths) == 0 {
+			return "", nil
+		}
+		return res.paths[0], nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 func launchGUI(opts cliOptions) error {
 	mygoSock, err := automation.BootstrapMyGoEnv(os.Args)
 	if err != nil {
@@ -138,23 +260,9 @@ func launchGUI(opts cliOptions) error {
 	}
 
 	var winPtr atomic.Pointer[mygo.Window]
-	model.SetOpenFileDialogFunc(func(_ context.Context, defaultDir string) (string, error) {
-		paths, dlgErr := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:      winPtr.Load(),
-			Title:       "Open Markdown File",
-			DefaultPath: defaultDir,
-			Filters: []mygo.FileFilter{
-				{Name: "Markdown Files", Extensions: []string{"md", "markdown", "mdown", "mkd", "txt"}},
-				{Name: "All Files", Extensions: []string{"*"}},
-			},
-		})
-		if dlgErr != nil {
-			return "", dlgErr
-		}
-		if len(paths) == 0 {
-			return "", nil
-		}
-		return paths[0], nil
+	var openDialogActive atomic.Bool
+	model.SetOpenFileDialogFunc(func(ctx context.Context, defaultDir string) (string, error) {
+		return openNativeFileDialog(ctx, winPtr.Load(), defaultDir, &openDialogActive)
 	})
 
 	saveAndCompleteImageAsync := func(pngBytes []byte) {
@@ -194,12 +302,12 @@ func launchGUI(opts cliOptions) error {
 	dispatchFromUI := func(action string) {
 		trimmed := strings.TrimSpace(action)
 		if trimmed == uiapp.ActionFileOpenDialog {
+			defaultDir := model.DefaultOpenDir()
 			dialogFn := model.OpenFileDialogFunc()
 			if dialogFn == nil {
-				model.RecordError("file open dialog unavailable")
+				model.OpenPathFallback(defaultDir, "file open dialog unavailable")
 				return
 			}
-			defaultDir := model.DefaultOpenDir()
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				defer cancel()
@@ -207,43 +315,28 @@ func launchGUI(opts cliOptions) error {
 				if dlgErr != nil {
 					if w := winPtr.Load(); w != nil {
 						w.Update(func() {
-							model.RecordError(dlgErr.Error())
+							model.OpenPathFallback(defaultDir, dlgErr.Error())
 						})
 					}
 					return
 				}
-				if strings.TrimSpace(chosen) == "" {
-					return
-				}
-				loaded, loadErr := model.LoadFromPath(ctx, chosen)
-				if w := winPtr.Load(); w != nil {
-					w.Update(func() {
-						if loadErr != nil {
-							model.RecordError(loadErr.Error())
-							return
-						}
-						model.ApplyLoadedDocument(loaded)
-					})
+				if strings.TrimSpace(chosen) != "" {
+					loadPathAsyncUI(&winPtr, model, chosen)
 				}
 			}()
 			return
 		}
+		if trimmed == uiapp.ActionFileOpenPathSubmit {
+			path, resolveErr := model.ResolveOpenPathInput()
+			if resolveErr != nil {
+				model.RecordError(resolveErr.Error())
+				return
+			}
+			loadPathAsyncUI(&winPtr, model, path)
+			return
+		}
 		if strings.HasPrefix(trimmed, uiapp.ActionFileOpenPrefix) {
-			path := strings.TrimSpace(strings.TrimPrefix(trimmed, uiapp.ActionFileOpenPrefix))
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				loaded, loadErr := model.LoadFromPath(ctx, path)
-				if w := winPtr.Load(); w != nil {
-					w.Update(func() {
-						if loadErr != nil {
-							model.RecordError(loadErr.Error())
-							return
-						}
-						model.ApplyLoadedDocument(loaded)
-					})
-				}
-			}()
+			loadPathAsyncUI(&winPtr, model, strings.TrimSpace(strings.TrimPrefix(trimmed, uiapp.ActionFileOpenPrefix)))
 			return
 		}
 		if trimmed == uiapp.ActionReloadDocument {
@@ -320,70 +413,33 @@ func launchGUI(opts cliOptions) error {
 	dispatchFromIPC := func(ctx context.Context, action string) (any, error) {
 		trimmed := strings.TrimSpace(action)
 		if trimmed == uiapp.ActionFileOpenDialog {
+			return ipcOpenDialog(ctx, model, trimmed)
+		}
+		if trimmed == uiapp.ActionFileOpenPathSubmit {
 			var (
-				dialogFn   uiapp.OpenFileDialogFunc
-				defaultDir string
-				activePath string
+				path       string
+				resolveErr error
 			)
 			mygo.RunOnMain(func() {
-				dialogFn = model.OpenFileDialogFunc()
-				defaultDir = model.DefaultOpenDir()
-				activePath = model.DocPathSig.Peek()
+				path, resolveErr = model.ResolveOpenPathInput()
+				if resolveErr != nil {
+					model.RecordError(resolveErr.Error())
+				}
 			})
-			if dialogFn == nil {
-				err := fmt.Errorf("file open dialog unavailable")
-				mygo.RunOnMain(func() {
-					model.RecordError(err.Error())
-				})
-				return nil, err
+			if resolveErr != nil {
+				return nil, resolveErr
 			}
-			chosen, dlgErr := dialogFn(ctx, defaultDir)
-			if dlgErr != nil {
-				mygo.RunOnMain(func() {
-					model.RecordError(dlgErr.Error())
-				})
-				return nil, dlgErr
-			}
-			if strings.TrimSpace(chosen) == "" {
-				return map[string]any{
-					"dispatched":  trimmed,
-					"opened":      false,
-					"cancelled":   true,
-					"active_file": activePath,
-				}, nil
-			}
-			loaded, loadErr := model.LoadFromPath(ctx, chosen)
+			activePath, loadErr := loadAndActivateIPC(ctx, model, path)
 			if loadErr != nil {
-				mygo.RunOnMain(func() {
-					model.RecordError(loadErr.Error())
-				})
 				return nil, loadErr
 			}
-			mygo.RunOnMain(func() {
-				model.ApplyLoadedDocument(loaded)
-				activePath = model.DocPathSig.Peek()
-			})
-			return map[string]any{
-				"dispatched":  trimmed,
-				"opened":      true,
-				"cancelled":   false,
-				"active_file": activePath,
-			}, nil
+			return map[string]any{"dispatched": trimmed, "active_file": activePath}, nil
 		}
 		if strings.HasPrefix(trimmed, uiapp.ActionFileOpenPrefix) {
-			path := strings.TrimSpace(strings.TrimPrefix(trimmed, uiapp.ActionFileOpenPrefix))
-			loaded, loadErr := model.LoadFromPath(ctx, path)
+			activePath, loadErr := loadAndActivateIPC(ctx, model, strings.TrimSpace(strings.TrimPrefix(trimmed, uiapp.ActionFileOpenPrefix)))
 			if loadErr != nil {
-				mygo.RunOnMain(func() {
-					model.RecordError(loadErr.Error())
-				})
 				return nil, loadErr
 			}
-			var activePath string
-			mygo.RunOnMain(func() {
-				model.ApplyLoadedDocument(loaded)
-				activePath = model.DocPathSig.Peek()
-			})
 			return map[string]any{"dispatched": trimmed, "active_file": activePath}, nil
 		}
 		if trimmed == uiapp.ActionReloadDocument {

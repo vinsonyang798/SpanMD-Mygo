@@ -108,7 +108,7 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 				ui.Show(func() bool {
 					return m.OutlineSig != nil && len(m.OutlineSig.Get()) > 0
 				}, func() {
-					ui.List(func() []outlineRowItem {
+					listEl := ui.List(func() []outlineRowItem {
 						if m.OutlineSig == nil {
 							return nil
 						}
@@ -183,6 +183,23 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 							style.Width(style.Fill),
 							style.Height(style.Fill),
 						)
+					ui.Effect(func() {
+						if m.ActiveHeadingIdxSig == nil {
+							return
+						}
+						idx := m.ActiveHeadingIdxSig.Get()
+						if idx < 0 {
+							return
+						}
+						first, last := listEl.Visible()
+						if first == 0 && last == 0 {
+							listEl.ScrollTo(idx, style.Center)
+							return
+						}
+						if (idx <= first && first > 0) || idx >= max(first+1, last-1) {
+							listEl.ScrollTo(idx, style.Center)
+						}
+					})
 				})
 			})
 		})

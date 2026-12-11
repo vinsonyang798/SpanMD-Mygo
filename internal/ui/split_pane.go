@@ -54,6 +54,8 @@ type splitScrollSync struct {
 	pendingSourceY     float64
 	previewPostPending bool
 	pendingPreviewY    float32
+	lastPreviewJumpSeq uint64
+	previewOutlineSync func(y, maxY float32)
 }
 
 type refDefByteRange struct {
@@ -311,7 +313,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 
 	th := m.Theme
 	m.ClearPreviewBlockBounds()
-	sync := &splitScrollSync{lastSyncedBlock: -1}
+	sync := &splitScrollSync{lastSyncedBlock: -1, lastPreviewJumpSeq: m.OutlineJumpSeq()}
 	sync.alive.Store(true)
 	ui.OnCleanup(func() {
 		sync.alive.Store(false)
@@ -353,6 +355,11 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 					sync.lastPreviewY = curPY
 					sync.hasLastPreviewY = true
 
+					if seq := m.OutlineJumpSeq(); seq != sync.lastPreviewJumpSeq {
+						sync.lastPreviewJumpSeq = seq
+					} else if sync.previewOutlineSync != nil {
+						sync.previewOutlineSync(curPY, float32(m.ReadScroll.MaxY()))
+					}
 					sess := sync.activeSess
 					st := sync.activeState
 					if sess == nil || st == nil || st.Buffer == nil || st.ViewportHeight() <= 0 {
@@ -494,6 +501,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 								})
 						})
 
+						sourceOutlineSync := newEditorOutlineScrollSync(m)
 						edEl := editor.View(st).
 							DrawOver(func(_ *ui.Painter, _ ui.Rect) {
 								if !sync.alive.Load() || sync.activeState != st || st.ViewportHeight() <= 0 || m.ReadScroll == nil {
@@ -505,10 +513,12 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 									sync.suppressSourceOn = false
 									sync.lastSourceY = curY
 									sync.hasLastSourceY = true
+									sourceOutlineSync.AbsorbJump(m, st)
 									if diff <= 2.0 {
 										return
 									}
 								}
+								sourceOutlineSync.Observe(ctx, m, st)
 								if sync.hasLastSourceY && math.Abs(curY-sync.lastSourceY) <= 0.5 {
 									return
 								}
@@ -574,6 +584,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 							return true
 						})
 						ui.OnCleanup(func() {
+							sourceOutlineSync.Stop()
 							m.ClearFocusEditorCallback(focusTok)
 						})
 						edEl.AutoFocus()
@@ -673,6 +684,12 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 							if m.ReadScroll != nil {
 								listEl.TrackScroll(m.ReadScroll)
 							}
+							sync.previewOutlineSync = func(y, maxY float32) {
+								first, last := listEl.Visible()
+								if last > first {
+									m.SyncActiveHeadingForVisibleBlocks(first, last, maxY > 0 && y >= maxY-2)
+								}
+							}
 							ui.Effect(func() {
 								idx := m.PreviewSyncBlockSig.Get()
 								if idx < 0 || idx == sync.lastSyncedBlock {
@@ -699,6 +716,9 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 							)
 						if m.ReadScroll != nil {
 							scrollCol = scrollCol.TrackScroll(m.ReadScroll)
+						}
+						sync.previewOutlineSync = func(y, maxY float32) {
+							m.SyncActiveHeadingForScrollRatio(y, maxY)
 						}
 						scrollCol.Children(func() {
 							ui.Column().

@@ -314,6 +314,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 		)
 		var alive atomic.Bool
 		alive.Store(true)
+		outlineSync := newEditorOutlineScrollSync(m)
 
 		// WatchFunc keeps signal/bound writes in apply (outside owned reactive scope)
 		// while reactively tracking editor version, selections, asset revisions, and
@@ -383,6 +384,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 
 		ui.OnCleanup(func() {
 			alive.Store(false)
+			outlineSync.Stop()
 			m.ClearPreviewBlockBounds()
 		})
 
@@ -430,6 +432,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 						if !alive.Load() {
 							return
 						}
+						outlineSync.Observe(ctx, m, st)
 						if hasLastRes && sess.Buffer != nil {
 							var containerRect ui.Rect
 							if edEl.Valid() {

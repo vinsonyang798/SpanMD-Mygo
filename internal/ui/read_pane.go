@@ -14,6 +14,30 @@ type readPaneKey struct {
 	large    bool
 }
 
+type readScrollPos struct {
+	y    float32
+	maxY float32
+}
+
+func watchReadScrollOutline(m *WorkspaceModel, onScroll func(y, maxY float32)) {
+	if m == nil || m.ReadScroll == nil {
+		return
+	}
+	lastJumpSeq := m.OutlineJumpSeq()
+	ui.Watch(func() readScrollPos {
+		return readScrollPos{y: m.ReadScroll.Y(), maxY: m.ReadScroll.MaxY()}
+	}, func(cur, prev readScrollPos) {
+		if cur == prev && cur.y == 0 {
+			return
+		}
+		if seq := m.OutlineJumpSeq(); seq != lastJumpSeq {
+			lastJumpSeq = seq
+			return
+		}
+		onScroll(cur.y, cur.maxY)
+	})
+}
+
 // BuildReadPane mounts the scrollable Markdown viewer with RenderBridge math,
 // Mermaid, and WorkspaceFs image integration under SemanticEditorPreviewPane.
 func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
@@ -105,6 +129,13 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 						listEl.ScrollTo(target.Block, style.Center)
 					}
 				})
+				watchReadScrollOutline(m, func(y, maxY float32) {
+					first, last := listEl.Visible()
+					if last <= first {
+						return
+					}
+					m.SyncActiveHeadingForVisibleBlocks(first, last, maxY > 0 && y >= maxY-2)
+				})
 				return
 			}
 
@@ -121,6 +152,7 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 				)
 			if m.ReadScroll != nil {
 				col = col.TrackScroll(m.ReadScroll)
+				watchReadScrollOutline(m, m.SyncActiveHeadingForScrollRatio)
 			}
 			col.Children(func() {
 				ui.Column().Style(

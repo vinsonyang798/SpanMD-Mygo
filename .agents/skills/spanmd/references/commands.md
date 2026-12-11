@@ -101,10 +101,13 @@ hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', windo
 
 # 2. cua-driver 0.47.5 MCP 后台检查规范（仅用 delivery_mode: "background"，禁止 bring_to_front / foreground）：
 #    - list_windows({app: "spanmd"}) -> 定位 pid & window_id
-#    - get_window_state({pid, window_id})：首次唤醒 GTK4 AT-SPI（elements=1），紧接第 2 次读取即得完整 10–12 节点控件树
-#    - click(element_token) / hotkey / type_text / press_key 均以 delivery_mode: "background" 精确投递至 Hyprland 窗口
-#    - 隐藏工作区 99 上交互后先调 spmdctl action window.force_repaint，若需 zwlr_screencopy 读取最新 swapchain 帧可补一次无害 Right 键冲刷 unshown 帧
-#    - 用 verify_state 断言窗口与按钮存在；退出后确认 list_windows 与 hyprctl clients -j 均为 0 窗口
+#    - P2 已知工具限制：(a) MyGo GTK4/Vulkan 画布在 AT-SPI 中仅返回根节点（elements=1），
+#      须结合 max_image_dimension=0 视觉截图坐标或 spmdctl bounds 定位元素；
+#      (b) 后台未聚焦工作区上 cua-driver scroll 滚轮事件无效，滚屏验证请改用 Ctrl+Home/End、
+#      spmdctl action 或隔离嵌套 Hyprland 未遮挡虚拟输出 HL-100（详见 mygo-pitfalls.md）。
+#    - click(x, y) / hotkey / type_text / press_key 均以 delivery_mode: "background" 精确投递至 Hyprland 窗口
+#    - 隐藏工作区 99 上交互后先调 spmdctl action window.force_repaint（必要时补一次 Right 键或改用 spmdctl capture）
+#    - 用 verify_state 断言窗口存在；退出后确认 list_windows 与 hyprctl clients -j 均为 0 窗口
 ```
 
 ## 3. 全平台 Action 与快捷键映射总表
@@ -118,7 +121,8 @@ hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', windo
 | `editor.mode.source` | `Ctrl+2` | `Cmd+2` | 全局 | 切换纯源码编辑 |
 | `editor.mode.split` | `Ctrl+3` | `Cmd+3` | 全局 | 切换分栏源码+预览 |
 | `editor.mode.live_preview` | `Ctrl+4` | `Cmd+4` | 全局 | 切换所见即所得实时预览 |
-| `file.open_dialog` / `editor.save` / `document.reload` | `Ctrl+O` / `Ctrl+S` / `Ctrl+R` (`F5`) | `Cmd+O` / `Cmd+S` / `Cmd+R` | 全局 | 全部走 `WorkspaceFs`（`Ctrl+O` 在后台协程调 `mygo.Dialog.Open`） |
+| `file.open_dialog` / `editor.save` / `document.reload` | `Ctrl+O` / `Ctrl+S` / `Ctrl+R` (`F5`) | `Cmd+O` / `Cmd+S` / `Cmd+R` | 全局 | 全部走 `WorkspaceFs`（`Ctrl+O` 先行 `NO_AUTO_START` Portal 预检再在协程调 `mygo.Dialog.Open`，失败/阻塞即报错并唤起 `OpenPathBar` 降级） |
+| `file.open_path_bar` / `file.open_path_submit` / `file.open_path_close` | 内联开启 / `Enter` / `Esc` | 同左 | 全局/`OpenPathBar` | 当原生选文件门户不可用或 via IPC 显式呼出 `OpenPathBar` 时，经 `file.open:<path>` -> `WorkspaceFs` 打开并还原焦点 |
 | `search.find` / `next` / `prev` / `close` | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` / `Esc` | 全局/搜索栏 | 驱动查找条并经 `SelectAndRefresh()` + Read 预览跳转；`Esc` 在编辑态还焦给编辑器 |
 | `workspace.toggle_sidebar` / `toggle_outline` | `Ctrl+Shift+B` (`Ctrl+B` 非编辑态) / `Ctrl+Shift+O` | `Cmd+Shift+B` / `Cmd+Shift+O` | 全局 | 开关侧栏文件树 / 大纲树 |
 | `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏开关与多标签导航 |

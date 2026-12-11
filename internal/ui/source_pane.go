@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"math"
 	"slices"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -9,6 +11,79 @@ import (
 
 	"spanmd/internal/automation"
 )
+
+type editorOutlineScrollSync struct {
+	alive         atomic.Bool
+	lastJumpSeq   uint64
+	lastScrollYMs int64
+	hasScrollY    bool
+	postPending   bool
+	first         int
+	last          int
+	atBottom      bool
+}
+
+func newEditorOutlineScrollSync(m *WorkspaceModel) *editorOutlineScrollSync {
+	var seq uint64
+	if m != nil {
+		seq = m.OutlineJumpSeq()
+	}
+	s := &editorOutlineScrollSync{lastJumpSeq: seq}
+	s.alive.Store(true)
+	return s
+}
+
+func (s *editorOutlineScrollSync) Stop() {
+	if s != nil {
+		s.alive.Store(false)
+	}
+}
+
+func (s *editorOutlineScrollSync) AbsorbJump(m *WorkspaceModel, st *editor.State) {
+	if s == nil || m == nil || st == nil {
+		return
+	}
+	s.lastJumpSeq = m.OutlineJumpSeq()
+	s.lastScrollYMs = int64(math.Round(st.ScrollY() * 1000))
+	s.hasScrollY = true
+}
+
+func (s *editorOutlineScrollSync) Observe(ctx *ui.Context, m *WorkspaceModel, st *editor.State) {
+	if s == nil || ctx == nil || m == nil || st == nil || !s.alive.Load() || st.ViewportHeight() <= 0 || st.Buffer == nil {
+		return
+	}
+	curY := st.ScrollY()
+	curMilli := int64(math.Round(curY * 1000))
+	if seq := m.OutlineJumpSeq(); seq != s.lastJumpSeq {
+		s.lastJumpSeq = seq
+		s.lastScrollYMs = curMilli
+		s.hasScrollY = true
+		return
+	}
+	if !s.hasScrollY {
+		s.hasScrollY = true
+		s.lastScrollYMs = curMilli
+		if curMilli == 0 {
+			return
+		}
+	} else if curMilli == s.lastScrollYMs {
+		return
+	}
+	s.lastScrollYMs = curMilli
+	s.first, s.last = st.VisibleLines()
+	lineCount := st.Buffer.LineCount()
+	maxY := st.LineTop(lineCount) - st.ViewportHeight()
+	s.atBottom = (maxY > 0 && curY >= maxY-2) || (lineCount > 1 && s.last >= lineCount-2)
+	if !s.postPending {
+		s.postPending = true
+		ctx.Post(func() {
+			s.postPending = false
+			if s.alive.Load() {
+				m.SyncActiveHeadingForVisibleLines(s.first, s.last, s.atBottom)
+			}
+		})
+	}
+}
 
 type sourceEditorSyncKey struct {
 	version    uint64
@@ -112,12 +187,18 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 						})
 				})
 
-				edEl := editor.View(st).Style(
-					style.Grow(1),
-					style.MinHeight(0),
-					style.Width(style.Fill),
-					style.Height(style.Fill),
-				)
+				scrollSync := newEditorOutlineScrollSync(m)
+
+				edEl := editor.View(st).
+					DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+						scrollSync.Observe(ctx, m, st)
+					}).
+					Style(
+						style.Grow(1),
+						style.MinHeight(0),
+						style.Width(style.Fill),
+						style.Height(style.Fill),
+					)
 				focusTok := m.SetFocusEditorCallback(func() bool {
 					if !edEl.Valid() {
 						return false
@@ -126,6 +207,7 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 					return true
 				})
 				ui.OnCleanup(func() {
+					scrollSync.Stop()
 					m.ClearFocusEditorCallback(focusTok)
 				})
 				edEl.AutoFocus()

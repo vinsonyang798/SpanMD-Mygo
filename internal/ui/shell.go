@@ -201,6 +201,7 @@ func (s *Shell) Build() {
 
 		BuildTabsBar(m, s.Dispatch)
 		BuildSearchBar(m, s.Dispatch)
+		BuildOpenPathBar(m, s.Dispatch)
 
 		// Main workspace area: Sidebar | Editor Canvas | Outline Panel.
 		ui.Row().

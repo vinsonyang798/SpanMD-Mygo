@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -116,6 +118,8 @@ type chromeState struct {
 	sidebarOpen      bool
 	outlineOpen      bool
 	searchOpen       bool
+	openPathOpen     bool
+	openPathValue    string
 	workspaceRoot    string
 	tree             []spanfs.DirEntry
 	collapsedDirs    map[string]bool
@@ -160,10 +164,13 @@ type WorkspaceModel struct {
 	FrameTickSig        *ui.Signal[uint64]
 	SidebarOpenSig      *ui.Signal[bool]
 	OutlineOpenSig      *ui.Signal[bool]
-	SearchOpenSig       *ui.Signal[bool]
-	SearchQuerySig      *ui.Signal[string]
-	SearchCountSig      *ui.Signal[string]
-	SearchFocusTickSig  *ui.Signal[uint64]
+	SearchOpenSig        *ui.Signal[bool]
+	SearchQuerySig       *ui.Signal[string]
+	SearchCountSig       *ui.Signal[string]
+	SearchFocusTickSig   *ui.Signal[uint64]
+	OpenPathOpenSig      *ui.Signal[bool]
+	OpenPathValueSig     *ui.Signal[string]
+	OpenPathFocusTickSig *ui.Signal[uint64]
 	TreeSig             *ui.Signal[[]SidebarRow]
 	OutlineSig          *ui.Signal[[]doc.HeadingItem]
 	ActiveHeadingIdxSig *ui.Signal[int]
@@ -187,8 +194,10 @@ type WorkspaceModel struct {
 	cursorSel        editor.Selection
 	activeBlockIdx   *int
 	previewSyncBlock *int
-	readScrollSeq    uint64
-	imeMarkedText    *string
+	readScrollSeq   uint64
+	outlineJumpSeq  atomic.Uint64
+	jumpPinnedBlock int
+	imeMarkedText   *string
 	savingPaths      map[string]int
 	inFlightSaves    map[string][]inFlightSave
 	lastSavedDisk    map[string]savedDiskRecord
@@ -272,10 +281,13 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		FrameTickSig:        ui.NewSignal[uint64](0),
 		SidebarOpenSig:      ui.NewSignal(true),
 		OutlineOpenSig:      ui.NewSignal(true),
-		SearchOpenSig:       ui.NewSignal(false),
-		SearchQuerySig:      ui.NewSignal(""),
-		SearchCountSig:      ui.NewSignal(""),
-		SearchFocusTickSig:  ui.NewSignal[uint64](0),
+		SearchOpenSig:        ui.NewSignal(false),
+		SearchQuerySig:       ui.NewSignal(""),
+		SearchCountSig:       ui.NewSignal(""),
+		SearchFocusTickSig:   ui.NewSignal[uint64](0),
+		OpenPathOpenSig:      ui.NewSignal(false),
+		OpenPathValueSig:     ui.NewSignal(""),
+		OpenPathFocusTickSig: ui.NewSignal[uint64](0),
 		TreeSig:             ui.NewSignalFunc[[]SidebarRow](nil, slices.Equal),
 		OutlineSig:          ui.NewSignalFunc[[]doc.HeadingItem](nil, slices.Equal),
 		ActiveHeadingIdxSig: ui.NewSignal(-1),
@@ -292,6 +304,7 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		inFlightSaves:       make(map[string][]inFlightSave),
 		lastSavedDisk:       make(map[string]savedDiskRecord),
 		projector:           doc.NewLivePreviewProjector(),
+		jumpPinnedBlock:     -1,
 		tabs: tabBook{
 			order:    []string{WelcomeFileName},
 			sessions: map[string]*doc.DocumentSession{WelcomeFileName: sess},
@@ -390,23 +403,158 @@ func (m *WorkspaceModel) DefaultOpenDir() string {
 	return m.chrome.workspaceRoot
 }
 
+func defaultOpenInputValue(defaultDir string) string {
+	trimmed := strings.TrimSpace(defaultDir)
+	if trimmed == "" {
+		return ""
+	}
+	clean := filepath.Clean(trimmed)
+	if strings.HasSuffix(clean, string(filepath.Separator)) {
+		return clean
+	}
+	return clean + string(filepath.Separator)
+}
+
+func (m *WorkspaceModel) restoreWorkspaceFocus(editable bool, focusEditor func() bool, focusRoot func()) {
+	if editable && focusEditor != nil && focusEditor() {
+		return
+	}
+	if focusRoot != nil {
+		focusRoot()
+	}
+}
+
+// OpenPathFallback activates the inline path input bar seeded with defaultDir and, when
+// reason is non-empty, surfaces the failure message in ErrorSig/LastError.
+func (m *WorkspaceModel) OpenPathFallback(defaultDir, reason string) {
+	if strings.TrimSpace(defaultDir) == "" {
+		defaultDir = m.DefaultOpenDir()
+	}
+	prefill := defaultOpenInputValue(defaultDir)
+
+	m.mu.Lock()
+	m.chrome.searchOpen = false
+	m.chrome.search.Clear()
+	m.chrome.openPathOpen = true
+	if prefill != "" || m.chrome.openPathValue == "" {
+		m.chrome.openPathValue = prefill
+	}
+	if msg := strings.TrimSpace(reason); msg != "" {
+		m.lastError = msg
+	}
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	if m.OpenPathFocusTickSig != nil {
+		m.OpenPathFocusTickSig.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	if titleCb != nil {
+		titleCb(title)
+	}
+}
+
+// UpdateOpenPathValue stores val from either direct model calls or OpenPathBar input edits.
+func (m *WorkspaceModel) UpdateOpenPathValue(val string) {
+	m.mu.Lock()
+	changed := m.chrome.openPathValue != val
+	m.chrome.openPathValue = val
+	if changed {
+		m.buildAndPublishSnapshotLocked()
+	}
+	m.mu.Unlock()
+	if m.OpenPathValueSig != nil && m.OpenPathValueSig.Peek() != val {
+		m.OpenPathValueSig.Set(val)
+	}
+}
+
+// CloseOpenPathBar hides the inline path input bar and restores keyboard focus to the active pane.
+func (m *WorkspaceModel) CloseOpenPathBar() bool {
+	m.mu.Lock()
+	if !m.chrome.openPathOpen {
+		m.mu.Unlock()
+		return false
+	}
+	m.chrome.openPathOpen = false
+	sess := m.activeSessionLocked()
+	editable := sess != nil && sess.Mode.IsEditable()
+	focusEditor := m.focusEditorFn
+	focusRoot := m.focusRootFn
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+	m.restoreWorkspaceFocus(editable, focusEditor, focusRoot)
+	return true
+}
+
+func (m *WorkspaceModel) ResolveOpenPathInput() (string, error) {
+	var raw string
+	if m.OpenPathValueSig != nil {
+		raw = m.OpenPathValueSig.Peek()
+	}
+	if strings.TrimSpace(raw) == "" {
+		m.mu.Lock()
+		raw = m.chrome.openPathValue
+		m.mu.Unlock()
+	}
+	trimmed := strings.TrimSpace(raw)
+	baseDir := m.DefaultOpenDir()
+	if trimmed == "" || (baseDir != "" && trimmed == defaultOpenInputValue(baseDir)) {
+		return "", fmt.Errorf("enter a file path to open")
+	}
+	if strings.HasPrefix(trimmed, "~/") {
+		if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+			trimmed = filepath.Join(home, trimmed[2:])
+		}
+	}
+	if !filepath.IsAbs(trimmed) && !strings.HasPrefix(trimmed, `\\`) && !strings.HasPrefix(trimmed, "//") && !strings.HasPrefix(trimmed, "file://") && baseDir != "" {
+		trimmed = filepath.Join(baseDir, trimmed)
+	}
+	return trimmed, nil
+}
+
 // OpenFromDialog prompts via OpenFileDialogFunc and opens the selected path (returning opened=false on cancel).
+// On error, timeout, or missing handler, it surfaces the error reason and opens the inline path fallback bar.
 func (m *WorkspaceModel) OpenFromDialog(ctx context.Context) (activeFile string, opened bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	defaultDir := m.DefaultOpenDir()
 	fn := m.OpenFileDialogFunc()
 	if fn == nil {
 		err := fmt.Errorf("file open dialog unavailable")
-		m.RecordError(err.Error())
+		m.OpenPathFallback(defaultDir, err.Error())
 		return "", false, err
 	}
-	chosen, err := fn(ctx, m.DefaultOpenDir())
-	if err != nil {
-		m.RecordError(err.Error())
+	type dialogResult struct {
+		chosen string
+		err    error
+	}
+	ch := make(chan dialogResult, 1)
+	go func() {
+		chosen, dlgErr := fn(ctx, defaultDir)
+		ch <- dialogResult{chosen: chosen, err: dlgErr}
+	}()
+	var res dialogResult
+	select {
+	case res = <-ch:
+	case <-ctx.Done():
+		err := ctx.Err()
+		m.OpenPathFallback(defaultDir, fmt.Sprintf("file open dialog unavailable: %v", err))
 		return "", false, err
 	}
-	if strings.TrimSpace(chosen) == "" {
+	if res.err != nil {
+		m.OpenPathFallback(defaultDir, res.err.Error())
+		return "", false, res.err
+	}
+	if strings.TrimSpace(res.chosen) == "" {
 		return m.DocPathSig.Peek(), false, nil
 	}
-	if err := m.OpenPath(ctx, chosen); err != nil {
+	if err := m.OpenPath(ctx, res.chosen); err != nil {
 		return "", false, err
 	}
 	return m.DocPathSig.Peek(), true, nil
@@ -597,7 +745,10 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		m.Bridge.SetDocPath(path)
 		m.lastError = ""
 		m.imeMarkedText = nil
-		m.chrome.activeHeadingIdx = -1
+		m.chrome.openPathOpen = false
+		m.jumpPinnedBlock = -1
+		_, sel := m.activeCursorLocked(existing)
+		m.chrome.activeHeadingIdx = existing.OutlineIndexAtByte(existing.ClampByte(sel.Head))
 		if loaded.WorkspaceRoot != "" && m.chrome.workspaceRoot == "" {
 			m.chrome.workspaceRoot = loaded.WorkspaceRoot
 			m.chrome.tree = loaded.Tree
@@ -646,7 +797,9 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
 	m.imeMarkedText = nil
-	m.chrome.activeHeadingIdx = -1
+	m.chrome.openPathOpen = false
+	m.jumpPinnedBlock = -1
+	m.chrome.activeHeadingIdx = sess.OutlineIndexAtByte(0)
 	m.scrollOffsetY = 0
 	if loaded.WorkspaceRoot != "" && m.chrome.workspaceRoot != loaded.WorkspaceRoot {
 		m.chrome.workspaceRoot = loaded.WorkspaceRoot
@@ -709,7 +862,10 @@ func (m *WorkspaceModel) activateExistingTabLocked(path string, sess *doc.Docume
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
 	m.imeMarkedText = nil
-	m.chrome.activeHeadingIdx = -1
+	m.chrome.openPathOpen = false
+	m.jumpPinnedBlock = -1
+	_, sel := m.activeCursorLocked(sess)
+	m.chrome.activeHeadingIdx = sess.OutlineIndexAtByte(sess.ClampByte(sel.Head))
 	m.scrollOffsetY = 0
 	m.recomputeSearchLocked(sess)
 	m.syncModeBlocksOnSwitchLocked(sess, sess.Mode)
@@ -1171,6 +1327,7 @@ func (m *WorkspaceModel) RefreshTree(ctx context.Context) error {
 // OpenSearch opens the in-document search bar and bumps SearchFocusTickSig.
 func (m *WorkspaceModel) OpenSearch() {
 	m.mu.Lock()
+	m.chrome.openPathOpen = false
 	m.chrome.searchOpen = true
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -1184,11 +1341,15 @@ func (m *WorkspaceModel) OpenSearch() {
 
 // CloseSearch closes the search bar, clears matches, and restores focus to the
 // active editor view in editable modes (falling back to rootFocusFn in Read mode).
-// It is a safe no-op when search is already closed.
+// If SearchBar is already closed while OpenPathBar is open, it dismisses OpenPathBar instead.
 func (m *WorkspaceModel) CloseSearch() {
 	m.mu.Lock()
 	if !m.chrome.searchOpen {
+		openPathOpen := m.chrome.openPathOpen
 		m.mu.Unlock()
+		if openPathOpen {
+			m.CloseOpenPathBar()
+		}
 		return
 	}
 	m.chrome.searchOpen = false
@@ -1204,12 +1365,7 @@ func (m *WorkspaceModel) CloseSearch() {
 	if titleCb != nil {
 		titleCb(title)
 	}
-	if editable && focusEditor != nil && focusEditor() {
-		return
-	}
-	if focusRoot != nil {
-		focusRoot()
-	}
+	m.restoreWorkspaceFocus(editable, focusEditor, focusRoot)
 }
 
 func (m *WorkspaceModel) scrollReadPreviewToMatch(match doc.SearchMatch) {
@@ -1229,6 +1385,7 @@ func (m *WorkspaceModel) scrollReadPreviewToMatch(match doc.SearchMatch) {
 		sess.SyncASTIfNeeded()
 		if blockIdx, ok := sess.BlockIndexForByte(match.Start); ok {
 			m.readScrollSeq++
+			m.jumpPinnedBlock = blockIdx
 			target := ReadScrollTarget{Seq: m.readScrollSeq, Block: blockIdx}
 			m.mu.Unlock()
 			m.ReadScrollTargetSig.Set(target)
@@ -1263,6 +1420,7 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	m.mu.Unlock()
 
 	if hasMatch {
+		m.outlineJumpSeq.Add(1)
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 		m.syncSignalsOnly()
@@ -1288,6 +1446,7 @@ func (m *WorkspaceModel) SearchNext() {
 	m.mu.Unlock()
 
 	if hasMatch {
+		m.outlineJumpSeq.Add(1)
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 		m.syncSignalsOnly()
@@ -1313,6 +1472,7 @@ func (m *WorkspaceModel) SearchPrev() {
 	m.mu.Unlock()
 
 	if hasMatch {
+		m.outlineJumpSeq.Add(1)
 		m.Controller.SelectAndRefresh(match.Start, match.End)
 		m.Controller.ScrollToLine(match.Line)
 		m.syncSignalsOnly()
@@ -1353,6 +1513,7 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	}
 	h := sess.Outline[idx]
 	m.chrome.activeHeadingIdx = idx
+	m.outlineJumpSeq.Add(1)
 	mv := m.markdownView.Load()
 	mode := sess.Mode
 	blockIdx, hasBlock := sess.BlockIndexForByte(h.Start)
@@ -1373,6 +1534,9 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 			mv.ScrollToAnchor(searchLineAnchorPrefix + strconv.Itoa(h.Line))
 		}
 	} else if hasScrollTarget && m.ReadScrollTargetSig != nil {
+		m.mu.Lock()
+		m.jumpPinnedBlock = blockIdx
+		m.mu.Unlock()
 		m.ReadScrollTargetSig.Set(scrollTarget)
 	}
 	return nil
@@ -2643,6 +2807,7 @@ func intPtr(v int) *int {
 }
 
 func (m *WorkspaceModel) syncModeBlocksOnSwitchLocked(sess *doc.DocumentSession, prevMode doc.EditorMode) {
+	m.jumpPinnedBlock = -1
 	if sess == nil {
 		m.activeBlockIdx = nil
 		m.previewSyncBlock = nil
@@ -2674,14 +2839,102 @@ func (m *WorkspaceModel) syncModeBlocksOnSwitchLocked(sess *doc.DocumentSession,
 	}
 }
 
+// OutlineJumpSeq reports the monotonic counter incremented on explicit outline/search jumps
+// so programmatic ScrollTo frames do not override the jumped heading highlight.
+func (m *WorkspaceModel) OutlineJumpSeq() uint64 {
+	return m.outlineJumpSeq.Load()
+}
+
+func (m *WorkspaceModel) commitScrolledHeadingLocked(nextIdx int) {
+	if nextIdx == m.chrome.activeHeadingIdx {
+		m.mu.Unlock()
+		return
+	}
+	m.chrome.activeHeadingIdx = nextIdx
+	m.buildAndPublishSnapshotLocked()
+	m.mu.Unlock()
+	if m.ActiveHeadingIdxSig != nil {
+		m.ActiveHeadingIdxSig.Set(nextIdx)
+	}
+}
+
+// SyncActiveHeadingForVisibleLines updates the highlighted outline heading from the
+// current editor viewport lines (or final heading when scrolled to bottom).
+func (m *WorkspaceModel) SyncActiveHeadingForVisibleLines(first, last int, atBottom bool) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil {
+		m.mu.Unlock()
+		return
+	}
+	sess.SyncASTIfNeeded()
+	targetLine := max(0, first)
+	if atBottom {
+		targetLine = max(first, last)
+	}
+	m.commitScrolledHeadingLocked(sess.OutlineIndexAtLine(targetLine))
+}
+
+// SyncActiveHeadingForVisibleBlocks updates the highlighted outline heading from a
+// virtualized block list's half-open [first, last) visible slice.
+func (m *WorkspaceModel) SyncActiveHeadingForVisibleBlocks(first, last int, atBottom bool) {
+	m.mu.Lock()
+	if m.jumpPinnedBlock >= 0 {
+		if m.jumpPinnedBlock >= first && m.jumpPinnedBlock < last {
+			m.mu.Unlock()
+			return
+		}
+		m.jumpPinnedBlock = -1
+	}
+	sess := m.activeSessionLocked()
+	if sess == nil {
+		m.mu.Unlock()
+		return
+	}
+	sess.SyncASTIfNeeded()
+	targetBlock := max(0, first)
+	if atBottom && last > first {
+		targetBlock = last - 1
+	}
+	m.commitScrolledHeadingLocked(sess.OutlineIndexAtBlock(targetBlock))
+}
+
+// SyncActiveHeadingForScrollRatio estimates the active heading for unvirtualized ScrollViews.
+func (m *WorkspaceModel) SyncActiveHeadingForScrollRatio(y, maxY float32) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil {
+		m.mu.Unlock()
+		return
+	}
+	sess.SyncASTIfNeeded()
+	lineCount := 0
+	if sess.Buffer != nil {
+		lineCount = sess.Buffer.LineCount()
+	}
+	var targetLine int
+	if y <= 0.5 || maxY <= 0.5 {
+		targetLine = 0
+	} else if y >= maxY-2 {
+		targetLine = max(0, lineCount-1)
+	} else {
+		ratio := max(0.0, min(1.0, float64(y)/float64(maxY)))
+		targetLine = int(math.Round(ratio * float64(max(0, lineCount-1))))
+	}
+	m.commitScrolledHeadingLocked(sess.OutlineIndexAtLine(targetLine))
+}
+
 func (m *WorkspaceModel) syncBlocksFromCursorLocked(sess *doc.DocumentSession) {
+	m.jumpPinnedBlock = -1
 	if sess == nil {
 		m.activeBlockIdx = nil
 		m.previewSyncBlock = nil
+		m.chrome.activeHeadingIdx = -1
 		return
 	}
 	_, sel := m.activeCursorLocked(sess)
 	head := sess.ClampByte(sel.Head)
+	m.chrome.activeHeadingIdx = sess.OutlineIndexAtByte(head)
 	switch sess.Mode {
 	case doc.ModeLivePreview:
 		if bi, ok := sess.BlockIndexForByte(head); ok {
@@ -2743,6 +2996,8 @@ type signalSnapshot struct {
 	searchOpen       bool
 	searchQuery      string
 	searchCount      string
+	openPathOpen     bool
+	openPathValue    string
 	activeHeadingIdx int
 	workspaceRoot    string
 	treeRows         []SidebarRow
@@ -2767,6 +3022,13 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 	if snap.IMEMarkedText != nil {
 		imeText = *snap.IMEMarkedText
 	}
+	openPathVal := m.chrome.openPathValue
+	if m.chrome.openPathOpen && m.OpenPathValueSig != nil {
+		if curVal := m.OpenPathValueSig.Peek(); curVal != "" {
+			m.chrome.openPathValue = curVal
+			openPathVal = curVal
+		}
+	}
 	out := signalSnapshot{
 		title:            snap.WindowTitle,
 		lastError:        m.lastError,
@@ -2775,6 +3037,8 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 		searchOpen:       m.chrome.searchOpen,
 		searchQuery:      m.chrome.search.Query,
 		searchCount:      formatSearchCount(m.chrome.search),
+		openPathOpen:     m.chrome.openPathOpen,
+		openPathValue:    openPathVal,
 		activeHeadingIdx: m.chrome.activeHeadingIdx,
 		workspaceRoot:    m.chrome.workspaceRoot,
 		treeRows:         flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs),
@@ -2839,6 +3103,12 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 	m.SearchOpenSig.Set(s.searchOpen)
 	m.SearchQuerySig.Set(s.searchQuery)
 	m.SearchCountSig.Set(s.searchCount)
+	if m.OpenPathOpenSig != nil {
+		m.OpenPathOpenSig.Set(s.openPathOpen)
+	}
+	if m.OpenPathValueSig != nil && m.OpenPathValueSig.Peek() != s.openPathValue {
+		m.OpenPathValueSig.Set(s.openPathValue)
+	}
 	m.ActiveHeadingIdxSig.Set(s.activeHeadingIdx)
 	m.WorkspaceRootSig.Set(s.workspaceRoot)
 	if !slices.Equal(m.TreeSig.Peek(), s.treeRows) {
@@ -3355,6 +3625,25 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"cancelled":   !opened,
 			"active_file": activeFile,
 		}, nil
+
+	case trimmed == ActionFileOpenPathBar:
+		m.OpenPathFallback(m.DefaultOpenDir(), "")
+		return map[string]any{"dispatched": trimmed, "open_path_open": true}, nil
+
+	case trimmed == ActionFileOpenPathClose:
+		closed := m.CloseOpenPathBar()
+		return map[string]any{"dispatched": trimmed, "closed": closed, "open_path_open": false}, nil
+
+	case trimmed == ActionFileOpenPathSubmit:
+		path, resolveErr := m.ResolveOpenPathInput()
+		if resolveErr != nil {
+			m.RecordError(resolveErr.Error())
+			return nil, resolveErr
+		}
+		if err := m.OpenPath(ctx, path); err != nil {
+			return nil, err
+		}
+		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
 
 	case strings.HasPrefix(trimmed, ActionFileOpenPrefix):
 		path := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionFileOpenPrefix))
