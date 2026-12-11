@@ -1,7 +1,7 @@
 ---
 name: spanmd
 description: SpanMD（Go CGO_ENABLED=0 + MyGo 1.0 Native UI）项目知识库。当用户请求：(1) 了解 SpanMD 架构、不变量 I1-I7、包边界或 Phase G1-G4 路线；(2) 查询开发构建、零依赖门禁、spmdctl 自省或 hypruse 验收命令与快捷键；(3) 处理 4 级公式降级、gomathgo/Mermaid 渲染、RenderEngine 契约或 Plan B 触发阈值；(4) 排查 MyGo v1.0.0-beta.10 / gomathgo 已知框架坑（Icon 死锁、currentColor 退黑、Select+Refresh 等）；(5) 查询 Omarchy Wayland / Windows 11 WSL2 / macOS 跨平台规范、内部模块接口或归档 Rust 黄金基线时触发。
-version: "1.0.29"
+version: "1.0.30"
 created_at: "2026-12-10"
 updated_at: "2026-12-11"
 ---
@@ -29,6 +29,7 @@ updated_at: "2026-12-11"
 
 ## 更新日志
 
+- **v1.0.30 (2026-12-11)**: 配置 GitHub 公开远端 `origin = https://github.com/vinsonyang798/SpanMD-Mygo.git` 并完成首次非强制推送（`master:main`，初始基线 `34aa31b` 共 `81` 提交，全历史 `494` blobs 密钥扫描 0 命中、`>10 MB` 大文件 0 个）；`PR-14`/`PR-16` 维持挂起。
 - **v1.0.29 (2026-12-11)**: **CUA 修复 PR Review Gate 获批并合入 `master`**（合并提交 `7beee42`，源分支 `fix/cua-portal-fallback-outline-sync` @ `8421857`）；`PR-14`（待 Win11+WSL2 / Apple Silicon macOS 真机与用户拍板）与 `PR-16` 继续挂起不启动。
 - **v1.0.28 (2026-12-11)**: 完成 **CUA 修复 PR**（分支 `fix/cua-portal-fallback-outline-sync`，基于 `master` @ `48e0a5b`，已于 `7beee42` 合入 `master`；`PR-14`/`PR-16` 继续挂起不启动）：① **P1 `Ctrl+O` Portal 预检与非阻塞降级** — [`cmd/spanmd/portal_linux.go`](../../../cmd/spanmd/portal_linux.go) + [`portal_other.go`](../../../cmd/spanmd/portal_other.go) 以零三方依赖纯标准库 D-Bus `NO_AUTO_START (0x02)` 协议预检 `org.freedesktop.portal.Desktop` 与 `FileChooser`（500ms 超时），异常/缺失/阻塞时 via [`cmd/spanmd/main.go`](../../../cmd/spanmd/main.go) + [`internal/ui/open_path_bar.go`](../../../internal/ui/open_path_bar.go) 在 `last_error`/`ErrorSig` 显式报错并唤起内联 `OpenPathBar`（路由 `file.open_path_submit` -> `WorkspaceFs`，不阻塞 UI 与 IPC）；② **P3 大纲高亮与自动滚动同步** — [`internal/doc/outline.go`](../../../internal/doc/outline.go)（二分 `OutlineIndexAtLine`/`OutlineIndexAtBlock`）、[`internal/ui/workspace_model.go`](../../../internal/ui/workspace_model.go)、[`outline_panel.go`](../../../internal/ui/outline_panel.go)、[`read_pane.go`](../../../internal/ui/read_pane.go)、[`source_pane.go`](../../../internal/ui/source_pane.go)、[`live_preview_pane.go`](../../../internal/ui/live_preview_pane.go) 与 [`split_pane.go`](../../../internal/ui/split_pane.go) 补齐搜索跳转、光标导航、大/小文档视口滚动的大纲高亮同步与 `ui.List.ScrollTo(..., style.Center)`；③ **P2 CUA 工具限制建档** — 将 GTK4/Vulkan AT-SPI 仅见根节点及未聚焦后台工作区滚轮空转记入 Pitfall 文档与命令规范（不改业务代码绕过）；④ **门禁与实机复验**：`./scripts/check-gates.sh` 6/6 PASS（`bin/spanmd 18,870,535 B / 18.00 MiB`、`bin/spanmd.exe 19,734,016 B / 18.82 MiB`、`bin/spanmd-darwin-arm64 17,696,274 B / 16.88 MiB`、`bin/spmdctl 3,469,472 B / 3.31 MiB`，7 包非竞态与 `-race` 全绿）、`TestProbeLinuxPortal_HostBusReadOnly` 在宿主总线 `0.006s` 只读通过、`BenchmarkPrecheck_*` `0 B/op, 0 allocs/op`、`BenchmarkDense200KB_UIFrameProfile` `7.577 ms/op`，以及 ws `99` (`cua-driver`) + 隔离无 Portal 嵌套 Hyprland (`HL-100`) 共 6 张实拍截图目视确认。
 - **v1.0.27 (2026-12-11)**: **Batch 7 Review Gate 获批并合入 `master`**（合并提交 `dfbaebd`，源分支 `fix/batch-7-automation-ime-verification` @ `5d2c4a8`），**`PLAN-FIX-INTERROGATE.md` 全量 `$interrogate` 50 项缺陷（`3 P1 + 47 P2`）已 7 批全数关闭（`50 / 50`）**；`PR-14`（待真机）与 `PR-16`（待拍板）继续挂起不启动。
