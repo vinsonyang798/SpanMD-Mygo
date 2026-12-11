@@ -9,6 +9,61 @@ import (
 	"spanmd/internal/automation"
 )
 
+func inlineBarInputStyle(th SpanMDTheme, font string, fontSize, minW, maxW float32) style.Attr {
+	return style.Of(
+		style.Width(minW),
+		style.MinWidth(minW),
+		style.MaxWidth(maxW),
+		style.Font(font),
+		style.FontSize(fontSize),
+		style.TextColor(th.TextColor),
+		style.Background(th.CanvasBg),
+		style.BorderWidth(1),
+		style.BorderColor(th.CardBorder),
+		style.Radius(6),
+		style.Padding(4, 8, 4, 8),
+	)
+}
+
+func inlineBarRow(key string, role ui.AccessRole, label string, th SpanMDTheme) ui.Element {
+	return ui.Row().
+		Key(key).
+		Role(role).
+		Label(label).
+		Style(
+			style.Width(style.Fill),
+			style.Height(40),
+			style.Shrink(0),
+			style.Background(th.SurfaceBg),
+			style.BorderWidth(0, 0, 1, 0),
+			style.BorderColor(th.CardBorder),
+			style.Padding(4, 12, 4, 12),
+			style.Gap(8),
+			style.Align(style.Center),
+		)
+}
+
+func buildInlineBarButton(th SpanMDTheme, label, key, action string, dispatch func(string)) {
+	ui.Button(label).
+		Key(key).
+		Role(ui.RoleButton).
+		Style(
+			style.Background(th.CanvasBg),
+			style.TextColor(th.TextColor),
+			style.BorderWidth(1),
+			style.BorderColor(th.CardBorder),
+			style.Radius(6),
+			style.Padding(4, 10, 4, 10),
+			style.Font(th.Typography.ProseFont),
+			style.FontSize(12),
+			style.Shrink(0),
+			style.Cursor(style.CursorPointer),
+		).
+		OnClick(func() {
+			dispatch(action)
+		})
+}
+
 // BuildSearchBar mounts the reactive in-document find bar wrapped in ui.Show
 // so closing search prunes search.bar from the view tree.
 func BuildSearchBar(m *WorkspaceModel, dispatch func(string)) {
@@ -23,42 +78,7 @@ func BuildSearchBar(m *WorkspaceModel, dispatch func(string)) {
 	th := m.Theme
 
 	ui.Show(m.SearchOpenSig, func() {
-		searchButton := func(label, key, action string) {
-			ui.Button(label).
-				Key(key).
-				Role(ui.RoleButton).
-				Style(
-					style.Background(th.CanvasBg),
-					style.TextColor(th.TextColor),
-					style.BorderWidth(1),
-					style.BorderColor(th.CardBorder),
-					style.Radius(6),
-					style.Padding(4, 10, 4, 10),
-					style.Font(th.Typography.ProseFont),
-					style.FontSize(12),
-					style.Shrink(0),
-					style.Cursor(style.CursorPointer),
-				).
-				OnClick(func() {
-					dispatch(action)
-				})
-		}
-
-		ui.Row().
-			Key(automation.SemanticSearchBar).
-			Role(ui.RoleSearch).
-			Label("Search Bar").
-			Style(
-				style.Width(style.Fill),
-				style.Height(40),
-				style.Shrink(0),
-				style.Background(th.SurfaceBg),
-				style.BorderWidth(0, 0, 1, 0),
-				style.BorderColor(th.CardBorder),
-				style.Padding(4, 12, 4, 12),
-				style.Gap(8),
-				style.Align(style.Center),
-			).
+		inlineBarRow(automation.SemanticSearchBar, ui.RoleSearch, "Search Bar", th).
 			Children(func() {
 				inp := ui.TextInput(m.SearchQuerySig).
 					Placeholder("Find in document...").
@@ -85,18 +105,7 @@ func BuildSearchBar(m *WorkspaceModel, dispatch func(string)) {
 					})
 				inp.Key("search.input").
 					Label("Find in document").
-					Style(
-						style.Width(280),
-						style.MaxWidth(360),
-						style.Font(th.Typography.ProseFont),
-						style.FontSize(13),
-						style.TextColor(th.TextColor),
-						style.Background(th.CanvasBg),
-						style.BorderWidth(1),
-						style.BorderColor(th.CardBorder),
-						style.Radius(6),
-						style.Padding(4, 8, 4, 8),
-					).
+					Style(inlineBarInputStyle(th, th.Typography.ProseFont, 13, 280, 360)).
 					AutoFocus()
 
 				// Watch runs signal writes (SearchCountSig, snapshot) in apply rather than an Effect
@@ -124,9 +133,9 @@ func BuildSearchBar(m *WorkspaceModel, dispatch func(string)) {
 						style.Shrink(0),
 					)
 
-				searchButton("Prev", "search.prev", ActionSearchPrev)
-				searchButton("Next", "search.next", ActionSearchNext)
-				searchButton("Close", "search.close", ActionSearchClose)
+				buildInlineBarButton(th, "Prev", "search.prev", ActionSearchPrev, dispatch)
+				buildInlineBarButton(th, "Next", "search.next", ActionSearchNext, dispatch)
+				buildInlineBarButton(th, "Close", "search.close", ActionSearchClose, dispatch)
 			})
 	})
 }

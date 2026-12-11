@@ -17,6 +17,9 @@ const (
 	ActionModeLivePreview = "editor.mode.live_preview"
 
 	ActionFileOpenDialog         = "file.open_dialog"
+	ActionFileOpenPathBar        = "file.open_path_bar"
+	ActionFileOpenPathClose      = "file.open_path_close"
+	ActionFileOpenPathSubmit     = "file.open_path_submit"
 	ActionFileOpenPrefix         = "file.open:"
 	ActionReloadDocument         = "document.reload"
 	ActionForceRepaint           = "window.force_repaint"
