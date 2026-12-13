@@ -65,9 +65,9 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 	tt := ui.NewTesterWith(func() {
 		ctx := ui.Current()
 		ctx.SetTheme(model.Theme.UI)
-		RegisterRootShortcutsWithMode(dispatch, func() bool {
+		RegisterRootShortcuts(dispatch, func() bool {
 			return model.Mode().IsEditable()
-		})
+		}, nil)
 
 		ui.Column().
 			Style(

@@ -25,9 +25,9 @@ func mountSplitTester(t *testing.T, model *WorkspaceModel, width, height float32
 	tt := ui.NewTesterWith(func() {
 		ctx := ui.Current()
 		ctx.SetTheme(model.Theme.UI)
-		RegisterRootShortcutsWithMode(dispatch, func() bool {
+		RegisterRootShortcuts(dispatch, func() bool {
 			return model.Mode().IsEditable()
-		})
+		}, nil)
 
 		root := ui.Column().
 			Focusable().

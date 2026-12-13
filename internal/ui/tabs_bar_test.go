@@ -61,7 +61,7 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 	tt := ui.NewTesterWith(func() {
 		ctx := ui.Current()
 		ctx.SetTheme(model.Theme.UI)
-		RegisterRootShortcuts(dispatch)
+		RegisterRootShortcuts(dispatch, nil, nil)
 
 		root := ui.Column().
 			Focusable().

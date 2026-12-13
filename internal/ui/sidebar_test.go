@@ -56,7 +56,7 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 	}
 
 	tt := ui.NewTesterWith(func() {
-		RegisterRootShortcuts(dispatch)
+		RegisterRootShortcuts(dispatch, nil, nil)
 		root := ui.Row().
 			Focusable().
 			Style(

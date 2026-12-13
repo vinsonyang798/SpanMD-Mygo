@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -474,5 +475,57 @@ func TestRecordErrorDoesNotFlipDirty(t *testing.T) {
 	}
 	if model.ErrorSig.Peek() != "dirty error" || reg.Snapshot().LastError == nil || *reg.Snapshot().LastError != "dirty error" {
 		t.Fatalf("RecordError did not update LastError while dirty")
+	}
+}
+
+func findForbiddenMenuAccelerators(items []*mygo.MenuItem) []string {
+	forbidden := map[string]bool{
+		"cmdorctrl+c":       true,
+		"cmdorctrl+v":       true,
+		"cmdorctrl+x":       true,
+		"cmdorctrl+z":       true,
+		"cmdorctrl+shift+z": true,
+		"cmdorctrl+y":       true,
+		"cmdorctrl+a":       true,
+	}
+	var out []string
+	var walk func(list []*mygo.MenuItem)
+	walk = func(list []*mygo.MenuItem) {
+		for _, it := range list {
+			if it == nil {
+				continue
+			}
+			norm := strings.ToLower(strings.Join(strings.Fields(it.Accelerator), ""))
+			if forbidden[norm] {
+				out = append(out, fmt.Sprintf(
+					"menu item %q (%s) binds text-editing accelerator %q which hijacks SearchBar/TextArea; bind via RegisterRootShortcuts with isEditorFocused scope (Pitfall 19)",
+					it.Label, it.ID, it.Accelerator,
+				))
+			}
+			if len(it.Submenu) > 0 {
+				walk(it.Submenu)
+			}
+		}
+	}
+	walk(items)
+	return out
+}
+
+func TestBuildAppMenuForbidsTextInputEditingAccelerators(t *testing.T) {
+	menu := BuildAppMenu(nil)
+	if violations := findForbiddenMenuAccelerators(menu.Items()); len(violations) > 0 {
+		t.Fatalf("unexpected forbidden menu accelerator(s):\n%s", strings.Join(violations, "\n"))
+	}
+	synthetic := []*mygo.MenuItem{
+		{
+			Label: "Edit",
+			Submenu: []*mygo.MenuItem{
+				{ID: ActionEditorPaste, Label: "Paste", Accelerator: "CmdOrCtrl+V"},
+				{ID: ActionEditorCut, Label: "Cut", Accelerator: "CmdOrCtrl+X"},
+			},
+		},
+	}
+	if violations := findForbiddenMenuAccelerators(synthetic); len(violations) != 2 {
+		t.Fatalf("expected 2 caught menu accelerator hijacks, got %d (%v)", len(violations), violations)
 	}
 }

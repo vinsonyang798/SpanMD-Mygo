@@ -21,7 +21,7 @@ func mountOutlineTester(t *testing.T, model *WorkspaceModel) *ui.Tester {
 	tt := ui.NewTesterWith(func() {
 		ctx := ui.Current()
 		ctx.SetTheme(model.Theme.UI)
-		RegisterRootShortcuts(dispatch)
+		RegisterRootShortcuts(dispatch, nil, nil)
 
 		root := ui.Row().
 			Focusable().

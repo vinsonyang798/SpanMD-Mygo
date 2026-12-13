@@ -142,17 +142,9 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 	return mygo.NewMenu(top)
 }
 
-// RegisterRootShortcuts binds global UI shortcuts directly onto the root view tree for both
+// RegisterRootShortcuts binds global UI shortcuts on the root view tree for both
 // native execution and headless ui.Tester runs (Pitfall 5).
-func RegisterRootShortcuts(dispatch func(action string)) {
-	RegisterRootShortcutsWithMode(dispatch, nil)
-}
-
-func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func() bool) {
-	RegisterRootShortcutsWithScope(dispatch, isEditable, nil)
-}
-
-func RegisterRootShortcutsWithScope(dispatch func(action string), isEditable func() bool, isEditorFocused func() bool) {
+func RegisterRootShortcuts(dispatch func(action string), isEditable func() bool, isEditorFocused func() bool) {
 	if dispatch == nil {
 		return
 	}

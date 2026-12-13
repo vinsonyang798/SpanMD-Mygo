@@ -102,7 +102,7 @@ func (s *Shell) Build() {
 	m.SetFallbackClipboardProvider(NewContextClipboardProvider(ctx))
 
 	var canvasEl ui.Element
-	RegisterRootShortcutsWithScope(
+	RegisterRootShortcuts(
 		s.Dispatch,
 		func() bool { return m.Mode().IsEditable() },
 		func() bool { return canvasEl.Valid() && canvasEl.FocusWithin() },
