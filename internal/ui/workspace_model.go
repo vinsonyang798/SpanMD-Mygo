@@ -877,10 +877,6 @@ func (m *WorkspaceModel) PrepareReload(ctx context.Context) (LoadedDocument, boo
 	return loaded, false, nil
 }
 
-func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
-	_ = m.ApplyReloadChecked(loaded)
-}
-
 // ApplyReloadChecked applies loaded disk content unless concurrent local edits modified the buffer.
 func (m *WorkspaceModel) ApplyReloadChecked(loaded LoadedDocument) error {
 	if loaded.Path == "" {

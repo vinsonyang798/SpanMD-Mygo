@@ -175,6 +175,7 @@ select_re = re.compile(r"\.Select\s*\(")
 insert_re = re.compile(r"\.Insert\s*\(")
 editor_scroll_re = re.compile(r"\b(?:[A-Za-z0-9_]*[Ss]tate|st)\.ScrollTo\s*\(")
 dialog_re = re.compile(r"\bmygo\.Dialog\.")
+buf_string_re = re.compile(r"\.Buffer\.String\s*\(")
 width0_re = re.compile(r"\bWidth\s*\(\s*0\s*\)")
 grow1_re = re.compile(r"\bGrow\s*\(\s*1\s*\)")
 
@@ -214,6 +215,11 @@ for rel, full in iter_go_files(include_tests=True):
         for lineno, line in enumerate(stripped_lines, 1):
             if dialog_re.search(line):
                 errors.append(f"FAIL [Pitfall 19/21]: {rel}:{lineno}: direct mygo.Dialog.* forbidden; route via openNativeFileDialog in cmd/spanmd/native_dialog.go")
+
+    if not is_test and not rel.startswith("internal/doc/"):
+        for lineno, line in enumerate(stripped_lines, 1):
+            if buf_string_re.search(line):
+                errors.append(f"FAIL [I2]: {rel}:{lineno}: direct Buffer.String() strips CRLF/MIXED; use sess.SerializedString() for disk bytes or sess.NormalizedSource() for LF text")
 
     if not is_test and rel == "internal/doc/table_block.go":
         if width0_re.search(stripped_text) and grow1_re.search(stripped_text):

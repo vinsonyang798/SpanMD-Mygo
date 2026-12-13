@@ -108,7 +108,9 @@ func TestBatch1_PR08_2_ManualReloadDoesNotOverwriteConcurrentEdit(t *testing.T) 
 		t.Fatalf("InsertText failed")
 	}
 
-	model.ApplyReload(loaded)
+	if err := model.ApplyReloadChecked(loaded); err == nil {
+		t.Fatalf("expected ApplyReloadChecked error on dirty concurrent edit")
+	}
 
 	sess := model.ActiveSession()
 	if sess == nil || sess.SerializedString() != "UNSAVED original\n" {
