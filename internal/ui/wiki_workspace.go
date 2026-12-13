@@ -624,6 +624,7 @@ func (m *WorkspaceModel) RenameDocument(ctx context.Context, oldPath, newPath st
 		m.mu.Unlock()
 	}
 
+	m.migrateBookmarksOnRename(ctx, oldNorm, newNorm)
 	m.RebuildWikiIndex(ctx)
 	m.syncWatchTarget()
 	m.syncSignalsOnly()

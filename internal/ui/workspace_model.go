@@ -186,6 +186,8 @@ type WorkspaceModel struct {
 	PreviewContentSig    *ui.Signal[string]
 	BacklinksRevSig      *ui.Signal[uint64]
 	SpacesRevSig         *ui.Signal[uint64]
+	BookmarksRevSig      *ui.Signal[uint64]
+	SearchReplaceSig     *ui.Signal[string]
 	ReadScroll           *ui.ScrollState
 
 	mu               sync.Mutex
@@ -269,6 +271,13 @@ type WorkspaceModel struct {
 	spaceStorePath  string
 	spaceRev        atomic.Uint64
 	appliedSpaceRev atomic.Uint64
+
+	bookmarks          []Bookmark
+	bookmarkSeq        uint64
+	bookmarkStorePath  string
+	bookmarkRev        atomic.Uint64
+	appliedBookmarkRev atomic.Uint64
+	searchReplaceText  string
 }
 
 type backtickPairTracker struct {
@@ -420,6 +429,8 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		PreviewContentSig:    ui.NewSignal(WelcomeMarkdown),
 		BacklinksRevSig:      ui.NewSignal[uint64](0),
 		SpacesRevSig:         ui.NewSignal[uint64](0),
+		BookmarksRevSig:      ui.NewSignal[uint64](0),
+		SearchReplaceSig:     ui.NewSignal(""),
 		ReadScroll:           ui.NewScrollState(),
 		savingPaths:          make(map[string]int),
 		inFlightSaves:        make(map[string][]inFlightSave),
@@ -954,6 +965,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		}
 		m.recomputeSearchLocked(existing)
 		m.syncModeBlocksOnSwitchLocked(existing, existing.Mode)
+		m.rebindBookmarksLocked(path, existing.EditSource())
 		sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 		m.mu.Unlock()
 
@@ -1014,6 +1026,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	}
 	m.recomputeSearchLocked(sess)
 	m.syncModeBlocksOnSwitchLocked(sess, sess.Mode)
+	m.rebindBookmarksLocked(path, sess.EditSource())
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
 
@@ -1196,6 +1209,7 @@ func (m *WorkspaceModel) ApplyReloadChecked(loaded LoadedDocument) error {
 				m.recomputeSearchLocked(sess)
 				syncActive = true
 			}
+			m.rebindBookmarksLocked(path, sess.EditSource())
 		}
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
@@ -1684,6 +1698,147 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	if titleCb != nil {
 		titleCb(title)
 	}
+}
+
+func (m *WorkspaceModel) UpdateSearchReplaceText(text string) {
+	m.mu.Lock()
+	m.searchReplaceText = text
+	m.mu.Unlock()
+	if m.SearchReplaceSig != nil && m.SearchReplaceSig.Peek() != text {
+		m.SearchReplaceSig.Set(text)
+	}
+}
+
+func (m *WorkspaceModel) ReplaceCurrentMatch() (bool, error) {
+	var replacement string
+	hasSigVal := false
+	if m.SearchReplaceSig != nil {
+		replacement = m.SearchReplaceSig.Peek()
+		hasSigVal = true
+	}
+
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.Buffer == nil {
+		m.mu.Unlock()
+		return false, fmt.Errorf("no active document")
+	}
+	if !sess.Mode.IsEditable() {
+		msg := "cannot replace in Read mode; switch to Source, Split, or LivePreview"
+		m.lastError = msg
+		sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+		m.mu.Unlock()
+		m.applySignals(sigSnap)
+		if titleCb != nil {
+			titleCb(title)
+		}
+		return false, fmt.Errorf("%s", msg)
+	}
+	if hasSigVal {
+		m.searchReplaceText = replacement
+	} else {
+		replacement = m.searchReplaceText
+	}
+	curVer := sess.Buffer.Version()
+	if !m.chrome.searchOpen || m.searchSyncedSess != sess || m.searchSyncedVer != curVer {
+		m.chrome.searchOpen = true
+		m.recomputeSearchLocked(sess)
+	}
+	match, ok := m.chrome.search.Current()
+	if !ok {
+		m.mu.Unlock()
+		return false, nil
+	}
+	if !sess.ApplyEdit(match.Start, match.End, replacement) {
+		m.mu.Unlock()
+		return false, nil
+	}
+	m.recomputeSearchLocked(sess)
+	caretTarget := sess.ClampByte(match.Start + len(replacement))
+	nextMatch, hasNext := m.chrome.search.SelectNearest(caretTarget)
+	caretLine := 0
+	if !hasNext {
+		src := sess.EditSource()
+		caretLine = strings.Count(src[:caretTarget], "\n")
+	}
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	if hasNext {
+		m.Controller.SelectAndRefresh(nextMatch.Start, nextMatch.End)
+		m.Controller.ScrollToLine(nextMatch.Line)
+	} else {
+		m.Controller.MoveCaretAndRefresh(caretTarget)
+		m.Controller.ScrollToLine(caretLine)
+	}
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+	m.syncSignalsOnly()
+	return true, nil
+}
+
+func (m *WorkspaceModel) ReplaceAllMatches() (int, error) {
+	var replacement string
+	hasSigVal := false
+	if m.SearchReplaceSig != nil {
+		replacement = m.SearchReplaceSig.Peek()
+		hasSigVal = true
+	}
+
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || sess.Buffer == nil {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("no active document")
+	}
+	if !sess.Mode.IsEditable() {
+		msg := "cannot replace in Read mode; switch to Source, Split, or LivePreview"
+		m.lastError = msg
+		sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+		m.mu.Unlock()
+		m.applySignals(sigSnap)
+		if titleCb != nil {
+			titleCb(title)
+		}
+		return 0, fmt.Errorf("%s", msg)
+	}
+	if hasSigVal {
+		m.searchReplaceText = replacement
+	} else {
+		replacement = m.searchReplaceText
+	}
+	curVer := sess.Buffer.Version()
+	if !m.chrome.searchOpen || m.searchSyncedSess != sess || m.searchSyncedVer != curVer {
+		m.chrome.searchOpen = true
+		m.recomputeSearchLocked(sess)
+	}
+	matches := m.chrome.search.Matches
+	if len(matches) == 0 {
+		m.mu.Unlock()
+		return 0, nil
+	}
+	edits := make([]editor.Edit, len(matches))
+	for i, mt := range matches {
+		edits[i] = editor.Edit{Start: mt.Start, End: mt.End, Text: replacement}
+	}
+	if !sess.ApplyEdits(edits) {
+		m.mu.Unlock()
+		return 0, nil
+	}
+	m.recomputeSearchLocked(sess)
+	count := len(edits)
+	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+	m.mu.Unlock()
+
+	m.Controller.Refresh()
+	m.applySignals(sigSnap)
+	if titleCb != nil {
+		titleCb(title)
+	}
+	m.syncSignalsOnly()
+	return count, nil
 }
 
 func (m *WorkspaceModel) SearchNext() {
@@ -3979,6 +4134,13 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 			m.SpacesRevSig.Set(curSpaceRev)
 		}
 	}
+	if m.BookmarksRevSig != nil {
+		curBmRev := m.bookmarkRev.Load()
+		if m.appliedBookmarkRev.Load() != curBmRev {
+			m.appliedBookmarkRev.Store(curBmRev)
+			m.BookmarksRevSig.Set(curBmRev)
+		}
+	}
 	if s.hasSess {
 		m.syncWikiPreviewSignals(s.docPath, s.content, s.contentChanged)
 	}
@@ -4115,6 +4277,7 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 func parseDispatchAction(raw string) (cmd, payload string) {
 	for _, pfx := range []string{
 		ActionSearchQueryPrefix,
+		ActionSearchReplaceTextPrefix,
 		ActionEditorInsertPrefix,
 		ActionEditorIMEPreeditPrefix,
 		ActionEditorIMECommitPrefix,
@@ -4704,6 +4867,83 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"dispatched":      cmd,
 			"active_space_id": m.ActiveSpaceID(),
 			"spaces":          m.Spaces(),
+		}, nil
+
+	case cmd == ActionSearchReplaceTextPrefix:
+		m.UpdateSearchReplaceText(payload)
+		return map[string]any{
+			"dispatched":   action,
+			"replace_text": payload,
+		}, nil
+
+	case cmd == ActionSearchReplace:
+		replaced, err := m.ReplaceCurrentMatch()
+		if err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":  cmd,
+			"replaced":    replaced,
+			"match_count": snap.SearchMatchCount,
+			"dirty":       snap.Dirty,
+		}, nil
+
+	case cmd == ActionSearchReplaceAll:
+		count, err := m.ReplaceAllMatches()
+		if err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched":     cmd,
+			"replaced_count": count,
+			"match_count":    snap.SearchMatchCount,
+			"dirty":          snap.Dirty,
+		}, nil
+
+	case cmd == ActionBookmarkToggle:
+		bm, added, err := m.ToggleBookmarkAtCursor(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched": cmd,
+			"added":      added,
+			"bookmark":   bm,
+			"count":      len(m.ActiveDocBookmarks()),
+		}, nil
+
+	case cmd == ActionBookmarkList:
+		bms := m.ActiveDocBookmarks()
+		return map[string]any{
+			"dispatched": cmd,
+			"doc_path":   m.activeDocPath(),
+			"count":      len(bms),
+			"bookmarks":  bms,
+			"all_count":  len(m.AllBookmarks()),
+		}, nil
+
+	case strings.HasPrefix(cmd, ActionBookmarkJumpPrefix):
+		id := strings.TrimSpace(strings.TrimPrefix(cmd, ActionBookmarkJumpPrefix))
+		if err := m.JumpToBookmark(ctx, id); err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": action,
+			"doc_path":   m.activeDocPath(),
+			"line":       snap.CursorLine + 1,
+		}, nil
+
+	case strings.HasPrefix(cmd, ActionBookmarkRemovePrefix):
+		id := strings.TrimSpace(strings.TrimPrefix(cmd, ActionBookmarkRemovePrefix))
+		if err := m.RemoveBookmark(ctx, id); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched": action,
+			"count":      len(m.ActiveDocBookmarks()),
 		}, nil
 
 	case cmd == ActionQuit:

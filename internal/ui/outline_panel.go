@@ -211,6 +211,160 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 						style.Align(style.Center),
 						style.Justify(style.SpaceBetween),
 					).Children(func() {
+					ui.Row().
+						Style(
+							style.Align(style.Center),
+							style.Gap(6),
+						).Children(func() {
+						ui.Text("Bookmarks").
+							Style(
+								style.Font(th.Typography.ProseFont),
+								style.FontSize(12),
+								style.FontWeight(style.Semibold),
+								style.TextColor(th.TextColor),
+							)
+						ui.Text(func() string {
+							_ = m.DocPathSig.Get()
+							if m.BookmarksRevSig != nil {
+								_ = m.BookmarksRevSig.Get()
+							}
+							return fmt.Sprintf("%d", len(m.ActiveDocBookmarks()))
+						}).
+							Style(
+								style.Font(th.Typography.MonoFont),
+								style.FontSize(11),
+								style.TextColor(th.MutedText),
+							)
+					})
+					ui.Button("★").
+						Key("outline.bookmark.toggle").
+						Role(ui.RoleButton).
+						Label("Toggle bookmark").
+						TabStop(false).
+						FocusRing(false).
+						Style(
+							style.Background(style.Transparent),
+							style.BorderWidth(0),
+							style.Font(th.Typography.ProseFont),
+							style.FontSize(12),
+							style.TextColor(th.AccentBg),
+							style.Padding(1, 4, 1, 4),
+							style.Cursor(style.CursorPointer),
+						).
+						OnClick(func() {
+							if dispatch != nil {
+								dispatch(ActionBookmarkToggle)
+							}
+						})
+				})
+				ui.Show(func() bool {
+					_ = m.DocPathSig.Get()
+					if m.BookmarksRevSig != nil {
+						_ = m.BookmarksRevSig.Get()
+					}
+					return len(m.ActiveDocBookmarks()) > 0
+				}, func() {
+					ui.Column().
+						Key("outline.bookmarks").
+						Role(ui.RoleList).
+						Label("Bookmarks").
+						Style(
+							style.Width(style.Fill),
+							style.Height(104),
+							style.Overflow(style.Clip),
+							style.Padding(0, 0, 6, 0),
+						).Children(func() {
+						ui.List(func() []previewBlockItem {
+							_ = m.DocPathSig.Get()
+							if m.BookmarksRevSig != nil {
+								_ = m.BookmarksRevSig.Get()
+							}
+							return m.BookmarkListItems()
+						}, func(it previewBlockItem) int {
+							return it.Index
+						}, func(it previewBlockItem, _ ui.ListRow) {
+							bmID := it.Path
+							ui.Row().
+								Key(fmt.Sprintf("outline.bookmark.%s", bmID)).
+								Style(
+									style.Width(style.Fill),
+									style.Height(26),
+									style.Padding(0, 6, 0, 8),
+									style.Align(style.Center),
+									style.Radius(4),
+									inactiveRowAttr,
+								).
+								Children(func() {
+									ui.Button(it.Text).
+										Role(ui.RoleButton).
+										Label(it.Text).
+										TabStop(false).
+										FocusRing(false).
+										Style(
+											style.Grow(1),
+											style.MinWidth(0),
+											style.Background(style.Transparent),
+											style.BorderWidth(0),
+											style.Font(th.Typography.ProseFont),
+											style.FontSize(11),
+											inactiveTextAttr,
+											style.Cursor(style.CursorPointer),
+										).
+										OnClick(func() {
+											if dispatch != nil {
+												dispatch(ActionBookmarkJumpPrefix + bmID)
+											}
+										})
+									ui.Button("×").
+										Role(ui.RoleButton).
+										Label("Remove bookmark "+bmID).
+										TabStop(false).
+										FocusRing(false).
+										Style(
+											style.Shrink(0),
+											style.Background(style.Transparent),
+											style.BorderWidth(0),
+											style.Font(th.Typography.MonoFont),
+											style.FontSize(11),
+											style.TextColor(th.MutedText),
+											style.Padding(1, 4, 1, 4),
+											style.Cursor(style.CursorPointer),
+										).
+										OnClick(func() {
+											if dispatch != nil {
+												dispatch(ActionBookmarkRemovePrefix + bmID)
+											}
+										})
+								})
+						}).
+							RowHeight(26).
+							Overscan(4).
+							RowStyle(style.Of(style.Padding(0), style.Background(style.Transparent))).
+							Style(
+								style.Grow(1),
+								style.MinHeight(0),
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+							)
+					})
+				})
+			})
+
+			ui.Column().
+				Style(
+					style.Width(style.Fill),
+					style.Shrink(0),
+					style.BorderWidth(1, 0, 0, 0),
+					style.BorderColor(th.CardBorder),
+				).Children(func() {
+				ui.Row().
+					Style(
+						style.Width(style.Fill),
+						style.Height(28),
+						style.Padding(0, 10, 0, 10),
+						style.Align(style.Center),
+						style.Justify(style.SpaceBetween),
+					).Children(func() {
 					ui.Text("Backlinks").
 						Style(
 							style.Font(th.Typography.ProseFont),
