@@ -2,6 +2,7 @@ package doc
 
 import (
 	"bytes"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -337,6 +338,62 @@ func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {
 		}
 		s.AST.Edit(start, end, astText)
 	}
+	s.LastVer = afterVer
+	s.LastUndoVer = 0
+	s.Dirty = s.isDirty()
+	s.LineEnding = BufferLineEnding(s.Buffer)
+	s.refreshDerived(false)
+	return true
+}
+
+// ApplyEdits applies multiple non-overlapping edits atomically inside a single
+// Buffer.Transact undo step while preserving untouched LF/CRLF/MIXED line endings.
+func (s *DocumentSession) ApplyEdits(edits []editor.Edit) bool {
+	if s == nil || s.Buffer == nil || len(edits) == 0 {
+		return false
+	}
+	s.SyncASTIfNeeded()
+	norm := make([]editor.Edit, 0, len(edits))
+	for _, e := range edits {
+		start := s.ClampByte(e.Start)
+		end := max(start, s.ClampByte(e.End))
+		if start == end && e.Text == "" {
+			continue
+		}
+		norm = append(norm, editor.Edit{Start: start, End: end, Text: e.Text})
+	}
+	if len(norm) == 0 {
+		return false
+	}
+	if len(norm) == 1 {
+		return s.ApplyEdit(norm[0].Start, norm[0].End, norm[0].Text)
+	}
+	sort.Slice(norm, func(i, j int) bool {
+		if norm[i].Start != norm[j].Start {
+			return norm[i].Start > norm[j].Start
+		}
+		return norm[i].End > norm[j].End
+	})
+	for i := 1; i < len(norm); i++ {
+		if norm[i].End > norm[i-1].Start || (norm[i].Start == norm[i-1].Start && norm[i].End == norm[i-1].End) {
+			return false
+		}
+	}
+
+	beforeVer := s.Buffer.Version()
+	s.Buffer.Transact(func() {
+		for _, e := range norm {
+			s.Buffer.Edit(e)
+		}
+	})
+	afterVer := s.Buffer.Version()
+	if afterVer == beforeVer {
+		return false
+	}
+	if s.AST == nil {
+		s.AST = parser.New(DefaultMarkdownExtensions)
+	}
+	s.AST.Set(s.Buffer.String())
 	s.LastVer = afterVer
 	s.LastUndoVer = 0
 	s.Dirty = s.isDirty()

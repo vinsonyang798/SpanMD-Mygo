@@ -170,6 +170,7 @@ type WorkspaceModel struct {
 	OpenPathValueSig     *ui.Signal[string]
 	OpenPathFocusTickSig *ui.Signal[uint64]
 	TableSourceToggleSig *ui.Signal[uint64]
+	TableActionSig       *ui.Signal[uint64]
 	TreeSig              *ui.Signal[[]SidebarRow]
 	OutlineSig           *ui.Signal[[]doc.HeadingItem]
 	ActiveHeadingIdxSig  *ui.Signal[int]
@@ -219,6 +220,9 @@ type WorkspaceModel struct {
 	searchSyncedSess       *doc.DocumentSession
 	searchSyncedVer        uint64
 	backtickPair           backtickPairTracker
+	pendingTableAction     string
+	liveTableMountToken    atomic.Uint64
+	liveTableMountedSeq    uint64
 
 	rootWatch watchSlot
 	fileWatch watchSlot
@@ -368,6 +372,7 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		OpenPathValueSig:     ui.NewSignal(""),
 		OpenPathFocusTickSig: ui.NewSignal[uint64](0),
 		TableSourceToggleSig: ui.NewSignal[uint64](0),
+		TableActionSig:       ui.NewSignal[uint64](0),
 		TreeSig:              ui.NewSignalFunc[[]SidebarRow](nil, slices.Equal),
 		OutlineSig:           ui.NewSignalFunc[[]doc.HeadingItem](nil, outlineStructureEqual),
 		ActiveHeadingIdxSig:  ui.NewSignal(-1),
@@ -468,6 +473,39 @@ func (m *WorkspaceModel) ClearFocusReadCallback(token uint64) {
 		m.focusReadFn = nil
 	}
 	m.mu.Unlock()
+}
+
+func (m *WorkspaceModel) SetLiveTableMounted() uint64 {
+	m.mu.Lock()
+	m.liveTableMountedSeq++
+	tok := m.liveTableMountedSeq
+	m.liveTableMountToken.Store(tok)
+	m.mu.Unlock()
+	return tok
+}
+
+func (m *WorkspaceModel) ClearLiveTableMounted(token uint64) {
+	m.liveTableMountToken.CompareAndSwap(token, 0)
+}
+
+func (m *WorkspaceModel) QueueTableAction(op string) {
+	m.mu.Lock()
+	m.pendingTableAction = op
+	m.mu.Unlock()
+	if m.TableActionSig != nil {
+		m.TableActionSig.Set(m.TableActionSig.Peek() + 1)
+	}
+	if m.Controller != nil {
+		m.Controller.Refresh()
+	}
+}
+
+func (m *WorkspaceModel) ConsumePendingTableAction() string {
+	m.mu.Lock()
+	op := m.pendingTableAction
+	m.pendingTableAction = ""
+	m.mu.Unlock()
+	return op
 }
 
 func (m *WorkspaceModel) FocusReadPane() bool {
@@ -2354,6 +2392,123 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 	return "", false
 }
 
+func (m *WorkspaceModel) runLockedTableMutation(fn func(*doc.DocumentSession) (uint64, int, bool)) (uint64, int, bool) {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return 0, 0, false
+	}
+	ver, idx, applied := fn(sess)
+	m.mu.Unlock()
+	if applied {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ver, idx, applied
+}
+
+func (m *WorkspaceModel) ClearTableCellRangeAt(tableLine int, rng doc.TableCellRange) (uint64, bool) {
+	ver, _, applied := m.runLockedTableMutation(func(sess *doc.DocumentSession) (uint64, int, bool) {
+		v, ok := doc.ClearTableCellRange(sess, tableLine, rng)
+		return v, 0, ok
+	})
+	return ver, applied
+}
+
+func (m *WorkspaceModel) InsertTableRowAt(tableLine, afterRowIdx int) (uint64, int, bool) {
+	return m.runLockedTableMutation(func(sess *doc.DocumentSession) (uint64, int, bool) {
+		return doc.InsertTableRow(sess, tableLine, afterRowIdx)
+	})
+}
+
+func (m *WorkspaceModel) DeleteTableRowAt(tableLine, rowIdx int) (uint64, int, bool) {
+	return m.runLockedTableMutation(func(sess *doc.DocumentSession) (uint64, int, bool) {
+		return doc.DeleteTableRow(sess, tableLine, rowIdx)
+	})
+}
+
+func (m *WorkspaceModel) InsertTableColumnAt(tableLine, afterColIdx int) (uint64, int, bool) {
+	return m.runLockedTableMutation(func(sess *doc.DocumentSession) (uint64, int, bool) {
+		return doc.InsertTableColumn(sess, tableLine, afterColIdx)
+	})
+}
+
+func (m *WorkspaceModel) DeleteTableColumnAt(tableLine, colIdx int) (uint64, int, bool) {
+	return m.runLockedTableMutation(func(sess *doc.DocumentSession) (uint64, int, bool) {
+		return doc.DeleteTableColumn(sess, tableLine, colIdx)
+	})
+}
+
+func (m *WorkspaceModel) CopyTextToClipboard(text string) error {
+	m.mu.Lock()
+	clip := m.clipboard
+	m.mu.Unlock()
+	cw, ok := clip.(ClipboardWriter)
+	if !ok || cw == nil {
+		return nil
+	}
+	return cw.WriteText(text)
+}
+
+func (m *WorkspaceModel) dispatchTableStructureAction(cmd, op string) (any, error) {
+	if op != "reset_col_widths" {
+		m.mu.Lock()
+		sess := m.activeSessionLocked()
+		editable := sess != nil && sess.Mode.IsEditable()
+		m.mu.Unlock()
+		if !editable {
+			msg := "table structure edits require an editable mode"
+			m.RecordError(msg)
+			return nil, fmt.Errorf("%s", msg)
+		}
+	}
+
+	if op == "reset_col_widths" || (m.Mode() == doc.ModeLivePreview && m.liveTableMountToken.Load() != 0) {
+		m.QueueTableAction(op)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": cmd,
+			"queued":     true,
+			"dirty":      snap.Dirty,
+		}, nil
+	}
+
+	_, pos, _, _ := m.readActiveCursorOutsideLock()
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	applied := false
+	if sess != nil && sess.Mode.IsEditable() {
+		if tStart, _, ok := doc.TableLineRangeAt(sess, pos.Line); ok {
+			refRow := 0
+			if pos.Line >= tStart+2 {
+				refRow = pos.Line - tStart - 1
+			}
+			switch op {
+			case "insert_row_below":
+				_, _, applied = doc.InsertTableRow(sess, tStart, refRow)
+			case "delete_row":
+				_, _, applied = doc.DeleteTableRow(sess, tStart, refRow)
+			case "insert_col_right":
+				_, _, applied = doc.InsertTableColumn(sess, tStart, 0)
+			case "delete_col":
+				_, _, applied = doc.DeleteTableColumn(sess, tStart, 0)
+			}
+		}
+	}
+	m.mu.Unlock()
+	if applied {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	snap := m.SyncSnapshot()
+	return map[string]any{
+		"dispatched": cmd,
+		"applied":    applied,
+		"dirty":      snap.Dirty,
+	}, nil
+}
+
 func (m *WorkspaceModel) ApplyTableCellEdit(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -4109,6 +4264,21 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"dispatched": cmd,
 			"toggled":    true,
 		}, nil
+
+	case cmd == ActionTableInsertRowBelow:
+		return m.dispatchTableStructureAction(cmd, "insert_row_below")
+
+	case cmd == ActionTableDeleteRow:
+		return m.dispatchTableStructureAction(cmd, "delete_row")
+
+	case cmd == ActionTableInsertColRight:
+		return m.dispatchTableStructureAction(cmd, "insert_col_right")
+
+	case cmd == ActionTableDeleteCol:
+		return m.dispatchTableStructureAction(cmd, "delete_col")
+
+	case cmd == ActionTableResetColWidths:
+		return m.dispatchTableStructureAction(cmd, "reset_col_widths")
 
 	case cmd == ActionEditorBold:
 		changed := m.FormatBold()
