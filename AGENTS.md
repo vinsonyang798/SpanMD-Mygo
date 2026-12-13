@@ -44,13 +44,27 @@ SpanMD-Mygo/
 
 ---
 
-## 3. Mandatory MyGo Framework Guardrails
+## 3. Rule-to-Enforcement Table & Exceptions
 
-Check [`docs/spec/SPEC-MYGO.md`](docs/spec/SPEC-MYGO.md#L448-L460) before touching editor or render code:
-- Always mutate programmatic selections through `EditorController.SelectAndRefresh()` (`st.Select(...)` + `st.Refresh()`).
-- Never use `style.Width(0) + style.Grow(1)` inside `editor.Block` tables (causes `~760 px` height over-measurement); use fixed/proportional column widths.
-- Mount global shortcuts on the Window/Menu bar (avoiding `ui.Dynamic` focus loss when switching modes).
-- Trigger `automation` `Settle()` / `spmdctl action window.force_repaint` before compositor screenshots on background Hyprland workspaces.
+Every enforceable rule in [`docs/spec/SPEC-MYGO.md`](docs/spec/SPEC-MYGO.md#L448-L460) and `.agents/skills/spanmd/` is backed by a compiler type, AST test, or CI/local gate; remaining items are explicit runtime/judgment rules:
+
+| Rule | Owner / Contract | Enforcement |
+| :--- | :--- | :--- |
+| **`I2` Line-Ending Fidelity (`LF`/`CRLF`/`MIXED`)** | Single canonical `editor.Buffer`, `doc.LineEnding`, `SerializedString()` / `ApplyReloadChecked` | Type (`doc.LineEnding`), deleted `ApplyReload`, Gate 3 (`I2`: forbids `.Buffer.String()` outside `internal/doc/`) |
+| **`I3` Strict `WorkspaceFs` Boundary** | Route all FS/WSL2/process ops through `internal/fs` (`WorkspaceFs`) | Gate 2 (DAG) + Gate 3 (`I3`: forbids `os.*`/`filepath.Walk*`/`EvalSymlinks`/`exec.Command*` outside `internal/fs`) |
+| **`I4` & Pitfall 19/21 Scoped Shortcuts / Safe Dialog** | `RegisterRootShortcuts(dispatch, isEditable, isEditorFocused)`, `openNativeFileDialog` | Single scoped signature (`actions.go`), Gate 3 (forbids `mygo.Dialog.*` outside `cmd/spanmd/native_dialog.go`), `TestBuildAppMenuForbidsTextInputEditingAccelerators` |
+| **`I6` SVG `<text>` Deadlock & Dark Color** | `RenderBridge.ResolveExplicitSVG` (`ExplicitSVG`) + `WithExplicitColor` + `ui.Image`/`p.Image` | Type (`ExplicitSVG`), Gate 3 (`I6`: scans prod & `*_test.go` for `Icon()`) |
+| **`I7` Zero JS/Wasm & DAG Purity** | Zero `sobek`/`wazero`/`qjs`/`mathjax`/`gotreesitter`; strict package layering incl. `internal/automation` | Gate 1 (`I7`), Gate 2 (DAG rules), CI `.github/workflows/gates.yml` |
+| **Save Completion Pairing** | `*SaveTx` idempotent single-use token from `PrepareSave()` | Type (`SaveTx`, unexported `completeSave`) + `TestBatch1_PR10_1_AsyncSaveKeepsDirtyOnConcurrentEdit` |
+| **Pitfall 3 (`Select` / `Insert` / `ScrollTo`)** | Programmatic cursor/scroll mutations must pair with `.Refresh()` | Gate 3 (`Pitfall 3`: forbids bare `.Select(`/`.Insert(`/`editor.State.ScrollTo(` outside `editor_controller.go`) |
+| **Pitfall 4 Fixed-Width Tables** | Fixed/proportional column widths in `editor.Block` tables | Gate 3 (`Pitfall 4`: forbids `Width(0)` + `Grow(1)` in `internal/doc/table_block.go`) |
+| **Pitfall 10 Lock Ordering** | Never read `editor.State`, mutate `*Sig`, or invoke UI callbacks under `m.mu` | AST test (`TestInternalUINoReentrantCallsUnderMutex` in `internal/ui/lock_order_test.go`) |
+| **Pitfall 20 Paint-Phase Purity** | Never call `st.LineTop`/`Rect`/mutators synchronously in `.DrawOver(...)` | AST test (`TestNoLayoutMutationsInsideDrawOver` in `internal/ui/mygo_guardrails_test.go`) |
+| **Pitfall 23 Binary Size & Generic Budget** | Shared `ui.List[previewBlockItem]` / `ui.Watch[uint64]` / `ui.DynamicOn[string]` / `sort.Slice`; keep `MYGO_AUTOMATION` | AST test (`TestUIListAndWatchMonomorphizationBudget`), Gate 3 (`slices.SortFunc`, `mygo_noinspector`), Gate 5 byte SLAs |
+| **Archive Read-Only Oracle** | `archive/rust-gpui/` remains unmodified until Go parity sign-off | Gate 6 (`git diff`/`status` check + `cargo metadata`) |
+| **Runtime Wayland & Window Rules** *(Judgment / Live)* | `I1` Native Wayland (`xwayland: false`, `class == spanmd`), Hyprland `Settle()` / `force_repaint` before capture | Live scripts (`./scripts/verify-all-l3.sh`, `verify-ime-dpi-hyprland.sh`, `HYPRUSE_BACKGROUND=1`) |
+
+Exceptions are permitted only inline on the offending line with reason, expiry date, and human approval: `// spanmd:<rule>-exception reason=<why> expires=<YYYY-MM-DD> approved=<name>` (note `// spanmd:allow-non-text-icon` is checked by Gate 3 for non-`<text>` UI icons).
 
 ---
 
