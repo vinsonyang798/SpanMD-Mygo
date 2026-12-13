@@ -305,11 +305,43 @@ func (s *DocumentSession) PrevHeading(byteOffset int) (HeadingItem, bool) {
 	return s.Outline[prev], true
 }
 
-func (s *DocumentSession) FindHeadingByAnchor(anchorID string) (HeadingItem, bool) {
-	for _, h := range s.Outline {
-		if h.AnchorID == anchorID {
-			return h, true
+// FindHeadingByAnchor returns the outline index matching query (exact AnchorID,
+// trimmed anchor, case-insensitive heading title, or markdown slug), or -1 if none.
+func FindHeadingByAnchor(outline []HeadingItem, query string) int {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" || len(outline) == 0 {
+		return -1
+	}
+	noHash := strings.TrimPrefix(trimmed, "#")
+	if noHash == "" {
+		return -1
+	}
+	for i, h := range outline {
+		if h.AnchorID == trimmed || h.AnchorID == noHash || strings.EqualFold(h.AnchorID, noHash) {
+			return i
 		}
+	}
+	for i, h := range outline {
+		if strings.EqualFold(strings.TrimSpace(h.Title), noHash) {
+			return i
+		}
+	}
+	if slug := markdown.Slug(noHash); slug != "" {
+		for i, h := range outline {
+			if h.AnchorID == slug || strings.EqualFold(h.baseSlug, slug) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func (s *DocumentSession) FindHeadingByAnchor(anchorID string) (HeadingItem, bool) {
+	if s == nil {
+		return HeadingItem{}, false
+	}
+	if idx := FindHeadingByAnchor(s.Outline, anchorID); idx >= 0 {
+		return s.Outline[idx], true
 	}
 	return HeadingItem{}, false
 }

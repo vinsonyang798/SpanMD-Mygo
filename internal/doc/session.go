@@ -125,6 +125,22 @@ func (s *DocumentSession) SerializedString() string {
 	return string(b)
 }
 
+// EditSource returns the canonical buffer text matching editor.Buffer byte offsets
+// used by ApplyEdit and ApplyEdits (even when disk serialization uses CRLF/MIXED).
+func (s *DocumentSession) EditSource() string {
+	if s == nil || s.Buffer == nil {
+		return ""
+	}
+	s.SyncASTIfNeeded()
+	if s.AST != nil {
+		src := s.AST.Source()
+		if len(src) == s.Buffer.Len() {
+			return src
+		}
+	}
+	return s.Buffer.String()
+}
+
 // ClampByte clamps byteOffset to [0, len] and aligns to a UTF-8 rune start boundary without full-line scanning.
 func (s *DocumentSession) ClampByte(byteOffset int) int {
 	if s.Buffer == nil {

@@ -1075,6 +1075,9 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 
 							listEl := ui.List(func() []previewBlockItem {
 								raw := m.ContentSig.Get()
+								if strings.Contains(raw, "[[") && m.BacklinksRevSig != nil {
+									_ = m.BacklinksRevSig.Get()
+								}
 								return m.PreviewBlockItems(m.ActiveSession(), raw)
 							}, func(it previewBlockItem) int {
 								return it.Index
@@ -1187,8 +1190,11 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 								Children(func() {
 									ui.Dynamic(func() {
 										rawContent := m.ContentSig.Get()
-										_ = m.DocPathSig.Get()
+										docPath := m.DocPathSig.Get()
 										_ = m.AssetRevSig.Get()
+										if strings.Contains(rawContent, "[[") && m.BacklinksRevSig != nil {
+											_ = m.BacklinksRevSig.Get()
+										}
 										sess := m.ActiveSession()
 
 										var spans []doc.BlockSpan
@@ -1218,6 +1224,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 													for _, span := range spans {
 														idx := span.Index
 														blockSrc := appendLinkRefDefsWithLabels(sess.BlockSource(span), refDefs, refLabels, span.Kind)
+														blockSrc = m.ExpandMarkdownForPreview(docPath, blockSrc)
 
 														blockEl := ui.Column().
 															Key(fmt.Sprintf("editor.preview.block.%d", idx)).

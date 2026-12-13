@@ -135,6 +135,7 @@ type WorkspaceFs interface {
 	SavePastedImage(ctx context.Context, docPath string, pngBytes []byte) (absPath, relMarkdownLink string, err error)
 	ListDir(ctx context.Context, root string, opts ListDirOptions) ([]DirEntry, error)
 	ResolveAsset(ctx context.Context, docPath string, rawLink string) (ResolvedAsset, error)
+	Rename(ctx context.Context, oldPath, newPath string) error
 	Watch(ctx context.Context, path string) (events <-chan WatchEvent, stop func(), err error)
 }
 

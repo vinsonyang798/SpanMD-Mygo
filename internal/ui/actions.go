@@ -69,6 +69,9 @@ const (
 	ActionDocOutline                = "doc.outline"
 	ActionWorkspaceInfo             = "workspace.info"
 	ActionDocApplyEditPrefix        = "doc.apply_edit:"
+	ActionOpenLinkPrefix            = "wiki.open_link:"
+	ActionWikiBacklinks             = "wiki.backlinks"
+	ActionWikiRenamePrefix          = "wiki.rename:"
 	ActionRenderMetrics             = "render.metrics"
 	ActionQuit                      = "app.quit"
 )

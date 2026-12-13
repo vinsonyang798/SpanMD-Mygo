@@ -1188,3 +1188,44 @@ func TestClampPollInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalFs_Rename(t *testing.T) {
+	ctx := context.Background()
+	fsys := NewDefaultFs()
+	tmp := t.TempDir()
+
+	src := filepath.Join(tmp, "notes", "old.md")
+	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("# Title\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fsys.Rename(ctx, "", src); err == nil {
+		t.Fatalf("expected error on empty source path")
+	}
+	if err := fsys.Rename(ctx, src, src); err != nil {
+		t.Fatalf("same-path rename failed: %v", err)
+	}
+
+	existing := filepath.Join(tmp, "notes", "existing.md")
+	if err := os.WriteFile(existing, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsys.Rename(ctx, src, existing); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected ErrExist when renaming onto distinct existing file, got %v", err)
+	}
+
+	dst := filepath.Join(tmp, "archive", "nested", "renamed.md")
+	if err := fsys.Rename(ctx, src, dst); err != nil {
+		t.Fatalf("Rename(%q, %q) failed: %v", src, dst, err)
+	}
+	if _, err := os.Lstat(src); !os.IsNotExist(err) {
+		t.Fatalf("expected source %q removed, lstat err=%v", src, err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "# Title\n" {
+		t.Fatalf("renamed content=(%q, %v), want %q", string(got), err, "# Title\n")
+	}
+}

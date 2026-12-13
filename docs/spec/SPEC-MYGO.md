@@ -88,6 +88,7 @@ SpanMD-Mygo/
 │   └── spmdctl/                          # 无头自动化 CLI（ping / state / bounds / action / capture）
 ├── internal/
 │   ├── fs/                               # [Zero UI / Zero render] WorkspaceFs, LocalFs, WinUncWslFs, PollWatcher, LineEnding
+│   ├── wiki/                             # [Zero UI / Zero FS] 纯 stdlib `[[wikilink]]`/`![[embed]]` 扫描、工作区索引与无损改名规划
 │   ├── doc/                              # [Zero UI Views] DocumentSession, LivePreview 投影, 固定列宽表块, Outline, Search, ScrollSync
 │   ├── render/                           # [Zero UI / Zero FS] RenderEngine 接口, Precheck, DegradeMathEngine, MermaidEngine, ByteLRU
 │   │   └── math_sobek_planb.go           # //go:build math_sobek_planb（v1 默认不编译）
@@ -110,10 +111,12 @@ flowchart TD
     CTL --> FS["internal/fs (WorkspaceFs, LocalFs, WinUncWslFs)"]
 
     UI --> DOC["internal/doc (Buffer Session, LivePreview, Outline, Search)"]
+    UI --> WIKI["internal/wiki (Pure-Stdlib Wikilink/Embed/Backlinks/Rename)"]
     UI --> RENDER["internal/render (RenderEngine, Precheck, Degrade & Mermaid)"]
     UI --> FS
     UI --> AUTO
 
+    DOC --> WIKI
     DOC --> PRE["MyGo ui/editor & ui/markdown/parser"]
     RENDER -.-> GOMATH["gomathgo / go-mermaid (Encapsulated)"]
     AUTO -.-> MYGO_AUTO["MyGo plugins/automation"]
@@ -194,6 +197,7 @@ type WorkspaceFs interface {
 	SavePastedImage(ctx context.Context, docPath string, pngBytes []byte) (absPath, relMarkdownLink string, err error)
 	ListDir(ctx context.Context, root string, opts ListDirOptions) ([]DirEntry, error)
 	ResolveAsset(ctx context.Context, docPath string, rawLink string) (ResolvedAsset, error)
+	Rename(ctx context.Context, oldPath, newPath string) error
 	Watch(ctx context.Context, path string) (events <-chan WatchEvent, stop func(), err error)
 }
 ```
@@ -252,6 +256,7 @@ type LivePreviewProjector interface {
   - 使用 `ui/markdown/parser` 的**精确字节跨度**生成 `SetLineStyles`（标题放大、代码块底色）、`SetReplacements`（行内 `**`/`*`/`` ` ``/`$...$` 在光标所在块之外折叠；光标通过 `KeyRight`/`KeyLeft` 原子跨越不被字素切碎）与 `SetBlocks`（块级 `$$...$$`、Mermaid、表格与任务复选框）。
   - **强制定宽表格 Block（避开 Spike 3 `bh=760 px` 坑）**：在 `LivePreview` 的 `editor.Block` 内绘制 Markdown 表格时，**严禁**对单元格 `ui.Text` 设置 `style.Width(0) + style.Grow(1)`；必须使用基于容器有效宽度测算的固定百分比/像素列宽。
   - **表格视图态列宽拖拽 & 2D 跨格选区（`PR-A4`，严守 `I2` 零 HTML `<table>`）**：列宽比例 (`customColRatios`) 仅存 `mountedTableState` 视图态（相邻列和守恒、最小 `48 px`、`<= 6 px` 吸附 `50/50`、双击列缝/Dispatch 等分复位），绝不序列化 HTML `<table>` 或改写缓冲/置脏；经 `RangeSig` 维护显式 2D `TableCellRange`（指针拖选 / `Shift+Click` / `Shift+Arrow`、`Cmd/Ctrl+C` TSV 复制、`Backspace`/`Delete` 原子清空单步撤销、`Insert/Delete Row/Col` 保护表头与分隔行并保持 `LF`/`CRLF`/`MIXED` 行尾）；凡修改挂载块内部子元素布局状态必须经 `RefreshView` 调 `st.Refresh()` 以越过 MyGo `placedByEditor` `flagVirtual` 边界。
+  - **纯标准库双向链接 `[[ ]]`、章节嵌入 `![[ ]]`、反链面板与拖放打开（`PR-A5`）**：`internal/wiki` 纯 stdlib 扫描代码块/行内代码之外的 `[[target#heading|alias]]`、`![[target#section]]` 与相对 `.md` 链接；`ExpandForPreview` 无 `[[` 零分配短路，有则展开为可点击 `spanmd-wiki:` 链接与去循环引用块引用章节；`Read`/`Split` 经 `RenderBridge.SetOnLink` + `markdown.Options.OnLink` 支持外链/锚点/跨文档跳转，`LivePreview` 未聚焦块折叠 `[[...]]`/`![[...]]` 并挂可点击 `↗` 徽章；`OutlinePanel` 底部通过共享 `ui.List[previewBlockItem]`（Pitfall 23）展示实时（含未存盘 `WithLive` 叠加）反链与源码行跳转；窗口根节点 `.OnFileDrop` 路由至 `WorkspaceFs`（守恒 `I3`）；`RenameDocument` 先 `WorkspaceFs.Rename`（拒绝覆写已存在文件），再仅替换目标链接 `TargetStart..TargetEnd`（开窗单步撤销、闭盘保留原 `LF`/`CRLF`/`MIXED` 行尾）。
   - **双向滚动同步**：`Split` 模式下由 `parser.Document` 各块 `Start/End` 字节偏移与视口行号建立单调映射，驱动源窗与预览窗双向同步定位。
 
 ---
@@ -422,6 +427,7 @@ flowchart LR
 | `doc.{read,outline,apply_edit}` / `workspace.info` | （仅 `SPANMD_SOCK` IPC / `spmdctl`） | 同左 | IPC / `EditorCanvas` | 供 `spmdctl mcp` / `ask` 读取活动/打开缓冲（含 `sha256`/行号大纲）、查询工作区打开页签，并在可编辑模式下以单步撤销原子应用改写（保 `I2` 行尾） |
 | `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 `transfer.PNG` 时调 `WorkspaceFs.SavePastedImage` 落盘插链 |
 | `editor.table.{insert_row_below,delete_row,insert_col_right,delete_col,reset_col_widths}` | 交互 toolbar / `Dispatch`；表格选区 `Cmd/Ctrl+C` (TSV)、`Backspace`/`Delete`、列缝拖拽/双击 | 同左 | `EditorCanvas` / `LivePreview` 表格 | 行列增删与 2D 跨格批量清空均走单步撤销并保护表头/分隔行；列宽拖拽/等分仅存视图态，零 HTML `<table>`（守恒 `I2`） |
+| `wiki.open_link:<dest>` / `wiki.backlinks` / `wiki.rename:<json>` | Read/Split `OnLink`、LivePreview `↗`、Outline Backlinks 点击 / 窗口 `OnFileDrop` / `Dispatch` | 同左 | 全局 / `Read`/`Split`/`LivePreview`/`OutlinePanel` | 只读允许（`RequiresEditableMode=false`）；`OpenLink` 路由锚点/外链/`spanmd-wiki:` 与相对 `.md`；`RenameDocument` 经 `WorkspaceFs.Rename` + 目标切片无损替换（开窗单步撤销、闭盘保真行尾） |
 
 ---
 

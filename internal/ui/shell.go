@@ -142,6 +142,9 @@ func (s *Shell) Build() {
 
 	root := ui.Column().
 		Focusable().
+		OnFileDrop(func(paths []string) {
+			_ = m.HandleFileDrop(context.Background(), paths)
+		}).
 		Style(
 			style.Width(style.Fill),
 			style.Height(style.Fill),

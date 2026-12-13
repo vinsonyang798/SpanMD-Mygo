@@ -99,6 +99,9 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 
 				listEl := ui.List(func() []previewBlockItem {
 					raw := m.ContentSig.Get()
+					if strings.Contains(raw, "[[") && m.BacklinksRevSig != nil {
+						_ = m.BacklinksRevSig.Get()
+					}
 					return m.PreviewBlockItems(m.ActiveSession(), raw)
 				}, func(it previewBlockItem) int {
 					return it.Index
@@ -182,7 +185,11 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 					style.MaxWidth(920),
 					style.TextColor(th.TextColor),
 				).Children(func() {
-					mv := markdown.View(m.ContentSig, mdOpts)
+					srcVal := m.PreviewContentSig
+					if srcVal == nil {
+						srcVal = m.ContentSig
+					}
+					mv := markdown.View(srcVal, mdOpts)
 					m.SetMarkdownView(mv)
 				})
 			})

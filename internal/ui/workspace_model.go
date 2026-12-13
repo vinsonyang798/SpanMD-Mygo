@@ -26,6 +26,7 @@ import (
 	"spanmd/internal/doc"
 	spanfs "spanmd/internal/fs"
 	"spanmd/internal/render"
+	"spanmd/internal/wiki"
 )
 
 const WelcomeFileName = "Welcome.md"
@@ -182,6 +183,8 @@ type WorkspaceModel struct {
 	ReadScrollTargetSig  *ui.Signal[ReadScrollTarget]
 	LargeDocSig          *ui.Signal[bool]
 	IMEMarkedTextSig     *ui.Signal[string]
+	PreviewContentSig    *ui.Signal[string]
+	BacklinksRevSig      *ui.Signal[uint64]
 	ReadScroll           *ui.ScrollState
 
 	mu               sync.Mutex
@@ -247,6 +250,16 @@ type WorkspaceModel struct {
 	cachedTreeRows []SidebarRow
 	treeRev        uint64
 	appliedTreeRev atomic.Uint64
+
+	wikiGraph               *wiki.Graph
+	wikiRoot                string
+	wikiRev                 atomic.Uint64
+	appliedWikiRev          atomic.Uint64
+	lastPreviewDoc          string
+	lastPreviewExpanded     string
+	lastBacklinksDoc        string
+	appliedBacklinksWikiRev uint64
+	cachedBlocksWikiRev     uint64
 }
 
 type backtickPairTracker struct {
@@ -313,7 +326,7 @@ func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent
 	ver := sess.LastVer
 
 	m.mu.Lock()
-	if m.cachedBlocksSess == sess && m.cachedBlocksVer == ver && m.cachedBlocksRaw == rawContent {
+	if m.cachedBlocksSess == sess && m.cachedBlocksVer == ver && m.cachedBlocksRaw == rawContent && m.cachedBlocksWikiRev == m.wikiRev.Load() {
 		items := m.cachedBlocks
 		m.mu.Unlock()
 		return items
@@ -324,9 +337,19 @@ func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent
 		prevRefDefs = m.cachedBlocksRefDefs
 		prevEntries = m.cachedBlocksRefEntries
 	}
+	docPath := sess.FilePath
 	m.mu.Unlock()
 
 	items, refDefs, entries := buildPreviewBlockItemsCached(sess, rawContent, prevRefDefs, prevEntries)
+	if strings.Contains(rawContent, "[[") {
+		expandedItems := make([]previewBlockItem, len(items))
+		copy(expandedItems, items)
+		for i := range expandedItems {
+			expandedItems[i].Text = m.ExpandMarkdownForPreview(docPath, expandedItems[i].Text)
+		}
+		items = expandedItems
+	}
+	wikiRev := m.wikiRev.Load()
 
 	m.mu.Lock()
 	m.cachedBlocksSess = sess
@@ -335,6 +358,7 @@ func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent
 	m.cachedBlocks = items
 	m.cachedBlocksRefDefs = refDefs
 	m.cachedBlocksRefEntries = entries
+	m.cachedBlocksWikiRev = wikiRev
 	m.mu.Unlock()
 	return items
 }
@@ -384,6 +408,8 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		ReadScrollTargetSig:  ui.NewSignal(ReadScrollTarget{Block: -1}),
 		LargeDocSig:          ui.NewSignal(false),
 		IMEMarkedTextSig:     ui.NewSignal(""),
+		PreviewContentSig:    ui.NewSignal(WelcomeMarkdown),
+		BacklinksRevSig:      ui.NewSignal[uint64](0),
 		ReadScroll:           ui.NewScrollState(),
 		savingPaths:          make(map[string]int),
 		inFlightSaves:        make(map[string][]inFlightSave),
@@ -407,6 +433,13 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 	}
 	sigSnap, _, _ := m.collectSignalsAndSnapshotLocked()
 	m.applySignals(sigSnap)
+	bridge.SetOnLink(func(ctx *ui.Context, dest string) {
+		_ = m.OpenLink(context.Background(), dest, func(u string) {
+			if ctx != nil {
+				ctx.OpenURL(u)
+			}
+		})
+	})
 	return m
 }
 
@@ -919,6 +952,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 			titleCb(title)
 		}
 		m.syncWatchTarget()
+		m.syncWikiAfterLoadLockedCheck(loaded.WorkspaceRoot)
 		m.syncSignalsOnly()
 		return
 	}
@@ -981,6 +1015,8 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		titleCb(title)
 	}
 	m.syncWatchTarget()
+	m.syncWikiAfterLoadLockedCheck(loaded.WorkspaceRoot)
+	m.syncSignalsOnly()
 }
 
 func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
@@ -1453,6 +1489,8 @@ func (m *WorkspaceModel) ApplyTree(root string, entries []spanfs.DirEntry) {
 	m.appliedTreeRev.Store(rev)
 	m.TreeSig.Set(rows)
 	m.syncWatchTarget()
+	m.syncWikiAfterLoadLockedCheck(root)
+	m.syncSignalsOnly()
 }
 
 func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry) ([]SidebarRow, uint64) {
@@ -2694,6 +2732,11 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 		CodeFontFamily: m.Theme.Typography.MonoFont,
 		TableWidthPx:   tableWidthPx,
 		Dark:           m.Theme.Dark,
+		OnOpenWikiLink: func(target, heading string) {
+			docPath := m.activeDocPath()
+			uri := wiki.EncodeWikiURI(docPath, target, heading)
+			_ = m.OpenLink(context.Background(), uri, nil)
+		},
 		OnToggleTask: func(start, end int, nextText string) {
 			m.mu.Lock()
 			sess := m.activeSessionLocked()
@@ -3879,6 +3922,9 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 		m.LargeDocSig.Set(s.largeDoc)
 	}
 	m.IMEMarkedTextSig.Set(s.imeMarkedText)
+	if s.hasSess {
+		m.syncWikiPreviewSignals(s.docPath, s.content, s.contentChanged)
+	}
 }
 
 func (m *WorkspaceModel) buildTabItemsLocked() []TabItem {
@@ -4522,6 +4568,45 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		}
 		res["dispatched"] = cmd
 		return res, nil
+
+	case strings.HasPrefix(cmd, ActionOpenLinkPrefix):
+		linkPayload := strings.TrimSpace(strings.TrimPrefix(cmd, ActionOpenLinkPrefix))
+		if err := m.OpenLink(ctx, linkPayload, nil); err != nil {
+			return nil, err
+		}
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": action,
+			"doc_path":   m.activeDocPath(),
+			"line":       snap.CursorLine + 1,
+		}, nil
+
+	case cmd == ActionWikiBacklinks:
+		backlinks := m.ActiveBacklinks()
+		return map[string]any{
+			"dispatched": cmd,
+			"doc_path":   m.activeDocPath(),
+			"count":      len(backlinks),
+			"backlinks":  backlinks,
+		}, nil
+
+	case strings.HasPrefix(cmd, ActionWikiRenamePrefix):
+		rawJSON := strings.TrimSpace(strings.TrimPrefix(cmd, ActionWikiRenamePrefix))
+		var req WikiRenameRequest
+		if err := json.Unmarshal([]byte(rawJSON), &req); err != nil {
+			return nil, fmt.Errorf("invalid wiki.rename payload: %w", err)
+		}
+		res, err := m.RenameDocument(ctx, req.OldPath, req.NewPath)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched":    action,
+			"old_path":      res.OldPath,
+			"new_path":      res.NewPath,
+			"updated_files": res.UpdatedFiles,
+			"edits_applied": res.EditsApplied,
+		}, nil
 
 	case cmd == ActionQuit:
 		m.mu.Lock()

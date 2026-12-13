@@ -103,6 +103,36 @@ func (l *LocalFs) WriteBytes(ctx context.Context, p string, data []byte) error {
 	return err
 }
 
+func (l *LocalFs) Rename(ctx context.Context, oldPath, newPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	src := NormalizePathSync(oldPath)
+	dst := NormalizePathSync(newPath)
+	if src == "" || dst == "" {
+		return &FsError{Op: "Rename", Path: oldPath, Err: fmt.Errorf("%w: empty source or target path", ErrInvalidPath)}
+	}
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		return classifyIOErr("Rename", src, err)
+	}
+	if src == dst {
+		return nil
+	}
+	if dstInfo, statErr := os.Lstat(dst); statErr == nil && !os.SameFile(srcInfo, dstInfo) {
+		return classifyIOErr("Rename", dst, os.ErrExist)
+	} else if statErr != nil && !os.IsNotExist(statErr) {
+		return classifyIOErr("Rename", dst, statErr)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return classifyIOErr("Rename", filepath.Dir(dst), err)
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return classifyIOErr("Rename", dst, err)
+	}
+	return nil
+}
+
 func (l *LocalFs) SavePastedImage(ctx context.Context, docPath string, pngBytes []byte) (string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
