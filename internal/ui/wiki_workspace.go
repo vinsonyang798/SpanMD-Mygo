@@ -593,6 +593,18 @@ func (m *WorkspaceModel) RenameDocument(ctx context.Context, oldPath, newPath st
 
 	m.mu.Lock()
 	wsRoot := m.chrome.workspaceRoot
+	isExt := m.activeSpaceID == SpaceExternalID
+	var updatedExtFiles []string
+	if ext := m.spaces[SpaceExternalID]; ext != nil {
+		for i, ef := range ext.externalFiles {
+			if ef == oldNorm {
+				ext.externalFiles[i] = newNorm
+			}
+		}
+		if isExt {
+			updatedExtFiles = slices.Clone(ext.externalFiles)
+		}
+	}
 	m.mu.Unlock()
 	if wsRoot != "" {
 		if entries, listErr := m.fs.ListDir(ctx, wsRoot, spanfs.DefaultListDirOptions()); listErr == nil {
@@ -601,6 +613,15 @@ func (m *WorkspaceModel) RenameDocument(ctx context.Context, oldPath, newPath st
 			_, _ = m.rebuildTreeRowsLocked()
 			m.mu.Unlock()
 		}
+	} else if isExt {
+		entries := buildExternalDirEntries(updatedExtFiles)
+		m.mu.Lock()
+		if ext := m.spaces[SpaceExternalID]; ext != nil {
+			ext.tree = entries
+		}
+		m.chrome.tree = entries
+		_, _ = m.rebuildTreeRowsLocked()
+		m.mu.Unlock()
 	}
 
 	m.RebuildWikiIndex(ctx)

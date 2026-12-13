@@ -30,6 +30,19 @@ func CrashLogDir(appName string) string {
 	return filepath.Join(base, app, "crashes")
 }
 
+// ConfigDir returns the platform user configuration directory for appName, falling back to TempDir.
+func ConfigDir(appName string) string {
+	app := strings.TrimSpace(appName)
+	if app == "" {
+		app = "spanmd"
+	}
+	base, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, app)
+}
+
 // OpenCrashLog creates a crash output file inside CrashLogDir(appName) and prunes stale logs.
 func OpenCrashLog(appName string, now time.Time) (*CrashLogHandle, error) {
 	return openCrashLogInDir(CrashLogDir(appName), now)

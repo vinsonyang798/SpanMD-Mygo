@@ -557,6 +557,16 @@ func TestBatch5_PR09_3_WatchCoordinatorWatchesExternalFileOutsideWorkspaceRoot(t
 		t.Fatalf("dirty local edit lost after external write: %q", sess.SerializedString())
 	}
 
+	if model.ActiveSpaceID() != SpaceExternalID {
+		t.Fatalf("expected external file to route to External space, got %q", model.ActiveSpaceID())
+	}
+	if err := model.SwitchSpace(ctx, rootA); err != nil {
+		t.Fatalf("SwitchSpace(rootA): %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	drainMain()
+	tt.Frame()
+
 	if err := os.WriteFile(filepath.Join(rootA, "added.md"), []byte("# Added\n"), 0o644); err != nil {
 		t.Fatalf("write rootA/added.md: %v", err)
 	}
@@ -579,6 +589,14 @@ func TestBatch5_PR09_3_WatchCoordinatorWatchesExternalFileOutsideWorkspaceRoot(t
 	}
 	if !foundAdded {
 		t.Fatalf("expected workspaceRoot watch to refresh TreeSig with added.md, rows=%+v", model.TreeSig.Peek())
+	}
+
+	if err := model.SwitchSpace(ctx, SpaceExternalID); err != nil {
+		t.Fatalf("SwitchSpace(external): %v", err)
+	}
+	extSess := model.ActiveSession()
+	if extSess == nil || !strings.Contains(extSess.SerializedString(), "local unsaved edit") {
+		t.Fatalf("dirty local edit lost after switching Space round-trip: sess=%+v", extSess)
 	}
 }
 

@@ -185,6 +185,7 @@ type WorkspaceModel struct {
 	IMEMarkedTextSig     *ui.Signal[string]
 	PreviewContentSig    *ui.Signal[string]
 	BacklinksRevSig      *ui.Signal[uint64]
+	SpacesRevSig         *ui.Signal[uint64]
 	ReadScroll           *ui.ScrollState
 
 	mu               sync.Mutex
@@ -260,6 +261,14 @@ type WorkspaceModel struct {
 	lastBacklinksDoc        string
 	appliedBacklinksWikiRev uint64
 	cachedBlocksWikiRev     uint64
+
+	spacesOrder     []string
+	spaces          map[string]*spaceSession
+	activeSpaceID   string
+	spaceSeq        uint64
+	spaceStorePath  string
+	spaceRev        atomic.Uint64
+	appliedSpaceRev atomic.Uint64
 }
 
 type backtickPairTracker struct {
@@ -410,6 +419,7 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		IMEMarkedTextSig:     ui.NewSignal(""),
 		PreviewContentSig:    ui.NewSignal(WelcomeMarkdown),
 		BacklinksRevSig:      ui.NewSignal[uint64](0),
+		SpacesRevSig:         ui.NewSignal[uint64](0),
 		ReadScroll:           ui.NewScrollState(),
 		savingPaths:          make(map[string]int),
 		inFlightSaves:        make(map[string][]inFlightSave),
@@ -997,7 +1007,10 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		m.chrome.workspaceRoot = loaded.WorkspaceRoot
 		m.chrome.tree = loaded.Tree
 		m.chrome.collapsedDirs = make(map[string]bool)
+		m.ensureInitialFolderSpaceLocked(loaded.WorkspaceRoot, loaded.Tree)
 		_, _ = m.rebuildTreeRowsLocked()
+	} else if loaded.WorkspaceRoot != "" {
+		m.ensureInitialFolderSpaceLocked(loaded.WorkspaceRoot, loaded.Tree)
 	}
 	m.recomputeSearchLocked(sess)
 	m.syncModeBlocksOnSwitchLocked(sess, sess.Mode)
@@ -1023,6 +1036,42 @@ func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 	if m.fs != nil {
 		norm := m.fs.NormalizePath(ctx, rawPath)
 		if norm != "" {
+			if isDir, _, statErr := m.fs.Metadata(ctx, norm); statErr == nil {
+				if isDir {
+					m.mu.Lock()
+					existingID, ok := m.findFolderSpaceByRootLocked(norm)
+					hasFolders := m.hasFolderSpacesLocked()
+					m.mu.Unlock()
+					if ok {
+						return m.SwitchSpace(ctx, existingID)
+					}
+					if hasFolders {
+						if loaded, loadErr := m.LoadFromPath(ctx, norm); loadErr == nil {
+							summary, addErr := m.AddSpace(ctx, norm)
+							if addErr != nil {
+								return addErr
+							}
+							_ = summary
+							return m.OpenPath(ctx, loaded.Path)
+						} else {
+							m.RecordError(loadErr.Error())
+							return loadErr
+						}
+					}
+				} else {
+					matchedID, hasFolders := m.matchDeepestFolderSpace(norm)
+					if matchedID != "" {
+						if matchedID != m.ActiveSpaceID() {
+							if err := m.SwitchSpace(ctx, matchedID); err != nil {
+								return err
+							}
+						}
+					} else if hasFolders {
+						return m.openFileInExternalSpace(ctx, norm)
+					}
+				}
+			}
+
 			m.mu.Lock()
 			if existing, ok := m.tabs.sessions[norm]; ok && existing != nil {
 				m.activateExistingTabLocked(norm, existing)
@@ -1499,6 +1548,7 @@ func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry)
 	}
 	m.chrome.workspaceRoot = root
 	m.chrome.tree = entries
+	m.ensureInitialFolderSpaceLocked(root, entries)
 	return m.rebuildTreeRowsLocked()
 }
 
@@ -1870,7 +1920,7 @@ func (m *WorkspaceModel) syncWatchTarget() {
 		return
 	}
 	rootTarget := ""
-	if m.chrome.workspaceRoot != "" && !spanfs.IsWslUncPath(m.chrome.workspaceRoot) {
+	if m.activeSpaceID != SpaceExternalID && m.chrome.workspaceRoot != "" && !spanfs.IsWslUncPath(m.chrome.workspaceRoot) {
 		rootTarget = m.chrome.workspaceRoot
 	}
 	fileTarget := ""
@@ -3922,6 +3972,13 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 		m.LargeDocSig.Set(s.largeDoc)
 	}
 	m.IMEMarkedTextSig.Set(s.imeMarkedText)
+	if m.SpacesRevSig != nil {
+		curSpaceRev := m.spaceRev.Load()
+		if m.appliedSpaceRev.Load() != curSpaceRev {
+			m.appliedSpaceRev.Store(curSpaceRev)
+			m.SpacesRevSig.Set(curSpaceRev)
+		}
+	}
 	if s.hasSess {
 		m.syncWikiPreviewSignals(s.docPath, s.content, s.contentChanged)
 	}
@@ -4606,6 +4663,47 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"new_path":      res.NewPath,
 			"updated_files": res.UpdatedFiles,
 			"edits_applied": res.EditsApplied,
+		}, nil
+
+	case strings.HasPrefix(cmd, ActionSpaceAddPrefix):
+		dirPath := strings.TrimSpace(strings.TrimPrefix(cmd, ActionSpaceAddPrefix))
+		sum, err := m.AddSpace(ctx, dirPath)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched":      action,
+			"active_space_id": sum.ID,
+			"space":           sum,
+		}, nil
+
+	case strings.HasPrefix(cmd, ActionSpaceSwitchPrefix):
+		target := strings.TrimSpace(strings.TrimPrefix(cmd, ActionSpaceSwitchPrefix))
+		if err := m.SwitchSpace(ctx, target); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched":      action,
+			"active_space_id": m.ActiveSpaceID(),
+			"spaces":          m.Spaces(),
+		}, nil
+
+	case strings.HasPrefix(cmd, ActionSpaceRemovePrefix):
+		target := strings.TrimSpace(strings.TrimPrefix(cmd, ActionSpaceRemovePrefix))
+		if err := m.RemoveSpace(ctx, target); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"dispatched":      action,
+			"active_space_id": m.ActiveSpaceID(),
+			"spaces":          m.Spaces(),
+		}, nil
+
+	case cmd == ActionSpaceList:
+		return map[string]any{
+			"dispatched":      cmd,
+			"active_space_id": m.ActiveSpaceID(),
+			"spaces":          m.Spaces(),
 		}, nil
 
 	case cmd == ActionQuit:
