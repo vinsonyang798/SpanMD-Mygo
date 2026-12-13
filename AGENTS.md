@@ -64,7 +64,13 @@ Every enforceable rule in [`docs/spec/SPEC-MYGO.md`](docs/spec/SPEC-MYGO.md#L448
 | **Archive Read-Only Oracle** | `archive/rust-gpui/` remains unmodified until Go parity sign-off | Gate 6 (`git diff`/`status` check + `cargo metadata`) |
 | **Runtime Wayland & Window Rules** *(Judgment / Live)* | `I1` Native Wayland (`xwayland: false`, `class == spanmd`), Hyprland `Settle()` / `force_repaint` before capture | Live scripts (`./scripts/verify-all-l3.sh`, `verify-ime-dpi-hyprland.sh`, `HYPRUSE_BACKGROUND=1`) |
 
-Exceptions are permitted only inline on the offending line with reason, expiry date, and human approval: `// spanmd:<rule>-exception reason=<why> expires=<YYYY-MM-DD> approved=<name>` (note `// spanmd:allow-non-text-icon` is checked by Gate 3 for non-`<text>` UI icons).
+Exceptions are permitted only inline on the offending line with reason, non-expired date, and human approval: `// spanmd:<rule>-exception reason=<why> expires=<YYYY-MM-DD> approved=<name>` (note `// spanmd:allow-non-text-icon` remains accepted on non-`<text>` UI icons). Canonical enforced rule IDs: `i2`, `i3`, `i6`, `pitfall-3`, `pitfall-4`, `pitfall-10`, `pitfall-19`, `pitfall-20`, `pitfall-21`, `pitfall-23` (enforced by [`scripts/check-gates.sh`](scripts/check-gates.sh) Gate 3 and AST tests in [`internal/ui/`](internal/ui/mygo_guardrails_test.go); malformed, wrong-rule, or expired exceptions fail).
+
+**Known Heuristic Boundaries (Deferred / Non-Formal):**
+- Gate 3 `.Select(`/`.Insert(` regex matching is deferred from receiver-aware matching until an actual dropdown/select widget exists (`listEl.ScrollTo` is already excluded by `editor_scroll_re`).
+- Gate 3 regexes (variable alias bypasses), AST cross-function call blind spots, and helper functions wrapping `editor.State` inside `.DrawOver(...)` remain heuristic guards against accidental mistakes, not formal verification proof.
+- `ui.List` element type enforcement hardcodes `[]previewBlockItem` in [`internal/ui/mygo_guardrails_test.go`](internal/ui/mygo_guardrails_test.go).
+- Shell verification scripts (`scripts/*.sh` other than [`scripts/check-gates.sh`](scripts/check-gates.sh)) retain their operational `#` comments outside the `$no-comments` pass.
 
 ---
 
