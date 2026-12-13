@@ -39,7 +39,6 @@ func TestBatch3_PR03_1_SentinelCollisionsWithUserInput(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// 1. User text literally contains "ZZSPMD0ZZ" alongside a CJK slot.
 	a1, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\text{ZZSPMD0ZZ}+中文`, Display: false})
 	if err != nil {
 		t.Fatalf("ZZSPMD0ZZ render error: %v", err)
@@ -52,7 +51,6 @@ func TestBatch3_PR03_1_SentinelCollisionsWithUserInput(t *testing.T) {
 		t.Fatalf("ZZSPMD0ZZ colliding with slot 0 emitted >中文</text> %d times, want 1", got)
 	}
 
-	// 2. User \textcolor{#fa0001}{\overline{x}} alongside CJK slot (#fa0001 overline rect must survive).
 	a2, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\textcolor{#fa0001}{\overline{x}}+中文`, Display: false})
 	if err != nil {
 		t.Fatalf("overline #fa0001 error: %v", err)
@@ -68,7 +66,6 @@ func TestBatch3_PR03_1_SentinelCollisionsWithUserInput(t *testing.T) {
 		t.Fatalf("overline #fa0001 emitted >中文</text> %d times, want 1", got)
 	}
 
-	// 3. User \textcolor{#fa0001}{\frac{a}{b}} alongside \text{中文} (fraction bar rect must survive).
 	a3, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\textcolor{#fa0001}{\frac{a}{b}}+\text{中文}`, Display: true})
 	if err != nil {
 		t.Fatalf("frac #fa0001 error: %v", err)
@@ -84,7 +81,6 @@ func TestBatch3_PR03_1_SentinelCollisionsWithUserInput(t *testing.T) {
 		t.Fatalf("frac #fa0001 emitted >中文</text> %d times, want 1", got)
 	}
 
-	// 4. Direct #fa0001 CJK text styling without collision.
 	a4, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\textcolor{#fa0001}{\text{中文}}`, Display: false})
 	if err != nil {
 		t.Fatalf("direct #fa0001 CJK error: %v", err)
@@ -97,7 +93,6 @@ func TestBatch3_PR03_1_SentinelCollisionsWithUserInput(t *testing.T) {
 		t.Fatalf("direct #fa0001 CJK malformed SVG: %s", string(a4.SVG))
 	}
 
-	// 5. [RGB]{250,0,1} and [HTML]{FA0001} resolve to #fa0001 dynamically and must also avoid slot collision.
 	a5, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\textcolor[RGB]{250,0,1}{\frac{a}{b}}+\text{中文}`, Display: true})
 	if err != nil {
 		t.Fatalf("rgb 250,0,1 error: %v", err)
@@ -122,7 +117,6 @@ func TestBatch3_PR03_1_SentinelCollisionsWithUserInput(t *testing.T) {
 		t.Fatalf("[HTML]{FA0001} collided with slot sentinel")
 	}
 
-	// 6. User \textcolor{Purple}{a} + \textcolor{#ff0000}{b} preserves both #8c24ff and #ff0000.
 	a7, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\textcolor{Purple}{a}+\textcolor{#ff0000}{b}`, Display: false})
 	if err != nil {
 		t.Fatalf("Purple+#ff0000 error: %v", err)
@@ -350,6 +344,15 @@ func TestBatch3_PR03_7_RGBColorRejectsNaNAndInf(t *testing.T) {
 			t.Fatalf("parseColorSpecToHex(rgb, %q) = (%q, %v), want (\"\", false)", spec, hex, ok)
 		}
 	}
+	if hex, ok := parseColorSpecToHex("RGB", "255,107,107"); !ok || hex != "#ff6b6b" {
+		t.Fatalf("parseColorSpecToHex(RGB) = (%q, %v), want (#ff6b6b, true)", hex, ok)
+	}
+	if hex, ok := parseColorSpecToHex("HTML", "ff6b6b"); !ok || hex != "#ff6b6b" {
+		t.Fatalf("parseColorSpecToHex(HTML) = (%q, %v), want (#ff6b6b, true)", hex, ok)
+	}
+	if hex, ok := parseColorSpecToHex("Rgb", "1,0,0"); ok || hex != "" {
+		t.Fatalf("parseColorSpecToHex(Rgb) = (%q, %v), want (\"\", false)", hex, ok)
+	}
 
 	mr, err := NewMathRenderer()
 	if err != nil {
@@ -507,7 +510,6 @@ func TestBatch3_PR04_2_NilMeasureTextDoesNotPoisonEpochCache(t *testing.T) {
 	defer svc.Close()
 	ctx := context.Background()
 
-	// Warmup/offline call with MeasureText == nil and non-zero MeasureEpoch must not poison MeasureText != nil cache key.
 	nilArt, err := svc.RenderMath(ctx, MathRequest{
 		LaTeX:        `\text{速度 } v`,
 		Display:      true,
@@ -558,7 +560,6 @@ func TestBatch3_PR04_2_NilMeasureTextDoesNotPoisonEpochCache(t *testing.T) {
 func TestBatch3_PR04_3_CloseRacesWithInFlightRenders(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Deterministic interleaving: Close() finishes while RenderMath is mid-flight inside MeasureText.
 	svc, err := NewEngineService()
 	if err != nil {
 		t.Fatalf("NewEngineService: %v", err)
@@ -591,7 +592,6 @@ func TestBatch3_PR04_3_CloseRacesWithInFlightRenders(t *testing.T) {
 		t.Fatalf("post-close cache populated by in-flight render: %+v", st)
 	}
 
-	// 2. High-concurrency Close() vs Math & Mermaid stress rounds.
 	for round := 0; round < 20; round++ {
 		s, err := NewEngineService()
 		if err != nil {
@@ -642,7 +642,6 @@ func TestBatch3_PR04_4_MermaidRejectsNaNInfAndNUL(t *testing.T) {
 		}
 	}
 
-	// Non-regression guards: valid text labels containing "Information"/"NaN Check" and zero-sum pie chart must succeed cleanly.
 	for _, tc := range []struct {
 		name string
 		src  string

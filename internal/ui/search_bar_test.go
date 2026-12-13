@@ -58,7 +58,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Closed initially: search.bar must be pruned from the DOM.
 	if snap := reg.Snapshot(); snap.SearchOpen {
 		t.Fatalf("expected initial SearchOpen=false, got true")
 	}
@@ -69,7 +68,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected RoleSearch Search Bar to be absent while closed")
 	}
 
-	// Ctrl+F opens search.bar and focuses the input.
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if snap := reg.Snapshot(); !snap.SearchOpen {
@@ -82,7 +80,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected RoleSearch Search Bar to be present after Ctrl+F")
 	}
 
-	// Typing a non-matching query reports 0 matches.
 	tt.Type("Mermaidx")
 	tt.Frame()
 	snap := reg.Snapshot()
@@ -93,7 +90,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected '0 matches' text, got %v", tt.Texts())
 	}
 
-	// Backspace trims to "Mermaid" -> >=2 matches, active index 0.
 	tt.Key(0, ui.KeyBackspace)
 	tt.Frame()
 	snap = reg.Snapshot()
@@ -104,7 +100,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected '1 / 2' count text, got %v", tt.Texts())
 	}
 
-	// Enter -> next match (1), Shift+Enter -> prev match (0).
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if snap = reg.Snapshot(); snap.SearchActiveMatch != 1 {
@@ -120,7 +115,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected Shift+KeyEnter to return SearchActiveMatch to 0, got %d", snap.SearchActiveMatch)
 	}
 
-	// F3 -> next match (1), Shift+F3 -> prev match (0).
 	tt.Key(0, ui.KeyF3)
 	tt.Frame()
 	if snap = reg.Snapshot(); snap.SearchActiveMatch != 1 {
@@ -133,7 +127,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected Shift+KeyF3 to return SearchActiveMatch to 0, got %d", snap.SearchActiveMatch)
 	}
 
-	// Next / Prev buttons.
 	if err := tt.Click("Next"); err != nil {
 		t.Fatalf("Click Next: %v", err)
 	}
@@ -149,7 +142,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected Click Prev SearchActiveMatch=0, got %d", snap.SearchActiveMatch)
 	}
 
-	// Escape closes search, clears query, and prunes search.bar without bouncing back open.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	snap = reg.Snapshot()
@@ -163,7 +155,6 @@ func TestSearchBarLiveSearchAndKeyboard(t *testing.T) {
 		t.Fatalf("expected RoleSearch Search Bar to be pruned after Escape")
 	}
 
-	// Re-open with Ctrl+F, click Prev to move focus away from input, then press Ctrl+F to refocus.
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	tt.Type("Mermaid")

@@ -21,6 +21,7 @@ import (
 const (
 	winPipeAccessDuplex        uint32 = 0x00000003
 	winFileFlagOverlapped      uint32 = 0x40000000
+	winFileFlagFirstPipeInstance uint32 = 0x00080000
 	winPipeTypeByte            uint32 = 0x00000000
 	winPipeReadmodeByte        uint32 = 0x00000000
 	winPipeWait                uint32 = 0x00000000
@@ -108,7 +109,7 @@ func createNamedPipeInstance(namePtr *uint16, first bool) (syscall.Handle, error
 	openMode := winPipeAccessDuplex | winFileFlagOverlapped
 	if first {
 		// Prevent hijacking an unrelated server instance on initial bind.
-		openMode |= 0x00080000 // FILE_FLAG_FIRST_PIPE_INSTANCE
+		openMode |= winFileFlagFirstPipeInstance
 	}
 	pipeMode := winPipeTypeByte | winPipeReadmodeByte | winPipeWait | winPipeRejectRemoteClients
 	r, _, err := procCreateNamedPipeW.Call(

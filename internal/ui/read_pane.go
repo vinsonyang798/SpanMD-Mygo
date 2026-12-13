@@ -41,8 +41,6 @@ func watchReadScrollOutline(m *WorkspaceModel, onScroll func(y, maxY float32)) {
 	})
 }
 
-// BuildReadPane mounts the scrollable Markdown viewer with RenderBridge math,
-// Mermaid, and WorkspaceFs image integration under SemanticEditorPreviewPane.
 func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 	th := m.Theme
 	if m.ReadScroll != nil {
@@ -51,8 +49,6 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 		})
 	}
 
-	// Keep the outer region bounded (Overflow Clip) so large documents (> splitPerBlockThreshold
-	// blocks) can mount a virtualized ui.List without inflating to full document height.
 	ui.Column().
 		Key(automation.SemanticEditorPreviewPane).
 		Role(ui.RoleRegion).

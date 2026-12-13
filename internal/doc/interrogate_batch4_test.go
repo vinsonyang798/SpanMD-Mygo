@@ -55,7 +55,6 @@ func assertSortedNonOverlapping(t *testing.T, label string, rs []editor.Replacem
 }
 
 func TestBatch4_PR05_1_DirectBufferAndStateEditsBeforeApplyEditAndToggleBold(t *testing.T) {
-	// 1. Direct Buffer.Edit expanding buffer beyond stale AST followed by ToggleBold.
 	s1 := NewDocumentSession("direct-buf-toggle.md", "hello", ModeSource)
 	s1.Buffer.Edit(editor.Edit{Start: 5, End: 5, Text: " world\n\n# Added Heading\n"})
 	_, _, changed := s1.ToggleBold(6, 11)
@@ -73,7 +72,6 @@ func TestBatch4_PR05_1_DirectBufferAndStateEditsBeforeApplyEditAndToggleBold(t *
 		t.Fatalf("subcase 1 Outline stale: %+v", s1.Outline)
 	}
 
-	// 2. Direct Buffer.Edit followed by ApplyEdit inside old AST bounds must not desync AST while bumping LastVer.
 	s2 := NewDocumentSession("direct-buf-apply.md", "hello", ModeSource)
 	s2.Buffer.Edit(editor.Edit{Start: 5, End: 5, Text: " tail\n## Sec2"})
 	if !s2.ApplyEdit(0, 5, "HELLO") {
@@ -90,7 +88,6 @@ func TestBatch4_PR05_1_DirectBufferAndStateEditsBeforeApplyEditAndToggleBold(t *
 		t.Fatalf("subcase 2 SyncASTIfNeeded expected false after ApplyEdit already synced AST")
 	}
 
-	// 3. Direct State.Insert followed by ToggleBold.
 	s3 := NewDocumentSession("direct-state-insert.md", "alpha", ModeSource)
 	s3.State.Select(5, 5)
 	s3.State.Insert(" beta\n# Title")
@@ -109,7 +106,6 @@ func TestBatch4_PR05_1_DirectBufferAndStateEditsBeforeApplyEditAndToggleBold(t *
 		t.Fatalf("subcase 3 Outline stale: %+v", s3.Outline)
 	}
 
-	// 4. Direct Buffer.Edit followed by no-op ApplyEdit(0,0,"") should still keep AST reconciled.
 	s4 := NewDocumentSession("direct-buf-noop.md", "hello", ModeSource)
 	s4.Buffer.Edit(editor.Edit{Start: 5, End: 5, Text: "\n# SyncMe"})
 	_ = s4.ApplyEdit(0, 0, "")
@@ -129,7 +125,6 @@ func TestBatch4_PR06_1_TableBlockUsesImmutableSnapshot(t *testing.T) {
 		Dark:         true,
 	}
 
-	// 1. Shrinking session AST below previous tableIdx must not panic and must keep rendering table.
 	var sb strings.Builder
 	for i := 0; i < 10; i++ {
 		sb.WriteString("paragraph block line\n\n")
@@ -154,7 +149,6 @@ func TestBatch4_PR06_1_TableBlockUsesImmutableSnapshot(t *testing.T) {
 		t.Fatalf("subcase 1 shrunk AST rendered %d non-bg pixels, want > 50", px)
 	}
 
-	// 2. Shifting AST block indices so old tableIdx points to a Paragraph must not lose table content.
 	doc2 := "# H1\n\npara\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\ntail\n"
 	s2 := NewDocumentSession("table-shift.md", doc2, ModeLivePreview)
 	res2 := proj.Project(s2, []editor.Selection{{Anchor: 0, Head: 0}}, hooks)
@@ -174,7 +168,6 @@ func TestBatch4_PR06_1_TableBlockUsesImmutableSnapshot(t *testing.T) {
 		t.Fatalf("subcase 2 shifted AST table vanished (rendered %d non-bg pixels)", px)
 	}
 
-	// 3. Custom hooks.RenderTable receives isolated immutable Table AST instead of mutating s.AST.
 	var gotKind parser.Kind
 	var gotRows int
 	hooks3 := RenderHooks{
@@ -246,7 +239,6 @@ func TestBatch4_PR06_2_EOFBlocksWithoutTrailingNewline(t *testing.T) {
 		}
 	}
 
-	// Verify real editor.State mounts EOF table block cleanly without panic.
 	eofTableSrc := "Intro\n\n| a | b |\n| - | - |\n| 1 | 2 |"
 	sess := NewDocumentSession("eof-table-ui.md", eofTableSrc, ModeLivePreview)
 	res := proj.Project(sess, []editor.Selection{{Anchor: 0, Head: 0}}, hooks)
@@ -367,7 +359,6 @@ func TestBatch4_PR06_3_ListAndTaskNestedBlocksNonOverlappingReplacements(t *test
 		}
 		assertSortedNonOverlapping(t, tc.name, res.Replacements)
 
-		// Multiline nested block hide must stop BEFORE trailing newline so following lines remain intact.
 		if tc.name == "task_math_multiline" {
 			last := res.Replacements[len(res.Replacements)-1]
 			if got := tc.src[last.Start:last.End]; strings.HasSuffix(got, "\n") {
@@ -375,7 +366,6 @@ func TestBatch4_PR06_3_ListAndTaskNestedBlocksNonOverlappingReplacements(t *test
 			}
 		}
 
-		// Verify editor.State retains every projected replacement (none dropped by SetReplacements overlap filter).
 		st := &editor.State{
 			Buffer: sess.Buffer,
 			Font:   editor.Font{Size: 14},
@@ -388,7 +378,6 @@ func TestBatch4_PR06_3_ListAndTaskNestedBlocksNonOverlappingReplacements(t *test
 		}
 	}
 
-	// Render "- [x] $$x$$\n\ntail\n" in real editor.View to ensure layout completes without panic.
 	src := "- [x] $$x$$\n\ntail\n"
 	sess := NewDocumentSession("task-math-ui.md", src, ModeLivePreview)
 	res := proj.Project(sess, []editor.Selection{{Anchor: tailCaret(src), Head: tailCaret(src)}}, hooks)

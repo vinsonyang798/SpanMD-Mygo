@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// SearchMatch represents a byte-accurate document match returned by FindMatches.
 type SearchMatch struct {
 	Start int
 	End   int
@@ -16,7 +15,6 @@ type SearchMatch struct {
 	Col   int // Byte offset from start of Line.
 }
 
-// SearchState tracks active document search query, matches, and wrap-around index.
 type SearchState struct {
 	Query         string
 	CaseSensitive bool
@@ -24,7 +22,6 @@ type SearchState struct {
 	Active        int // -1 when empty
 }
 
-// Update recomputes matches against snap and selects the first match (or keeps Active=-1).
 func (st *SearchState) Update(snap editor.Snapshot, query string, caseSensitive bool) int {
 	st.Query = query
 	st.CaseSensitive = caseSensitive
@@ -37,14 +34,12 @@ func (st *SearchState) Update(snap editor.Snapshot, query string, caseSensitive 
 	return len(st.Matches)
 }
 
-// Clear resets search query and match state.
 func (st *SearchState) Clear() {
 	st.Query = ""
 	st.Matches = nil
 	st.Active = -1
 }
 
-// Current returns the currently selected SearchMatch, if any.
 func (st *SearchState) Current() (SearchMatch, bool) {
 	if st.Active < 0 || st.Active >= len(st.Matches) {
 		return SearchMatch{}, false
@@ -78,7 +73,6 @@ func (st *SearchState) Prev() (SearchMatch, bool) {
 	return st.Matches[st.Active], true
 }
 
-// SelectNearest activates the first match starting at or after byteOffset, wrapping to index 0.
 func (st *SearchState) SelectNearest(byteOffset int) (SearchMatch, bool) {
 	if len(st.Matches) == 0 {
 		return SearchMatch{}, false
@@ -93,7 +87,6 @@ func (st *SearchState) SelectNearest(byteOffset int) (SearchMatch, bool) {
 	return st.Matches[0], true
 }
 
-// FindMatches finds all non-overlapping occurrences of query in snap with exact UTF-8 byte offsets.
 func FindMatches(snap editor.Snapshot, query string, caseSensitive bool) []SearchMatch {
 	if query == "" || snap.Len() == 0 {
 		return nil
@@ -217,19 +210,19 @@ func matchFoldRunesAt(s string, offset int, needle []rune) (int, bool) {
 	return pos, true
 }
 
+func asciiToLower(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A')
+	}
+	return r
+}
+
 func runeFoldEqual(a, b rune) bool {
 	if a == b {
 		return true
 	}
-	// Avoid calling SimpleFold on CJK ideographs or digits with no case folding.
-	if a < 128 && b < 128 {
-		if a >= 'A' && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		return a == b
+	if a < utf8.RuneSelf && b < utf8.RuneSelf {
+		return asciiToLower(a) == asciiToLower(b)
 	}
 	r := unicode.SimpleFold(a)
 	for r != a {

@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// SpanMDTheme bundles SpanMD's light/dark colors, hex foreground for SVG
-// explicit coloring (Invariant I6), platform typography, and MyGo theme values.
 type SpanMDTheme struct {
 	Dark          bool
 	Typography    ThemeTypography
@@ -38,7 +36,6 @@ type SpanMDTheme struct {
 	ErrorText   style.Color
 }
 
-// NewSpanMDTheme constructs SpanMD's light or dark theme with normalized typography.
 func NewSpanMDTheme(dark bool, typo ThemeTypography) SpanMDTheme {
 	def := DefaultTypography()
 	if typo.ProseFont == "" {
@@ -149,7 +146,6 @@ func NewSpanMDTheme(dark bool, typo ThemeTypography) SpanMDTheme {
 	}
 }
 
-// MarkdownTheme builds a configured *markdown.Theme matching t.
 func (t SpanMDTheme) MarkdownTheme() *markdown.Theme {
 	base := t.Typography.BaseFontSize
 	if base <= 0 {
@@ -197,7 +193,6 @@ func (t SpanMDTheme) MarkdownTheme() *markdown.Theme {
 	return th
 }
 
-// EditorTheme returns an editor.Theme synchronized with SpanMD's colors.
 func (t SpanMDTheme) EditorTheme() *editor.Theme {
 	th := editor.DefaultTheme(t.UI)
 	th.Background = t.CanvasBg

@@ -51,15 +51,14 @@ func TestRenderBridge_256CapEvictionAndRebuildNoCorruption(t *testing.T) {
 	}
 
 	evictedCJK0, err := bridge.ResolveExplicitSVG(cjkRedArt.SVG, true, darkTheme.ForegroundHex)
-	if err != nil || evictedCJK0 == nil {
+	if err != nil || !evictedCJK0.Valid() {
 		t.Fatalf("ResolveExplicitSVG cjkRedArt: %v", err)
 	}
 	if _, err := bridge.ResolveExplicitSVG(mermaidArt.SVG, true, darkTheme.ForegroundHex); err != nil {
 		t.Fatalf("ResolveExplicitSVG mermaidArt: %v", err)
 	}
 
-	// Push 338 distinct SVG keys (mixing formulas & themes) so total resolves = 340 > 256.
-	var lastInlineSVG *ui.SVG
+	var lastInlineSVG ExplicitSVG
 	for i := 2; i < 340; i++ {
 		raw := []byte(fmt.Sprintf(
 			`<svg xmlns="http://www.w3.org/2000/svg" width="84" height="24" viewBox="0 0 84 24"><rect id="r%d" x="%d" y="2" width="%d" height="18" fill="currentColor"/></svg>`,
@@ -70,7 +69,7 @@ func TestRenderBridge_256CapEvictionAndRebuildNoCorruption(t *testing.T) {
 			fg = lightTheme.ForegroundHex
 		}
 		h, rerr := bridge.ResolveExplicitSVG(raw, i%2 == 0, fg)
-		if rerr != nil || h == nil {
+		if rerr != nil || !h.Valid() {
 			t.Fatalf("ResolveExplicitSVG[%d]: %v", i, rerr)
 		}
 		lastInlineSVG = h
@@ -87,16 +86,15 @@ func TestRenderBridge_256CapEvictionAndRebuildNoCorruption(t *testing.T) {
 		t.Fatalf("expected >=84 evictions for 340 inserts into 256-cap LRU, got %d", st.Evictions)
 	}
 
-	// Re-resolve earliest evicted handles and draw alongside a retained handle via ui.Image (I6).
 	rebuiltCJK, err := bridge.ResolveExplicitSVG(cjkRedArt.SVG, true, darkTheme.ForegroundHex)
-	if err != nil || rebuiltCJK == nil {
+	if err != nil || !rebuiltCJK.Valid() {
 		t.Fatalf("rebuild cjkRedArt after eviction failed: %v", err)
 	}
 	if rebuiltCJK == evictedCJK0 {
-		t.Fatalf("expected evicted CJK handle to be rebuilt (fresh *ui.SVG pointer) instead of stale cache hit")
+		t.Fatalf("expected evicted CJK handle to be rebuilt (fresh ExplicitSVG handle) instead of stale cache hit")
 	}
 	rebuiltMermaid, err := bridge.ResolveExplicitSVG(mermaidArt.SVG, true, darkTheme.ForegroundHex)
-	if err != nil || rebuiltMermaid == nil {
+	if err != nil || !rebuiltMermaid.Valid() {
 		t.Fatalf("rebuild mermaidArt after eviction failed: %v", err)
 	}
 	if bridge.HandleCacheLen() > DefaultHandleCacheCapacity || bridge.HandleCacheEvictions() <= st.Evictions {
@@ -113,10 +111,10 @@ func TestRenderBridge_256CapEvictionAndRebuildNoCorruption(t *testing.T) {
 			style.Gap(10),
 		).Children(func() {
 			cw, ch := rebuiltCJK.Size()
-			ui.Image(rebuiltCJK).Fit(ui.Contain).Style(style.Width(max(cw*2.4, 240)), style.Height(max(ch*2.4, 64)))
+			rebuiltCJK.Image().Fit(ui.Contain).Style(style.Width(max(cw*2.4, 240)), style.Height(max(ch*2.4, 64)))
 			mw, mh := rebuiltMermaid.Size()
-			ui.Image(rebuiltMermaid).Fit(ui.Contain).Style(style.Width(min(mw, 560)), style.Height(min(mh, 160)))
-			ui.Image(lastInlineSVG).Fit(ui.Contain).Style(style.Width(84), style.Height(24))
+			rebuiltMermaid.Image().Fit(ui.Contain).Style(style.Width(min(mw, 560)), style.Height(min(mh, 160)))
+			lastInlineSVG.Image().Fit(ui.Contain).Style(style.Width(84), style.Height(24))
 		})
 	}, 640, 400, ui.TesterOptions{Dark: true})
 	defer tt.Close()
@@ -172,7 +170,6 @@ func TestWorkspaceModel_RenderMetricsActionAndDense200KB(t *testing.T) {
 	tt := ui.NewTesterWith(shell.Build, 1200, 820, ui.TesterOptions{Dark: true})
 	defer tt.Close()
 
-	// Exercise Read virtualized outline jump, Split, and LivePreview modes over 200 KB+ doc.
 	tt.Frame()
 	readMetricsRaw, err := model.Dispatch(ctx, ActionRenderMetrics)
 	if err != nil {
@@ -205,7 +202,6 @@ func TestWorkspaceModel_RenderMetricsActionAndDense200KB(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Also exercise RenderBridge inline + display + Mermaid hooks across the full generated corpus.
 	hooks := model.LivePreviewRenderHooks(nil, 760)
 	for _, req := range soak.FormulaRequests {
 		if req.Display {
@@ -378,4 +374,3 @@ func TestDense200KB_StepTimingBreakdown(t *testing.T) {
 	step("15_reenter_livepreview", func() { model.SetMode(doc.ModeLivePreview) })
 	step("16_reenter_source", func() { model.SetMode(doc.ModeSource) })
 }
-

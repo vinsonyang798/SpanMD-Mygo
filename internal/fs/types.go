@@ -8,17 +8,12 @@ import (
 )
 
 var (
-	// ErrNotFound indicates a requested file or directory does not exist.
-	ErrNotFound = errors.New("path not found")
-	// ErrInvalidPath indicates an invalid, empty, or wrong-kind path or argument.
+	ErrNotFound    = errors.New("path not found")
 	ErrInvalidPath = errors.New("invalid path")
-	// ErrInvalidUTF8 indicates a document contains invalid UTF-8 byte sequences.
 	ErrInvalidUTF8 = errors.New("invalid UTF-8 content")
-	// ErrWatch indicates a filesystem watcher setup or runtime failure.
-	ErrWatch = errors.New("watch error")
+	ErrWatch       = errors.New("watch error")
 )
 
-// FsError wraps a filesystem operation error with its sentinel category and path.
 type FsError struct {
 	Op   string
 	Path string
@@ -46,7 +41,6 @@ func classifyIOErr(op, path string, err error) error {
 	return &FsError{Op: op, Path: path, Err: err}
 }
 
-// LineEnding identifies the line-ending style detected from or written to a document.
 type LineEnding string
 
 const (
@@ -60,13 +54,11 @@ const (
 	DefaultMaxEntries = 5000
 )
 
-// ListDirOptions bounds directory traversal depth and entry count.
 type ListDirOptions struct {
 	MaxDepth   int // Defaults to DefaultMaxDepth (6) when <= 0.
 	MaxEntries int // Defaults to DefaultMaxEntries (5000) when <= 0.
 }
 
-// DefaultListDirOptions returns the standard workspace tree traversal bounds.
 func DefaultListDirOptions() ListDirOptions {
 	return ListDirOptions{
 		MaxDepth:   DefaultMaxDepth,
@@ -74,7 +66,6 @@ func DefaultListDirOptions() ListDirOptions {
 	}
 }
 
-// SingleFileParentListDirOptions returns shallow bounds for listing an open file's parent directory.
 func SingleFileParentListDirOptions() ListDirOptions {
 	return ListDirOptions{
 		MaxDepth:   2,
@@ -92,7 +83,6 @@ func (o ListDirOptions) normalized() ListDirOptions {
 	return o
 }
 
-// DirEntry represents a single visible file or directory in a workspace tree.
 type DirEntry struct {
 	Path     string     `json:"path"`
 	Name     string     `json:"name"`
@@ -100,7 +90,6 @@ type DirEntry struct {
 	Children []DirEntry `json:"children,omitempty"`
 }
 
-// AssetKind classifies a resolved Markdown link or image target.
 type AssetKind uint8
 
 const (
@@ -109,14 +98,12 @@ const (
 	AssetExternal
 )
 
-// ResolvedAsset is the normalized target produced by ResolveAsset.
 type ResolvedAsset struct {
 	Kind      AssetKind
-	LocalPath string // Populated for AssetLocal (normalized / WSL-mapped / symlink-resolved).
-	RawURI    string // Populated for AssetDataURI and AssetExternal.
+	LocalPath string
+	RawURI    string
 }
 
-// WatchOp classifies a filesystem watch notification.
 type WatchOp uint8
 
 const (
@@ -125,13 +112,11 @@ const (
 	WatchRemoved
 )
 
-// WatchEvent describes a change on a watched file or directory.
 type WatchEvent struct {
 	Path string
 	Op   WatchOp
 }
 
-// WorkspaceFs is the sole asynchronous boundary between UI/Doc layers and disk/WSL2 (Invariant I3).
 type WorkspaceFs interface {
 	NormalizePath(ctx context.Context, path string) string
 	Metadata(ctx context.Context, path string) (isDir bool, size int64, err error)
@@ -146,7 +131,6 @@ type WorkspaceFs interface {
 	Watch(ctx context.Context, path string) (events <-chan WatchEvent, stop func(), err error)
 }
 
-// NewDefaultFs returns the default WorkspaceFs implementation routing WSL UNC paths to PollWatcher.
 func NewDefaultFs() WorkspaceFs {
 	return &LocalFs{PollInterval: DefaultPollInterval}
 }

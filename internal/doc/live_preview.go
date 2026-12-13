@@ -11,13 +11,11 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// RenderHooks injects UI/render callbacks into the headless LivePreview projector without
-// coupling internal/doc to internal/render or internal/ui.
 type RenderHooks struct {
-	BaseFontSize     float32
-	CodeFontFamily   string
-	TableWidthPx     float32
-	Dark             bool
+	BaseFontSize      float32
+	CodeFontFamily    string
+	TableWidthPx      float32
+	Dark              bool
 	WindowEnabled     bool
 	WindowStartLine   int
 	WindowEndLine     int
@@ -25,14 +23,13 @@ type RenderHooks struct {
 	TableSourceLine   int
 	TableEditor       *TableEditController
 	OnToggleTask      func(start, end int, nextText string)
-	RenderTable      func(doc *parser.Document, tableIdx int) ui.Element
-	RenderMath       func(tex string)
-	RenderMermaid    func(src string)
-	RenderImage      func(dest, alt string)
-	RenderInlineMath func(tex string, size float32) (width float32, draw func(e ui.Element, r editor.Replacement))
+	RenderTable       func(doc *parser.Document, tableIdx int) ui.Element
+	RenderMath        func(tex string)
+	RenderMermaid     func(src string)
+	RenderImage       func(dest, alt string)
+	RenderInlineMath  func(tex string, size float32) (width float32, draw func(e ui.Element, r editor.Replacement))
 }
 
-// ProjectionResult holds non-destructive editor decorations and active-block tracking state.
 type ProjectionResult struct {
 	LineStyles           []editor.LineStyle
 	LineBackgrounds      []editor.LineBackground
@@ -46,24 +43,19 @@ type ProjectionResult struct {
 	ActiveBlockEndLine   int // Half-open [StartLine, EndLine), guaranteed to include ActiveLine.
 }
 
-// LivePreviewProjector computes Obsidian-style Live Preview folds and inline/block widgets
-// directly from DocumentSession's AST and editor selections.
 type LivePreviewProjector interface {
 	SyncASTIfNeeded(s *DocumentSession) bool
 	Project(s *DocumentSession, sels []editor.Selection, hooks RenderHooks) ProjectionResult
 }
 
-// DefaultLivePreviewProjector implements LivePreviewProjector over DocumentSession + MyGo editor.
 type DefaultLivePreviewProjector struct{}
 
 var _ LivePreviewProjector = (*DefaultLivePreviewProjector)(nil)
 
-// NewLivePreviewProjector constructs the default pure-Go LivePreviewProjector.
 func NewLivePreviewProjector() *DefaultLivePreviewProjector {
 	return &DefaultLivePreviewProjector{}
 }
 
-// SyncASTIfNeeded delegates incremental AST synchronization to s.
 func (p *DefaultLivePreviewProjector) SyncASTIfNeeded(s *DocumentSession) bool {
 	if s == nil {
 		return false
@@ -98,8 +90,6 @@ func isRangeTouched(intervals []lineInterval, startLine, endLine int) bool {
 	return false
 }
 
-// Project computes Live Preview line styles, inline syntax folds, atomic inline math,
-// fixed-width GFM tables, display math/Mermaid blocks, and interactive task checkboxes.
 func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.Selection, hooks RenderHooks) ProjectionResult {
 	res := ProjectionResult{ActiveBlockIndex: -1}
 	if s == nil || s.Buffer == nil {
@@ -490,7 +480,7 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 		res.BlockCount = len(spans)
 		if len(spans) > 0 {
 			startIdx := sort.Search(len(spans), func(k int) bool {
-				return spans[k].EndLine > winStart
+				return spans[k].EndLineExcl > winStart
 			})
 			for k := startIdx; k < len(spans); k++ {
 				sp := spans[k]

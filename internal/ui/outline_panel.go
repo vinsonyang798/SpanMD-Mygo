@@ -10,8 +10,6 @@ import (
 	"spanmd/internal/automation"
 )
 
-// BuildOutlinePanel mounts the document heading outline drawer under SemanticWorkspaceOutline.
-// Visibility is controlled reactively by m.OutlineOpenSig via ui.Show.
 func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 	if m == nil || m.OutlineOpenSig == nil {
 		return

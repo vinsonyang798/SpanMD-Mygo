@@ -8,17 +8,17 @@ import (
 )
 
 type gitignoreRule struct {
-	negate   bool
-	dirOnly  bool
-	anchored bool
-	hasSlash bool
-	pattern  string
-	baseRel  string // slash-separated relative dir of the .gitignore file ("" for root)
+	negate            bool
+	dirOnly           bool
+	anchored          bool
+	hasSlash          bool
+	pattern           string
+	gitignoreDirSlash string
 }
 
 type gitignoreMatcher struct {
-	rules      []gitignoreRule
-	rootPrefix string // repo-root-relative slash prefix of the walked ListDir root
+	rules                 []gitignoreRule
+	walkRootFromRepoSlash string
 }
 
 func isHardPrunedDir(name string) bool {
@@ -29,7 +29,21 @@ func isHiddenName(name string) bool {
 	return strings.HasPrefix(name, ".")
 }
 
-func loadGitignoreFile(dirAbs, baseRel string) []gitignoreRule {
+func trimUnescapedTrailingSpaces(line string) string {
+	for len(line) > 0 && line[len(line)-1] == ' ' {
+		backslashes := 0
+		for i := len(line) - 2; i >= 0 && line[i] == '\\'; i-- {
+			backslashes++
+		}
+		if backslashes%2 == 1 {
+			break
+		}
+		line = line[:len(line)-1]
+	}
+	return line
+}
+
+func loadGitignoreFile(dirAbs, gitignoreDirSlash string) []gitignoreRule {
 	raw, err := os.ReadFile(filepath.Join(dirAbs, ".gitignore"))
 	if err != nil {
 		return nil
@@ -41,18 +55,12 @@ func loadGitignoreFile(dirAbs, baseRel string) []gitignoreRule {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		// Unescaped trailing spaces are trimmed in gitignore syntax.
-		for len(line) > 0 && line[len(line)-1] == ' ' {
-			if len(line) >= 2 && line[len(line)-2] == '\\' {
-				break
-			}
-			line = line[:len(line)-1]
-		}
+		line = trimUnescapedTrailingSpaces(line)
 		if line == "" {
 			continue
 		}
 		var r gitignoreRule
-		r.baseRel = baseRel
+		r.gitignoreDirSlash = gitignoreDirSlash
 		if strings.HasPrefix(line, "!") {
 			r.negate = true
 			line = line[1:]
@@ -109,18 +117,18 @@ func newGitignoreMatcherForRoot(normRoot string) *gitignoreMatcher {
 		m = m.cloneWithDir(curDir, curRel)
 	}
 	return &gitignoreMatcher{
-		rules:      m.rules,
-		rootPrefix: relSlash,
+		rules:                 m.rules,
+		walkRootFromRepoSlash: relSlash,
 	}
 }
 
-func (m *gitignoreMatcher) cloneWithDir(dirAbs, baseRel string) *gitignoreMatcher {
-	effectiveBase := baseRel
-	if m.rootPrefix != "" {
-		if baseRel != "" {
-			effectiveBase = m.rootPrefix + "/" + baseRel
+func (m *gitignoreMatcher) cloneWithDir(dirAbs, dirSlash string) *gitignoreMatcher {
+	effectiveBase := dirSlash
+	if m.walkRootFromRepoSlash != "" {
+		if dirSlash != "" {
+			effectiveBase = m.walkRootFromRepoSlash + "/" + dirSlash
 		} else {
-			effectiveBase = m.rootPrefix
+			effectiveBase = m.walkRootFromRepoSlash
 		}
 	}
 	extra := loadGitignoreFile(dirAbs, effectiveBase)
@@ -131,8 +139,8 @@ func (m *gitignoreMatcher) cloneWithDir(dirAbs, baseRel string) *gitignoreMatche
 	nextRules = append(nextRules, m.rules...)
 	nextRules = append(nextRules, extra...)
 	return &gitignoreMatcher{
-		rules:      nextRules,
-		rootPrefix: m.rootPrefix,
+		rules:                 nextRules,
+		walkRootFromRepoSlash: m.walkRootFromRepoSlash,
 	}
 }
 
@@ -144,11 +152,11 @@ func (m *gitignoreMatcher) isIgnored(walkRel, name string, isDir bool) bool {
 		return true
 	}
 	relSlash := walkRel
-	if m.rootPrefix != "" {
+	if m.walkRootFromRepoSlash != "" {
 		if walkRel != "" {
-			relSlash = m.rootPrefix + "/" + walkRel
+			relSlash = m.walkRootFromRepoSlash + "/" + walkRel
 		} else {
-			relSlash = m.rootPrefix
+			relSlash = m.walkRootFromRepoSlash
 		}
 	}
 	ignored := false
@@ -157,8 +165,8 @@ func (m *gitignoreMatcher) isIgnored(walkRel, name string, isDir bool) bool {
 			continue
 		}
 		subRel := relSlash
-		if r.baseRel != "" {
-			prefix := r.baseRel + "/"
+		if r.gitignoreDirSlash != "" {
+			prefix := r.gitignoreDirSlash + "/"
 			if !strings.HasPrefix(relSlash, prefix) {
 				continue
 			}

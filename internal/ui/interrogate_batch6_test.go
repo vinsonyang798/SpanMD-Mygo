@@ -110,12 +110,10 @@ func TestBatch6_PR10_3_SaveCurrentPlusImmediateTypingNoSpuriousConflict(t *testi
 	defer tt.Close()
 	tt.Frame()
 
-	// Let initial watch settle.
 	time.Sleep(150 * time.Millisecond)
 	drainMain()
 	tt.Frame()
 
-	// Edit -> SaveCurrent -> IMMEDIATELY type again while fsnotify event for own write is in flight.
 	sess := model.ActiveSession()
 	if sess == nil || !sess.ApplyEdit(len(sess.SerializedString()), len(sess.SerializedString()), "saved line\n") {
 		t.Fatalf("ApplyEdit before SaveCurrent failed")
@@ -124,7 +122,6 @@ func TestBatch6_PR10_3_SaveCurrentPlusImmediateTypingNoSpuriousConflict(t *testi
 	if err := model.SaveCurrent(ctx); err != nil {
 		t.Fatalf("SaveCurrent: %v", err)
 	}
-	// Immediately append more unsaved text before watcher event arrives.
 	if !sess.ApplyEdit(len(sess.SerializedString()), len(sess.SerializedString()), "extra typing\n") {
 		t.Fatalf("ApplyEdit immediate typing failed")
 	}
@@ -143,7 +140,6 @@ func TestBatch6_PR10_3_SaveCurrentPlusImmediateTypingNoSpuriousConflict(t *testi
 		t.Fatalf("expected Dirty=true keeping extra typing, dirty=%v content=%q", sess.Dirty, sess.SerializedString())
 	}
 
-	// Real external write on disk MUST still raise the dirty conflict warning.
 	if err := os.WriteFile(docPath, []byte("# Truly External Modification\n"), 0o644); err != nil {
 		t.Fatalf("external overwrite: %v", err)
 	}
@@ -200,7 +196,6 @@ func TestBatch6_PR10_4_SplitPaneBidirectionalScrollSync(t *testing.T) {
 	tt := mountSplitTester(t, model, 1000, 420)
 	tt.Frame()
 
-	// 1. Source -> Preview: ActivateBlock near bottom must scroll ReadScroll.Y > 100.
 	if err := model.ActivateBlock(52); err != nil {
 		t.Fatalf("ActivateBlock(52): %v", err)
 	}
@@ -215,7 +210,6 @@ func TestBatch6_PR10_4_SplitPaneBidirectionalScrollSync(t *testing.T) {
 		t.Fatalf("expected Source ScrollY > 50 at block 52, got %.2f", sy)
 	}
 
-	// 2. Preview -> Source: scrolling Preview to 0 must bring Source ScrollY back near 0.
 	model.ReadScroll.ScrollTo(0, 0)
 	tt.Frame()
 	tt.Frame()
@@ -224,7 +218,6 @@ func TestBatch6_PR10_4_SplitPaneBidirectionalScrollSync(t *testing.T) {
 		t.Fatalf("scrolling Split Preview to top did not sync Source back up: Source.ScrollY=%.2f ReadScroll.Y=%.2f", sy, model.ReadScroll.Y())
 	}
 
-	// 3. Preview -> Source downward: scrolling Preview to bottom must scroll Source down.
 	maxPY := model.ReadScroll.MaxY()
 	if maxPY <= 100 {
 		t.Fatalf("expected Preview MaxY > 100, got %.2f", maxPY)
@@ -237,7 +230,6 @@ func TestBatch6_PR10_4_SplitPaneBidirectionalScrollSync(t *testing.T) {
 		t.Fatalf("scrolling Split Preview down did not scroll Source down: Source.ScrollY=%.2f", sy)
 	}
 
-	// 4. Source -> Preview via manual SetScrollY back to top.
 	sess.State.SetScrollY(0)
 	tt.Frame()
 	tt.Frame()
@@ -290,12 +282,10 @@ func TestBatch6_PR10_5_Crossing64BlocksDynamicallyTogglesVirtualization(t *testi
 	defer tt.Close()
 	tt.Frame()
 
-	// Starts <= 64 blocks: ReadPane mounts unvirtualized markdownView.
 	if model.markdownView.Load() == nil {
 		t.Fatalf("expected unvirtualized markdownView for <=64 blocks")
 	}
 
-	// Grow beyond 64 blocks via Session edit -> MUST flip ReadPane to virtualized ui.List (markdownView == nil).
 	sess := model.ActiveSession()
 	extra := buildParas(25)
 	if !sess.ApplyEdit(sess.Buffer.Len(), sess.Buffer.Len(), extra) {
@@ -312,7 +302,6 @@ func TestBatch6_PR10_5_Crossing64BlocksDynamicallyTogglesVirtualization(t *testi
 		t.Fatalf("ReadPane stayed unvirtualized after crossing >64 blocks (markdownView=%p != nil)", mv)
 	}
 
-	// Undo back <= 64 blocks -> MUST flip ReadPane back to unvirtualized markdownView (!= nil).
 	if !sess.Undo() {
 		t.Fatalf("expected Undo to shrink back <=64 blocks")
 	}
@@ -360,7 +349,6 @@ func TestBatch6_PR10_6_SearchBarShortcutsDoNotMutateDocument(t *testing.T) {
 	model.SelectByteRange(alphaStart, alphaStart+len("Alpha"))
 	tt.Frame()
 
-	// Open SearchBar -> search.input now owns focus.
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if !model.SearchOpenSig.Peek() {
@@ -378,7 +366,6 @@ func TestBatch6_PR10_6_SearchBarShortcutsDoNotMutateDocument(t *testing.T) {
 		}
 	}
 
-	// Closing SearchBar restores editor focus, after which Ctrl+B MUST bold selection cleanly.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	model.SelectByteRange(alphaStart, alphaStart+len("Alpha"))
@@ -422,7 +409,6 @@ func TestBatch6_PR11_1_AsyncImagePasteUsesInvocationSelection(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Case 1: invocation caret at end of "Line A"; user moves caret to end of document while PNG writes.
 	lineAEnd := len("Line A")
 	model.SetCursorByte(lineAEnd)
 	target, err := model.PreparePasteImage()
@@ -430,7 +416,6 @@ func TestBatch6_PR11_1_AsyncImagePasteUsesInvocationSelection(t *testing.T) {
 		t.Fatalf("PreparePasteImage: %v", err)
 	}
 
-	// Move caret away while save is in flight.
 	model.SetCursorByte(model.ActiveSession().Buffer.Len())
 
 	res, err := model.CompletePasteImage(target, filepath.Join(tmp, "assets", "p1.png"), "./assets/p1.png", nil)
@@ -447,7 +432,6 @@ func TestBatch6_PR11_1_AsyncImagePasteUsesInvocationSelection(t *testing.T) {
 		t.Fatalf("async image paste landed at moved caret instead of invocation caret (idxImg=%d idxLineB=%d): %q", idxImg, idxLineB, got)
 	}
 
-	// Case 2: non-empty invocation selection "OLD_IMG" replaced even after moving cursor away.
 	cur := model.ActiveSession().SerializedString()
 	oldStart := strings.Index(cur, "OLD_IMG")
 	oldEnd := oldStart + len("OLD_IMG")
@@ -467,7 +451,6 @@ func TestBatch6_PR11_1_AsyncImagePasteUsesInvocationSelection(t *testing.T) {
 }
 
 func TestBatch6_PR11_2_FormatPastedImageOnBlankLineBeforeParagraph(t *testing.T) {
-	// 1. Direct unit checks across blank-line-before-paragraph scenarios.
 	inserted := FormatPastedImageMarkdown("Para 1\n\n", "\nPara 2\n", "./assets/p.png")
 	fullDoc := "Para 1\n\n" + inserted + "\nPara 2\n"
 	wantDoc := "Para 1\n\n![](./assets/p.png)\n\nPara 2\n"
@@ -481,7 +464,6 @@ func TestBatch6_PR11_2_FormatPastedImageOnBlankLineBeforeParagraph(t *testing.T)
 		t.Fatalf("adjacent image line should stay grouped without blank line, got %q", got)
 	}
 
-	// 2. End-to-end Split & LivePreview pixel verification when pasting on blank line before "Para 2".
 	svc, err := render.NewEngineService()
 	if err != nil {
 		t.Fatalf("NewEngineService: %v", err)
@@ -652,7 +634,6 @@ func TestBatch6_PR11_3_BuildImageBlockNoCrossTabPoisonAndInvalidatesOnAssetEdit(
 	bridge := NewRenderBridge(svc, gatedFs, NewSpanMDTheme(true, DefaultTypography()), 32)
 	bridge.SetDocPath(docA)
 
-	// 1. Concurrent cross-tab SetDocPath switching MUST NOT poison dirA's cache with dirB's 90x30 orange image.
 	for attempt := 0; attempt < 150; attempt++ {
 		bridge.ClearImageCache()
 		bridge.SetDocPath(docA)
@@ -661,7 +642,6 @@ func TestBatch6_PR11_3_BuildImageBlockNoCrossTabPoisonAndInvalidatesOnAssetEdit(
 			bridge.BuildImageBlock(ctx, "./assets/fig.png", "Fig", nil)
 		}, 160, 120, ui.TesterOptions{Dark: true})
 		ttAttempt.Frame()
-		// Switch immediately to docB right after spawning BuildImageBlock goroutine.
 		bridge.SetDocPath(docB)
 		time.Sleep(100 * time.Microsecond)
 		ttAttempt.Close()
@@ -673,7 +653,6 @@ func TestBatch6_PR11_3_BuildImageBlockNoCrossTabPoisonAndInvalidatesOnAssetEdit(
 		}
 	}
 
-	// 2. Stale in-flight load before ClearImageCache MUST NOT overwrite invalidated epoch cache.
 	bridge.ClearImageCache()
 	bridge.SetDocPath(docA)
 	startedEpoch, releaseEpoch := gatedFs.setGate(figA)
@@ -689,7 +668,6 @@ func TestBatch6_PR11_3_BuildImageBlockNoCrossTabPoisonAndInvalidatesOnAssetEdit(
 		t.Fatalf("timed out waiting for epoch test ReadBytes start")
 	}
 
-	// Overwrite figA with orange AND invalidate image cache BEFORE releasing stale blue load!
 	if err := os.WriteFile(figA, orangePNG, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -700,7 +678,6 @@ func TestBatch6_PR11_3_BuildImageBlockNoCrossTabPoisonAndInvalidatesOnAssetEdit(
 	tt3.Frame()
 	tt3.Close()
 
-	// Next mount on docA must load new orangePNG instead of serving stale blue from cache!
 	tt4 := ui.NewTesterWith(func() {
 		ctx := ui.Current()
 		bridge.BuildImageBlock(ctx, "./assets/fig.png", "Fig", nil)
@@ -761,7 +738,6 @@ func TestBatch6_PR11_4_ChromeFocusCtrlVDoesNotPasteIntoDocument(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Focus Outline item chrome button (outside EditorCanvas).
 	if err := tt.Focus("Heading One"); err != nil {
 		t.Fatalf("tt.Focus Heading One: %v", err)
 	}
@@ -780,7 +756,6 @@ func TestBatch6_PR11_4_ChromeFocusCtrlVDoesNotPasteIntoDocument(t *testing.T) {
 		t.Fatalf("Ctrl+V while chrome focused unexpectedly wrote image assets: %+v", entries)
 	}
 
-	// Verify returning focus via SearchBar open->Esc restores Ctrl+V paste into editor cleanly.
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
@@ -824,7 +799,6 @@ func TestBatch6_PR12_1_LivePreviewBlockBoundsWindowClampedPostLayoutPositive(t *
 	}
 	model.SetMode(doc.ModeLivePreview)
 
-	// Mount full Shell with Sidebar + Outline + narrow total width so pane width < 640 and pane origin (X,Y) >> (0,0).
 	shell := NewShell(model, nil)
 	tt := ui.NewTesterWith(shell.Build, 660, 480, ui.TesterOptions{Dark: true})
 	defer tt.Close()
@@ -836,7 +810,6 @@ func TestBatch6_PR12_1_LivePreviewBlockBoundsWindowClampedPostLayoutPositive(t *
 		t.Fatalf("expected offset narrow LivePreview pane (W<500, X>10, Y>20), got ok=%v rect=%+v", okPane, paneRect)
 	}
 
-	// Move caret to block 1 without top-aligning scroll so block 0 (# Big Styled Heading) stays visible and non-active.
 	if !model.SetCursorByte(strings.Index(sb.String(), "Paragraph 01")) {
 		t.Fatalf("SetCursorByte(Paragraph 01) failed")
 	}
@@ -857,7 +830,6 @@ func TestBatch6_PR12_1_LivePreviewBlockBoundsWindowClampedPostLayoutPositive(t *
 		t.Fatalf("editor.preview.block.0 H1 height=%.2f looks pre-layout (want > 24)", b0.Bounds.Height)
 	}
 
-	// Scroll down to near bottom (block 38) -> offscreen top blocks MUST NOT publish negative Y.
 	if err := model.ActivateBlock(38); err != nil {
 		t.Fatalf("ActivateBlock(38): %v", err)
 	}

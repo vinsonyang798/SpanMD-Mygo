@@ -2,6 +2,7 @@ package render
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -20,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/polestorm/gomathgo/fonts/stixtwo"
 	"github.com/polestorm/gomathgo/formula"
 )
 
@@ -137,7 +139,6 @@ func TestDegradeCorpusAndCompatibility(t *testing.T) {
 		}
 	}
 
-	// Verify 3x uncached \tag{1} renders remain stateless & byte-identical.
 	var svgs [3]string
 	for i := 0; i < 3; i++ {
 		art, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `x^2 + y^2 = 1 \tag{1}`, Display: true})
@@ -150,7 +151,6 @@ func TestDegradeCorpusAndCompatibility(t *testing.T) {
 		t.Fatalf("repeat tag renders differ across uncached invocations")
 	}
 
-	// Verify subscript CJK slot font-size scales down.
 	subArt, err := mr.RenderUncached(ctx, MathRequest{LaTeX: `\frac{\text{路程}}{\text{时间}} = v_{\text{平均}}`, Display: true})
 	if err != nil || subArt.Tier != TierDegradeRender || !strings.Contains(string(subArt.SVG), ">平均</text>") {
 		t.Fatalf("subscript CJK slot missing: %v / %s", err, string(subArt.SVG))
@@ -163,20 +163,16 @@ func TestDegradeCorpusAndCompatibility(t *testing.T) {
 		}
 	}
 
-	// Verify +0.25em trailing space compensation when MeasureText trims trailing space (Pitfall 6).
-	stTrim := &rewriteState{hexRemap: map[string]string{}, rowTags: map[int][]string{}, noteSeen: map[string]bool{}}
-	trimmedMeasure := func(s string, bold, italic, mono bool) (float64, bool) {
-		// Simulate ui.Context.ShapeText trimming trailing spaces.
+	stMeasure := &rewriteState{hexRemap: map[string]string{}, rowTags: map[int][]string{}, noteSeen: map[string]bool{}}
+	fixedMeasure := func(s string, bold, italic, mono bool) (float64, bool) {
 		return 1.50, true
 	}
-	idNoSpace := stTrim.allocSlot("速度", false, false, false, trimmedMeasure)
-	idSpace := stTrim.allocSlot("速度 ", false, false, false, trimmedMeasure)
-	diffEm := stTrim.slots[idSpace].widthEm - stTrim.slots[idNoSpace].widthEm
-	if math.Abs(diffEm-0.25) > 1e-6 {
-		t.Fatalf("trailing space compensation = %.6f em, want 0.25 em", diffEm)
+	idNBSP := stMeasure.allocSlot("速度\u00A0", false, false, false, fixedMeasure)
+	wantWidth := 1.50*slotFontRatio + 0.05
+	if math.Abs(stMeasure.slots[idNBSP].widthEm-wantWidth) > 1e-6 {
+		t.Fatalf("allocSlot added unexpected phantom width for nbsp: got %.6f want %.6f", stMeasure.slots[idNBSP].widthEm, wantWidth)
 	}
 
-	// Verify Pass 3 emits outer <mstyle mathcolor="#fa..."> around <mrow style="border-top:..."> (Pitfall 6).
 	mml, err := formula.MathML(`\text{ZZSPMD0ZZ}`, formula.Options{Display: false})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +185,6 @@ func TestDegradeCorpusAndCompatibility(t *testing.T) {
 		t.Fatalf("Pass 3 missing outer <mstyle> sentinel wrapper: %s", string(rewrittenMML))
 	}
 
-	// Verify concurrent RenderUncached calls pass -race cleanly.
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -265,6 +260,9 @@ func runDarkThemeMathVisualSuite(t *testing.T) {
 			if len(l.Lines) > 0 && l.Lines[0].Width > adv {
 				adv = l.Lines[0].Width
 			}
+			if strings.HasSuffix(s, " ") {
+				adv += 0.28 * size
+			}
 			return float64(adv / size), adv > 0
 		}
 	}
@@ -283,11 +281,10 @@ func runDarkThemeMathVisualSuite(t *testing.T) {
 			inlineMetrics[tex] = art.Metrics
 			return markdown.InlineObject{
 				Width:  float32(art.Metrics.WidthEm) * size,
-				Height: float32(art.Metrics.HeightEm) * size,
-				Depth:  float32(art.Metrics.DepthEm) * size,
+				Height: float32(art.Metrics.AscentEm) * size,
+				Depth:  float32(art.Metrics.DescentEm) * size,
 				Draw: func(p *ui.Painter, r ui.Rect) {
 					inlineRects[tex] = r
-					// Always use p.Image(WithExplicitColor) — NEVER p.Icon (Invariant I6).
 					p.Image(svgDoc, r, ui.Contain)
 				},
 			}, true
@@ -336,7 +333,7 @@ func runDarkThemeMathVisualSuite(t *testing.T) {
 				return
 			}
 			w := float32(art.Metrics.WidthEm) * blockEmPx
-			h := float32(art.Metrics.HeightEm+art.Metrics.DepthEm) * blockEmPx
+			h := float32(art.Metrics.AscentEm+art.Metrics.DescentEm) * blockEmPx
 			ui.Column().Style(
 				style.Background(cardBg),
 				style.Radius(8),
@@ -438,8 +435,8 @@ func runDarkThemeMathVisualSuite(t *testing.T) {
 	}
 	mCJK := inlineMetrics[`\text{速度 } v = \frac{s}{t}`]
 	mSimple := inlineMetrics[`E = mc^2`]
-	base1 := rCJK.Y + rCJK.H*float32(mCJK.HeightEm/(mCJK.HeightEm+mCJK.DepthEm))
-	base2 := rSimple.Y + rSimple.H*float32(mSimple.HeightEm/(mSimple.HeightEm+mSimple.DepthEm))
+	base1 := rCJK.Y + rCJK.H*float32(mCJK.AscentEm/(mCJK.AscentEm+mCJK.DescentEm))
+	base2 := rSimple.Y + rSimple.H*float32(mSimple.AscentEm/(mSimple.AscentEm+mSimple.DescentEm))
 	slotBaseDiff := math.Abs(float64(base1 - base2))
 	t.Logf("INLINE_BASELINE_DIFF=%.2f px (cjkBase=%.2f simpleBase=%.2f)", slotBaseDiff, base1, base2)
 	if slotBaseDiff > 1.0 {
@@ -618,5 +615,58 @@ func BenchmarkRenderMath_ErrorCard_Syntax(b *testing.B) {
 		if err != nil || art.Tier != TierErrorCard {
 			b.Fatalf("unexpected tier: %+v (%v)", art, err)
 		}
+	}
+}
+
+func TestNeedsCJKSlotRuneMatchesSTIXTwoMathCmapAndBrailleDegrades(t *testing.T) {
+	data := stixtwo.Data()
+	numTables := int(binary.BigEndian.Uint16(data[4:6]))
+	var cmapOff int
+	for i := 0; i < numTables; i++ {
+		rec := 12 + i*16
+		if string(data[rec:rec+4]) == "cmap" {
+			cmapOff = int(binary.BigEndian.Uint32(data[rec+8 : rec+12]))
+			break
+		}
+	}
+	if cmapOff == 0 {
+		t.Fatal("missing cmap table in stixtwo font")
+	}
+	numSub := int(binary.BigEndian.Uint16(data[cmapOff+2 : cmapOff+4]))
+	var f12Off int
+	for i := 0; i < numSub; i++ {
+		rec := cmapOff + 4 + i*8
+		subOff := cmapOff + int(binary.BigEndian.Uint32(data[rec+4:rec+8]))
+		if binary.BigEndian.Uint16(data[subOff:subOff+2]) == 12 {
+			f12Off = subOff
+			break
+		}
+	}
+	if f12Off == 0 {
+		t.Fatal("missing format-12 cmap subtable in stixtwo font")
+	}
+	covered := make(map[rune]bool)
+	nGroups := int(binary.BigEndian.Uint32(data[f12Off+12 : f12Off+16]))
+	for g := 0; g < nGroups; g++ {
+		rec := f12Off + 16 + g*12
+		start := rune(binary.BigEndian.Uint32(data[rec : rec+4]))
+		end := rune(binary.BigEndian.Uint32(data[rec+4 : rec+8]))
+		for cp := start; cp <= end; cp++ {
+			covered[cp] = true
+		}
+	}
+	for _, r := range []rune{'α', 'Ω', '×', '≤', '∑', '∫', '→', '⠀', '✁', '中'} {
+		wantSlot := r >= 0x80 && !covered[r]
+		if got := needsCJKSlotRune(r); got != wantSlot {
+			t.Fatalf("needsCJKSlotRune(%U) = %v, want %v (in cmap=%v)", r, got, wantSlot, covered[r])
+		}
+	}
+	mr, err := NewMathRenderer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, err := mr.RenderUncached(context.Background(), MathRequest{LaTeX: `\text{⠀}`, Display: false})
+	if err != nil || art.Tier != TierDegradeRender || !art.HasTextElement {
+		t.Fatalf("Braille text degraded = (%v, %+v), want TierDegradeRender with text slot", err, art)
 	}
 }

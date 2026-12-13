@@ -91,7 +91,6 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		t.Fatalf("unexpected untracked reads after initial Build: %v", tt.Untracked())
 	}
 
-	// 1. Read mode rejects mutations without setting Dirty.
 	for _, blocked := range []string{
 		"editor.insert:blocked",
 		ActionEditorUndo,
@@ -116,7 +115,6 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		}
 	}
 
-	// 2. Ctrl+B in Read mode toggles SidebarOpenSig; Ctrl+B in editable modes runs FormatBold without closing sidebar.
 	if !model.SidebarOpenSig.Peek() {
 		t.Fatalf("expected SidebarOpenSig initially true")
 	}
@@ -174,7 +172,6 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		}
 	}
 
-	// 3. Ctrl+Shift+E continuous cycling Read -> Source -> Split -> LivePreview -> Read, plus Ctrl+1..4 and Ctrl+\.
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
 	if model.Mode() != doc.ModeRead {
@@ -222,7 +219,6 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		}
 	}
 
-	// Ctrl+\ toggles Split <-> previous mode cleanly.
 	tt.Key(ui.Cmd, ui.KeyBackslash)
 	tt.Frame()
 	if model.Mode() != doc.ModeSplit {
@@ -250,7 +246,6 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		t.Fatalf("unexpected untracked reads after mode cycling: %v", tt.Untracked())
 	}
 
-	// 4. SaveCurrent / ActionEditorSave preserves LF bytes, CRLF bytes, and untouched syntax lines.
 	if !model.SelectByteRange(betaStart, betaStart+len("beta")) {
 		t.Fatalf("SelectByteRange before LF save failed")
 	}
@@ -279,12 +274,11 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		t.Fatalf("lf.md lost bold edit or untouched directive line: %q", string(lfDisk))
 	}
 
-	// Open CRLF document, bold "delta", and save via ActionEditorSave.
 	if err := model.OpenPath(ctx, crlfPath); err != nil {
 		t.Fatalf("OpenPath crlf.md: %v", err)
 	}
 	tt.Frame()
-	tt.Key(ui.Cmd, ui.Key2) // ModeSource
+	tt.Key(ui.Cmd, ui.Key2)
 	tt.Frame()
 
 	crlfSess := model.ActiveSession()
@@ -326,7 +320,6 @@ func TestM3ModeCyclingContextShortcutsAndSaveFidelity(t *testing.T) {
 		t.Fatalf("crlf.md lost bold edit or untouched directive line: %q", string(crlfDisk))
 	}
 
-	// 5. Dirty-buffer external disk modification records "unsaved changes" in last_error without clobbering Dirty buffer.
 	time.Sleep(150 * time.Millisecond)
 	drainMain()
 	tt.Frame()
@@ -409,7 +402,6 @@ func BenchmarkModeCycleAndEdit200KB(b *testing.B) {
 	editPos := len(src)/2 + midAnchor
 	sels := []editor.Selection{{Anchor: editPos, Head: editPos}}
 
-	// Warm initial projection and inline AST caches before timing.
 	if res := proj.Project(sess, sels, hooks); res.BlockCount == 0 {
 		b.Fatalf("empty warm projection: %+v", res)
 	}

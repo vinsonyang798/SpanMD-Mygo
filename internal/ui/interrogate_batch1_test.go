@@ -104,7 +104,6 @@ func TestBatch1_PR08_2_ManualReloadDoesNotOverwriteConcurrentEdit(t *testing.T) 
 		t.Fatalf("PrepareReload expected clean load, got dirty=%v err=%v", dirtyBefore, err)
 	}
 
-	// Simulate user typing while off-thread disk read completed.
 	if !model.InsertText("UNSAVED ") {
 		t.Fatalf("InsertText failed")
 	}
@@ -149,20 +148,19 @@ func TestBatch1_PR10_1_AsyncSaveKeepsDirtyOnConcurrentEdit(t *testing.T) {
 	if !model.InsertText("first ") {
 		t.Fatalf("first InsertText failed")
 	}
-	path, content, ending, ok := model.PrepareSave()
-	if !ok || content != "first original\n" {
-		t.Fatalf("PrepareSave = (%q, %q, %q, %v)", path, content, ending, ok)
+	tx, ok := model.PrepareSave()
+	if !ok || tx.Content != "first original\n" {
+		t.Fatalf("PrepareSave = (%+v, %v)", tx, ok)
 	}
-	if err := fsys.WriteDocument(ctx, path, content, ending); err != nil {
+	if err := fsys.WriteDocument(ctx, tx.Path, tx.Content, tx.Ending); err != nil {
 		t.Fatalf("WriteDocument: %v", err)
 	}
 
-	// User types again while disk write was in flight.
 	if !model.InsertText("second ") {
 		t.Fatalf("second InsertText failed")
 	}
 
-	model.CompleteSave(path, nil)
+	tx.Complete(nil)
 
 	sess := model.ActiveSession()
 	if sess == nil || sess.SerializedString() != "first second original\n" {
@@ -176,17 +174,20 @@ func TestBatch1_PR10_1_AsyncSaveKeepsDirtyOnConcurrentEdit(t *testing.T) {
 		t.Fatalf("expected PrepareReload to refuse dirty buffer, got dirty=%v err=%v", dirtyReload, reloadErr)
 	}
 
-	// Now save the second edit cleanly without concurrent mutations -> Dirty must become false.
-	path2, content2, ending2, ok2 := model.PrepareSave()
-	if !ok2 || content2 != "first second original\n" {
-		t.Fatalf("second PrepareSave = (%q, %q, %v)", path2, content2, ok2)
+	tx2, ok2 := model.PrepareSave()
+	if !ok2 || tx2.Content != "first second original\n" {
+		t.Fatalf("second PrepareSave = (%+v, %v)", tx2, ok2)
 	}
-	if err := fsys.WriteDocument(ctx, path2, content2, ending2); err != nil {
+	tx.Complete(nil)
+	if !sess.Dirty || !model.isSavingPath(tx2.Path) {
+		t.Fatalf("duplicate tx.Complete cleared pending tx2 state (dirty=%v saving=%v)", sess.Dirty, model.isSavingPath(tx2.Path))
+	}
+	if err := fsys.WriteDocument(ctx, tx2.Path, tx2.Content, tx2.Ending); err != nil {
 		t.Fatalf("second WriteDocument: %v", err)
 	}
-	model.CompleteSave(path2, nil)
-	if sess.Dirty || sess.Buffer.Modified() {
-		t.Fatalf("expected Dirty=false after clean save, got dirty=%v modified=%v", sess.Dirty, sess.Buffer.Modified())
+	tx2.Complete(nil)
+	if sess.Dirty || sess.Buffer.Modified() || model.isSavingPath(tx2.Path) {
+		t.Fatalf("expected Dirty=false after clean save, got dirty=%v modified=%v saving=%v", sess.Dirty, sess.Buffer.Modified(), model.isSavingPath(tx2.Path))
 	}
 }
 
@@ -198,7 +199,6 @@ func TestBatch1_PR15_1_LivePreviewRefreshesBlocksOnReloadPasteAndASTShift(t *tes
 
 	ctx := context.Background()
 
-	// Subtest A & B: Math & Table hot-reload keeping identical block geometry/line counts.
 	t.Run("MathAndTableHotReload", func(t *testing.T) {
 		svc, err := render.NewEngineService()
 		if err != nil {
@@ -266,7 +266,6 @@ func TestBatch1_PR15_1_LivePreviewRefreshesBlocksOnReloadPasteAndASTShift(t *tes
 				strings.Contains(allText, "OLDCELL"), strings.Contains(allText, "NEWCELL"))
 		}
 
-		// Also verify math reload alone (without table changes) updates rendered pixels.
 		mathOnlyPath := filepath.Join(tmp, "math-only.md")
 		mathInit := "# Header\n\n$$\nHHHH_2\n$$\n"
 		if err := os.WriteFile(mathOnlyPath, []byte(mathInit), 0o644); err != nil {
@@ -295,7 +294,6 @@ func TestBatch1_PR15_1_LivePreviewRefreshesBlocksOnReloadPasteAndASTShift(t *tes
 		}
 	})
 
-	// Subtest C: Paste PNG over existing image block with caret away after paste / identical block metrics.
 	t.Run("PasteOverSelectedImage", func(t *testing.T) {
 		svc, err := render.NewEngineService()
 		if err != nil {
@@ -353,8 +351,6 @@ func TestBatch1_PR15_1_LivePreviewRefreshesBlocksOnReloadPasteAndASTShift(t *tes
 			t.Fatalf("expected initial green PNG rendered in LivePreview, got greenPx=%d", greenPx)
 		}
 
-		// Replace image link with pasted orange PNG and return caret to line 0 within one UI turn
-		// so block geometry/line stays unchanged (exact scenario where sameEditorBlocks skipped SetBlocks).
 		imgStart := strings.Index(initMD, "![")
 		imgEnd := strings.Index(initMD[imgStart:], ")") + imgStart + 1
 		model.Controller.SelectAndRefresh(imgStart, imgEnd)
@@ -384,7 +380,6 @@ func TestBatch1_PR15_1_LivePreviewRefreshesBlocksOnReloadPasteAndASTShift(t *tes
 		}
 	})
 
-	// Subtest D: AST block index shift keeping identical table line number must still render table.
 	t.Run("ASTBlockShiftTableStillRenders", func(t *testing.T) {
 		svc, err := render.NewEngineService()
 		if err != nil {
@@ -424,7 +419,6 @@ func TestBatch1_PR15_1_LivePreviewRefreshesBlocksOnReloadPasteAndASTShift(t *tes
 		tt.Frame()
 		tt.Frame()
 
-		// Merge blocks 0 and 1 by replacing "\n\nSecond" with "\nSecond" so table line stays 4, AST block shifts 2 -> 1.
 		blankOff := strings.Index(initMD, "\n\nSecond")
 		sess := model.ActiveSession()
 		if !sess.ApplyEdit(blankOff, blankOff+2, "\n") {
@@ -479,7 +473,6 @@ func TestBatch1_PR15_2_LivePreviewWindowTracksWheelScrollTallViewportAndForceRep
 	model.SetMode(doc.ModeLivePreview)
 
 	shell := NewShell(model, nil)
-	// Start with tall 960x1440 viewport to test tall-viewport decoration coverage at ScrollY=0.
 	tt := ui.NewTesterWith(shell.Build, 960, 1440, ui.TesterOptions{Dark: true})
 	defer func() {
 		model.StopWatching()
@@ -504,7 +497,6 @@ func TestBatch1_PR15_2_LivePreviewWindowTracksWheelScrollTallViewportAndForceRep
 		return false
 	}
 
-	// Subtest A: Find TallViewportHeading 11 (~line 46-55), visible in 1440px viewport.
 	targetLine := -1
 	for i, ln := range strings.Split(sb.String(), "\n") {
 		if strings.Contains(ln, "TallViewportHeading 11") {
@@ -521,7 +513,6 @@ func TestBatch1_PR15_2_LivePreviewWindowTracksWheelScrollTallViewportAndForceRep
 			targetLine, visFirst, visLast)
 	}
 
-	// Resize to normal height 720 and scroll via wheel into middle of document (without moving caret from line 0).
 	tt.Resize(960, 720)
 	tt.Frame()
 	paneRect, ok := tt.Find("LivePreview Active Block")
@@ -563,7 +554,6 @@ func TestBatch1_PR15_2_LivePreviewWindowTracksWheelScrollTallViewportAndForceRep
 		t.Fatalf("LivePreview projection froze on wheel scroll: VisibleLines=[%d,%d] had 0 projected styles or blocks", vf, vl)
 	}
 
-	// Subtest C: Programmatic SetScrollY with variable-height blocks above + force_repaint.
 	sess.State.SetScrollY(2600)
 	_, _ = model.Dispatch(ctx, ActionForceRepaint)
 	tt.Frame()
@@ -644,7 +634,6 @@ func TestBatch1_PR15_3_ReadModeLargeDocOutlineJumpScrollsList(t *testing.T) {
 		t.Fatalf("expected PreviewSyncBlock to remain nil in Read mode, got %v", *snap.PreviewSyncBlock)
 	}
 
-	// Verify repeat jump to the exact same heading still scrolls back after returning to top.
 	model.ReadScroll.ScrollTo(0, 0)
 	tt.Frame()
 	tt.Frame()

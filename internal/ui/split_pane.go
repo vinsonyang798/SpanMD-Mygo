@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -141,8 +140,6 @@ func isSingleLineRefTitle(s string) bool {
 	return false
 }
 
-// extractLinkRefDefsBlock scans src for CommonMark link reference definitions outside raw blocks
-// (CodeBlock/MathBlock/HTMLBlock/Frontmatter), excluding footnote definitions ([^label]:).
 func extractLinkRefDefsBlock(sess *doc.DocumentSession, src string) string {
 	if !strings.Contains(src, "]:") {
 		return ""
@@ -268,26 +265,21 @@ func buildPreviewBlockItems(sess *doc.DocumentSession, rawContent string) []prev
 	if len(spans) == 0 {
 		return nil
 	}
-	src := rawContent
-	if sess.AST != nil {
-		src = sess.AST.Source()
-	} else if sess.Buffer != nil {
-		src = sess.Buffer.String()
+	src := sess.NormalizedSource()
+	if src == "" {
+		src = rawContent
 	}
 	refDefs := extractLinkRefDefsBlock(sess, src)
 	out := make([]previewBlockItem, 0, len(spans))
 	for _, span := range spans {
-		start := max(0, min(span.Start, len(src)))
-		end := max(start, min(span.End, len(src)))
 		out = append(out, previewBlockItem{
 			Index: span.Index,
-			Text:  appendLinkRefDefsIfNeeded(src[start:end], refDefs, span.Kind),
+			Text:  appendLinkRefDefsIfNeeded(sess.BlockSource(span), refDefs, span.Kind),
 		})
 	}
 	return out
 }
 
-// BuildSplitPane mounts the ModeSplit 50/50 horizontal editor + synchronized preview pane.
 func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 	if m == nil {
 		return
@@ -409,7 +401,6 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 			style.Align(style.Stretch),
 		).
 		Children(func() {
-			// Left half: raw Markdown editor bound to the active DocumentSession.
 			ui.Column().
 				Key(automation.SemanticEditorSourcePane).
 				Role(ui.RoleRegion).
@@ -439,7 +430,6 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 						sync.hasLastSourceY = true
 						sync.suppressSourceOn = false
 						sync.sourcePostPending = false
-						// Clear any LivePreview decorations before mounting Split source editor.
 						st.LineBackgrounds = nil
 						if len(st.LineStyles()) > 0 {
 							st.SetLineStyles(nil)
@@ -451,30 +441,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 							st.SetBlocks(nil)
 						}
 						m.ConfigureEditorState(sess, dispatch)
-
-						// Watch runs sync via ctx.Post (off the reactive flush stack) so st.Selection()->ensure()
-						// inside WorkspaceModel.syncEditorState never re-entrantly deadlocks on m.mu.
-						var (
-							lastSyncVer  uint64
-							lastSyncSels []editor.Selection
-							hasSyncKey   bool
-							syncRev      uint64
-						)
-						ui.Watch(func() uint64 {
-							ver := st.Version()
-							sels := st.Selections()
-							if !hasSyncKey || ver != lastSyncVer || !slices.Equal(sels, lastSyncSels) {
-								lastSyncVer = ver
-								lastSyncSels = sels
-								hasSyncKey = true
-								syncRev++
-							}
-							return syncRev
-						}, func(_, _ uint64) {
-							ctx.Post(func() {
-								m.SyncFromEditor()
-							})
-						})
+						watchEditorSync(st, m.SyncFromEditor)
 
 						ui.Show(func() bool {
 							return m.IMEMarkedTextSig.Get() != ""
@@ -590,7 +557,6 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 					})
 				})
 
-			// Right half: live-synchronized Markdown preview with per-block click-to-jump.
 			// Keep the outer region non-scrolling (Overflow Clip) so ui.List on large docs
 			// has a bounded viewport instead of mounting all rows into GTK4 AT-SPI.
 			ui.Column().
@@ -734,19 +700,14 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 										}
 										if sess != nil && len(spans) > 0 && len(spans) <= splitPerBlockThreshold {
 											m.SetMarkdownView(nil)
-											// Leave root non-selectable on per-block views so clicks on rendered text
-											// bubble to the block wrapper's OnClick (editor.activate_block:<idx>).
 											blockOpts := &markdown.Options{ShareSelection: true}
 											if m.Bridge != nil {
 												blockOpts = m.Bridge.MarkdownOptions(ctx)
 												blockOpts.ShareSelection = true
 											}
-											// BlockSpan byte offsets index into the LF-normalized AST source, not CRLF serialized bytes.
-											src := rawContent
-											if sess.AST != nil {
-												src = sess.AST.Source()
-											} else if sess.Buffer != nil {
-												src = sess.Buffer.String()
+											src := sess.NormalizedSource()
+											if src == "" {
+												src = rawContent
 											}
 											refDefs := extractLinkRefDefsBlock(sess, src)
 											clear(blockEls)
@@ -759,9 +720,7 @@ func BuildSplitPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 												Children(func() {
 													for _, span := range spans {
 														idx := span.Index
-														start := max(0, min(span.Start, len(src)))
-														end := max(start, min(span.End, len(src)))
-														blockSrc := appendLinkRefDefsIfNeeded(src[start:end], refDefs, span.Kind)
+														blockSrc := appendLinkRefDefsIfNeeded(sess.BlockSource(span), refDefs, span.Kind)
 
 														blockEl := ui.Column().
 															Key(fmt.Sprintf("editor.preview.block.%d", idx)).

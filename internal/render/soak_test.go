@@ -54,7 +54,6 @@ func TestTierMetrics_SumAndPlanBThresholds(t *testing.T) {
 	ctx := context.Background()
 	doc := GenerateDenseSoakMarkdown(DefaultSoakDocConfig())
 
-	// Pass 1: cold miss compilation across full dense soak formula corpus.
 	for i, req := range doc.FormulaRequests {
 		art, err := svc.RenderMath(ctx, req)
 		if err != nil {
@@ -95,7 +94,6 @@ func TestTierMetrics_SumAndPlanBThresholds(t *testing.T) {
 			PlanBStatusBelow, m1.PlanBStatus, m1.TierSourcePillRateValidCalls)
 	}
 
-	// Pass 2: hot cache hits must increment call counters cleanly without bumping uncached counters.
 	for i, req := range doc.FormulaRequests {
 		art, err := svc.RenderMath(ctx, req)
 		if err != nil {
@@ -113,7 +111,6 @@ func TestTierMetrics_SumAndPlanBThresholds(t *testing.T) {
 		t.Fatalf("warm uncached mutated unexpectedly: total=%d sum=%d", m2.TotalUncachedMathRenders, m2.SumUncached())
 	}
 
-	// Watch band (6.00% TierSourcePill: 3 / 50) & Triggered band (10.00%: 5 / 50).
 	watchReqs := make([]MathRequest, 0, 50)
 	for i := 0; i < 47; i++ {
 		watchReqs = append(watchReqs, MathRequest{LaTeX: fmt.Sprintf(`x + %d`, i), Display: false})
@@ -179,7 +176,6 @@ func TestRenderSoak_BoundedByteLRUAndRace(t *testing.T) {
 		}
 	}
 
-	// Push 720 distinct formulas (> 512 MathCache cap) across concurrent goroutines.
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -258,7 +254,6 @@ func BenchmarkSoak200KB_RenderCorpusCold(b *testing.B) {
 }
 
 func TestPlanBMetricsWarmCacheResetAndBoundary(t *testing.T) {
-	// Boundary consistency against SPEC-MYGO.md §8 (> 5%-8%).
 	boundaryCases := []struct {
 		rate        float64
 		wantStatus  string
@@ -286,7 +281,6 @@ func TestPlanBMetricsWarmCacheResetAndBoundary(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Warm cache: 49 cached Tier0 hits + 1 uncached Tier2 (2% valid Tier2 calls -> below_threshold).
 	svc1, err := NewEngineService()
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +305,6 @@ func TestPlanBMetricsWarmCacheResetAndBoundary(t *testing.T) {
 		t.Fatalf("warm 2%% Tier2 inverted: %+v", m1)
 	}
 
-	// 2. Warm cache: 10 cached Tier2 hits + 1 uncached Tier0 (90.9% valid Tier2 calls -> triggered).
 	svc2, err := NewEngineService()
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +329,6 @@ func TestPlanBMetricsWarmCacheResetAndBoundary(t *testing.T) {
 		t.Fatalf("warm 90.9%% Tier2 inverted: %+v", m2)
 	}
 
-	// 3. Warm cache: 100 cached Tier2 hits + 1 uncached Tier3 syntax error (100% valid Tier2 calls -> triggered).
 	svc3, err := NewEngineService()
 	if err != nil {
 		t.Fatal(err)
@@ -397,4 +389,3 @@ func BenchmarkSoak200KB_RenderCorpusWarm(b *testing.B) {
 		}
 	}
 }
-

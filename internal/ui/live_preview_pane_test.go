@@ -83,13 +83,11 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Verify editor.active_block semantic container covers the LivePreview surface.
 	activeRect, ok := tt.Find("LivePreview Active Block")
 	if !ok || activeRect.W <= 100 || activeRect.H <= 20 {
 		t.Fatalf("unexpected LivePreview Active Block bounds: ok=%v rect=%+v", ok, activeRect)
 	}
 
-	// Caret starts at byte 0 (block 0): ActiveBlockIndex == 0, non-active preview block bounds published.
 	snap := reg.Snapshot()
 	if snap.ActiveBlockIndex == nil || *snap.ActiveBlockIndex != 0 {
 		t.Fatalf("expected initial ActiveBlockIndex=0, got %+v", snap.ActiveBlockIndex)
@@ -101,7 +99,6 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 		t.Fatalf("expected non-zero editor.preview.block.1 bounds when block 0 active, got ok=%v rec=%+v", hasB1, b1)
 	}
 
-	// End + Return inside block 0 creates a blank line while keeping ActiveBlockIndex stable at 0.
 	tt.Key(0, ui.KeyEnd)
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
@@ -118,7 +115,6 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 		t.Fatalf("End+Return broke Dirty/ActiveBlockIndex stability: dirty=%v activeBlock=%v", snap.Dirty, snap.ActiveBlockIndex)
 	}
 
-	// Ctrl+Z reverts the newline and clears Dirty.
 	tt.Key(ui.Cmd, ui.KeyZ)
 	tt.Frame()
 	if sess.Buffer.String() != initialDoc {
@@ -129,8 +125,6 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 		t.Fatalf("expected Dirty=false after Ctrl+Z, got true")
 	}
 
-	// Move to block 2 (table), verify editor.preview.block.0 is published with non-zero bounds,
-	// then press KeyUp to step from block 2 -> block 1.
 	if err := model.ActivateBlock(2); err != nil {
 		t.Fatalf("ActivateBlock(2): %v", err)
 	}
@@ -161,7 +155,6 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 		t.Fatalf("expected KeyUp from block 2 to land on block 1, got %+v (cursorLine=%d)", snap.ActiveBlockIndex, snap.CursorLine)
 	}
 
-	// Clicking "Task unchecked" toggles "- [ ]" -> "- [x]" and marks Dirty == true.
 	if err := tt.Click("Task unchecked"); err != nil {
 		t.Fatalf("Click Task unchecked: %v", err)
 	}
@@ -173,7 +166,6 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 		t.Fatalf("expected Dirty=true after clicking task checkbox")
 	}
 
-	// Verify IME preedit banner mounts/unmounts reactively.
 	if _, err := model.Dispatch(context.Background(), ActionEditorIMEPreeditPrefix+"实时"); err != nil {
 		t.Fatalf("ime_preedit dispatch: %v", err)
 	}
@@ -220,4 +212,3 @@ func TestLivePreviewPaneNilSessionPlaceholder(t *testing.T) {
 		t.Fatalf("unexpected untracked reads: %v", u)
 	}
 }
-

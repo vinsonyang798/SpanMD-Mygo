@@ -12,8 +12,6 @@ import (
 	"spanmd/internal/automation"
 )
 
-// BuildSidebar mounts the collapsible workspace file-tree sidebar under
-// automation.SemanticWorkspaceSidebar.
 func BuildSidebar(m *WorkspaceModel, dispatch func(string)) {
 	if m == nil {
 		return
@@ -38,7 +36,6 @@ func BuildSidebar(m *WorkspaceModel, dispatch func(string)) {
 				style.BorderWidth(0, 1, 0, 0),
 				style.BorderColor(th.CardBorder),
 			).Children(func() {
-			// Workspace root header.
 			ui.Row().
 				Style(
 					style.Width(style.Fill),
@@ -69,7 +66,6 @@ func BuildSidebar(m *WorkspaceModel, dispatch func(string)) {
 				)
 			})
 
-			// Scrollable directory tree body.
 			ui.Column().
 				Style(
 					style.Grow(1),

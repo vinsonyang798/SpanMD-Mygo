@@ -78,7 +78,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Empty workspace root displays "Workspace" header.
 	if !tt.HasText("Workspace") {
 		t.Fatalf("expected fallback header \"Workspace\" before opening folder, texts=%v", tt.Texts())
 	}
@@ -88,7 +87,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Verify workspace header updates to folder basename and .gitignore/node_modules entries are excluded.
 	if !tt.HasText(workspaceName) {
 		t.Fatalf("expected workspace header %q, texts=%v", workspaceName, tt.Texts())
 	}
@@ -106,18 +104,15 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 		}
 	}
 
-	// Verify RoleNavigation container exists.
 	if _, ok := tt.AccessByRole(ui.RoleNavigation, "Workspace Sidebar"); !ok {
 		t.Fatalf("expected Workspace Sidebar with RoleNavigation in access tree")
 	}
 
-	// Initial active document is README.md.
 	normReadme := workspaceFS.NormalizePath(ctx, readmePath)
 	if got := model.DocPathSig.Peek(); got != normReadme {
 		t.Fatalf("initial DocPathSig = %q, want %q", got, normReadme)
 	}
 
-	// Collapse directory row "sub".
 	if err := tt.Click("▾ sub"); err != nil {
 		t.Fatalf("click directory row to collapse: %v", err)
 	}
@@ -129,7 +124,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 		t.Fatalf("expected \"nested.md\" hidden while \"sub\" is collapsed, texts=%v", tt.Texts())
 	}
 
-	// Expand directory row "sub" again.
 	if err := tt.Click("▸ sub"); err != nil {
 		t.Fatalf("click directory row to expand: %v", err)
 	}
@@ -138,7 +132,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 		t.Fatalf("expected expanded directory showing \"nested.md\", texts=%v", tt.Texts())
 	}
 
-	// Click file row "notes.md" -> updates DocPathSig & ContentSig.
 	if err := tt.Click("notes.md"); err != nil {
 		t.Fatalf("click notes.md: %v", err)
 	}
@@ -151,7 +144,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 		t.Fatalf("after clicking notes.md: ContentSig = %q", model.ContentSig.Peek())
 	}
 
-	// Click nested file row "nested.md" -> updates DocPathSig & ContentSig.
 	if err := tt.Click("nested.md"); err != nil {
 		t.Fatalf("click nested.md: %v", err)
 	}
@@ -164,7 +156,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 		t.Fatalf("after clicking nested.md: ContentSig = %q", model.ContentSig.Peek())
 	}
 
-	// Toggle sidebar via Ctrl+Shift+B shortcut.
 	if !model.SidebarOpenSig.Peek() {
 		t.Fatalf("expected SidebarOpenSig initially true")
 	}
@@ -186,7 +177,6 @@ func TestSidebarGitignoreCollapseOpenAndShortcut(t *testing.T) {
 		t.Fatalf("expected Workspace Sidebar visible after second Ctrl+Shift+B")
 	}
 
-	// Ensure zero untracked signal reads across all frames and interactions.
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
 	}

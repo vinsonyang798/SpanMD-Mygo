@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Canonical action identifiers shared across menus, keyboard shortcuts, and spmdctl IPC.
 const (
 	ActionCycleMode       = "editor.cycle_mode"
 	ActionModeRead        = "editor.mode.read"
@@ -30,6 +29,7 @@ const (
 	ActionSearchNext             = "search.next"
 	ActionSearchPrev             = "search.prev"
 	ActionSearchClose            = "search.close"
+	ActionDismissOverlay         = "ui.dismiss_overlay"
 	ActionSearchQueryPrefix      = "search.query:"
 	ActionToggleSplitPane        = "pane.toggle_split"
 	ActionTabsNext               = "tabs.next"
@@ -41,28 +41,27 @@ const (
 	ActionOutlineJumpPrev        = "outline.jump_prev"
 	ActionOutlineJumpPrefix      = "outline.jump:"
 
-	ActionEditorSave                 = "editor.save"
-	ActionEditorUndo                 = "editor.undo"
-	ActionEditorRedo                 = "editor.redo"
-	ActionToggleTableSource          = "editor.toggle_table_source"
-	ActionEditorBold                 = "editor.bold"
-	ActionEditorItalic               = "editor.italic"
-	ActionEditorCode                 = "editor.inline_code"
-	ActionEditorCut                  = "editor.cut"
-	ActionEditorPaste                = "editor.paste"
-	ActionEditorInsertPrefix         = "editor.insert:"
-	ActionEditorSetCursorPrefix      = "editor.set_cursor:"
-	ActionEditorSelectRangePrefix    = "editor.select_range:"
-	ActionEditorActivateBlockPrefix  = "editor.activate_block:"
-	ActionEditorIMEPreeditPrefix     = "editor.ime_preedit:"
-	ActionEditorIMECommitPrefix      = "editor.ime_commit:"
-	ActionEditorPasteImageB64Prefix  = "editor.paste_image_b64:"
-	ActionRenderMetrics              = "render.metrics"
-	ActionQuit                       = "app.quit"
+	ActionEditorSave                = "editor.save"
+	ActionEditorUndo                = "editor.undo"
+	ActionEditorRedo                = "editor.redo"
+	ActionToggleTableSource         = "editor.toggle_table_source"
+	ActionEditorBold                = "editor.bold"
+	ActionEditorItalic              = "editor.italic"
+	ActionEditorCode                = "editor.inline_code"
+	ActionEditorCut                 = "editor.cut"
+	ActionEditorPaste               = "editor.paste"
+	ActionEditorInsertPrefix        = "editor.insert:"
+	ActionEditorSetCursorPrefix     = "editor.set_cursor:"
+	ActionEditorSelectRangePrefix   = "editor.select_range:"
+	ActionEditorActivateBlockPrefix = "editor.activate_block:"
+	ActionEditorIMEPreeditPrefix    = "editor.ime_preedit:"
+	ActionEditorIMECommitPrefix     = "editor.ime_commit:"
+	ActionEditorPasteImageB64Prefix = "editor.paste_image_b64:"
+	ActionRenderMetrics             = "render.metrics"
+	ActionQuit                      = "app.quit"
 )
 
-// IsMutationAction reports whether action modifies document buffer text and must be rejected in Read mode.
-func IsMutationAction(action string) bool {
+func RequiresEditableMode(action string) bool {
 	trimmed := strings.TrimSpace(action)
 	switch trimmed {
 	case ActionEditorUndo,
@@ -149,15 +148,10 @@ func RegisterRootShortcuts(dispatch func(action string)) {
 	RegisterRootShortcutsWithMode(dispatch, nil)
 }
 
-// RegisterRootShortcutsWithMode binds global UI shortcuts and mode-aware editor shortcuts
-// (such as Cmd/Ctrl+B toggling bold in editable modes and sidebar in Read mode) on the root view.
 func RegisterRootShortcutsWithMode(dispatch func(action string), isEditable func() bool) {
 	RegisterRootShortcutsWithScope(dispatch, isEditable, nil)
 }
 
-// RegisterRootShortcutsWithScope binds global UI shortcuts and scopes editable buffer-mutating
-// shortcuts (Cmd/Ctrl+B, I, E, Z, Shift+Z, Y, X, V) to when isEditable() && isEditorFocused()
-// (when isEditorFocused is non-nil) so SearchBar and chrome widgets never mutate the document.
 func RegisterRootShortcutsWithScope(dispatch func(action string), isEditable func() bool, isEditorFocused func() bool) {
 	if dispatch == nil {
 		return
@@ -210,7 +204,7 @@ func RegisterRootShortcutsWithScope(dispatch func(action string), isEditable fun
 	ui.Shortcut(ui.Cmd, ui.KeyF, fire(ActionSearchFind))
 	ui.Shortcut(0, ui.KeyF3, fire(ActionSearchNext))
 	ui.Shortcut(ui.Shift, ui.KeyF3, fire(ActionSearchPrev))
-	ui.Shortcut(0, ui.KeyEscape, fire(ActionSearchClose))
+	ui.Shortcut(0, ui.KeyEscape, fire(ActionDismissOverlay))
 	ui.Shortcut(ui.Alt, ui.KeyDown, fire(ActionOutlineJumpNext))
 	ui.Shortcut(ui.Alt, ui.KeyUp, fire(ActionOutlineJumpPrev))
 	ui.Shortcut(ui.Ctrl, ui.KeyTab, fire(ActionTabsNext))

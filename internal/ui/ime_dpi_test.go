@@ -135,12 +135,10 @@ func TestIMEDPI_ReadModeDisablesTextInputAndSourceTracksCaret(t *testing.T) {
 	content := "# Header Line Alpha\n\n" + wrapLine + "\n\nTarget line: \n"
 	model, _, tt, _ := setupIMEDPIShell(t, "source-ime.md", content, 960, 640)
 
-	// In initial Read mode, text input must be inactive.
 	if active, _ := tt.TextInputActive(); active {
 		t.Fatalf("expected TextInputActive=false in Read mode, got true (state=%+v)", tt.TextInputState())
 	}
 
-	// Switch to Source mode -> IME becomes active immediately.
 	if _, err := model.Dispatch(context.Background(), ActionModeSource); err != nil {
 		t.Fatalf("dispatch %s: %v", ActionModeSource, err)
 	}
@@ -152,7 +150,6 @@ func TestIMEDPI_ReadModeDisablesTextInputAndSourceTracksCaret(t *testing.T) {
 		t.Fatalf("expected TextInputActive=(true, false) in Source mode, got (%v, %v)", active, noIM)
 	}
 
-	// 1. Start, mid, and end of line 0.
 	model.Controller.MoveCaretAndRefresh(0)
 	tt.Frame()
 	rStart := assertCaretAligned(t, tt, model, "Source Pane", 1.5)
@@ -172,7 +169,6 @@ func TestIMEDPI_ReadModeDisablesTextInputAndSourceTracksCaret(t *testing.T) {
 		t.Fatalf("expected EOL caret right of mid-line on same line: mid=%+v end=%+v", rMid, rEnd)
 	}
 
-	// 2. Soft-wrapped paragraph spanning >= 3 visual rows.
 	wrapStart := strings.Index(content, wrapLine)
 	model.Controller.MoveCaretAndRefresh(wrapStart)
 	tt.Frame()
@@ -212,7 +208,6 @@ func TestIMEDPI_ReadModeDisablesTextInputAndSourceTracksCaret(t *testing.T) {
 		t.Fatalf("expected wrapped row1 X (%.2f) to reset left of row0 end (%.2f)", rWrap1.X, row0MaxX)
 	}
 
-	// 3. Move to target line end, test live Compose + Type CJK commit + Undo.
 	targetEnd := strings.Index(content, "Target line: ") + len("Target line: ")
 	model.Controller.MoveCaretAndRefresh(targetEnd)
 	tt.Frame()
@@ -248,7 +243,6 @@ func TestIMEDPI_ReadModeDisablesTextInputAndSourceTracksCaret(t *testing.T) {
 		t.Fatalf("expected committed CJK caret X (%.2f) > pre-compose X (%.2f)", afterCommit.X, beforeCompose.X)
 	}
 
-	// Ctrl+Z undoes committed composition cleanly.
 	tt.Key(ui.Cmd, ui.KeyZ)
 	tt.Frame()
 	if strings.Contains(sess.Buffer.String(), "你好") {
@@ -282,7 +276,6 @@ func TestIMEDPI_SourceVerticalScrollUpdatesCaretRect(t *testing.T) {
 		t.Fatal("expected active editor state")
 	}
 
-	// Jump to line 55 inside a 480 px window to force vertical scroll.
 	off55 := strings.Index(docStr, "Line 055") + 4
 	model.Controller.MoveCaretAndRefresh(off55)
 	tt.Frame()
@@ -301,7 +294,6 @@ func TestIMEDPI_SourceVerticalScrollUpdatesCaretRect(t *testing.T) {
 		t.Fatalf("scrolled caret outside visible Source Pane bounds: caret=%+v pane=%+v", imeBottom, paneRect)
 	}
 
-	// Jump back near top using MoveCaretAndRefresh + ScrollToLine(2).
 	off5 := strings.Index(docStr, "Line 005") + 4
 	model.Controller.MoveCaretAndRefresh(off5)
 	model.Controller.ScrollToLine(2)
@@ -330,7 +322,6 @@ func TestIMEDPI_LivePreviewCaretTrackingAnd20PreeditUpdates(t *testing.T) {
 
 	targetOff := strings.Index(content, "Target line: ") + len("Target line: ")
 
-	// Measure Source-mode Y at Target line for comparison against LivePreview block layout.
 	if _, err := model.Dispatch(context.Background(), ActionModeSource); err != nil {
 		t.Fatalf("dispatch %s: %v", ActionModeSource, err)
 	}
@@ -339,7 +330,6 @@ func TestIMEDPI_LivePreviewCaretTrackingAnd20PreeditUpdates(t *testing.T) {
 	tt.Frame()
 	srcTargetCaret := assertCaretAligned(t, tt, model, "Source Pane", 1.5)
 
-	// Switch to LivePreview and settle frames (letting async math/Mermaid blocks mount).
 	if _, err := model.Dispatch(context.Background(), ActionModeLivePreview); err != nil {
 		t.Fatalf("dispatch %s: %v", ActionModeLivePreview, err)
 	}
@@ -357,7 +347,6 @@ func TestIMEDPI_LivePreviewCaretTrackingAnd20PreeditUpdates(t *testing.T) {
 			srcTargetCaret.Y, lpTargetCaret.Y)
 	}
 
-	// Jump caret INTO the folded display math block and verify ActiveBlockIndex unfolds + caret tracks.
 	mathOff := strings.Index(content, "x^2 + y^2 = 1")
 	model.Controller.MoveCaretAndRefresh(mathOff)
 	tt.Frame()
@@ -371,7 +360,6 @@ func TestIMEDPI_LivePreviewCaretTrackingAnd20PreeditUpdates(t *testing.T) {
 		t.Fatalf("expected math caret Y (%.2f) above Target line Y (%.2f)", mathCaret.Y, lpTargetCaret.Y)
 	}
 
-	// Return to Target line end and perform 20 consecutive preedit composition updates.
 	model.Controller.MoveCaretAndRefresh(targetOff)
 	tt.Frame()
 	tt.Frame()

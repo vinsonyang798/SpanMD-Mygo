@@ -13,7 +13,6 @@ import (
 func BenchmarkListDir(b *testing.B) {
 	root := b.TempDir()
 
-	// Create 2,000 visible Markdown files across 20 directories (100 files each).
 	for d := 0; d < 20; d++ {
 		dir := filepath.Join(root, fmt.Sprintf("section_%02d", d))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -26,7 +25,6 @@ func BenchmarkListDir(b *testing.B) {
 		}
 	}
 
-	// Create 10,000 ignored files inside node_modules and .git that must never be entered or stat'd.
 	for i := 0; i < 100; i++ {
 		nmDir := filepath.Join(root, "node_modules", fmt.Sprintf("pkg_%03d", i))
 		if err := os.MkdirAll(nmDir, 0o755); err != nil {
@@ -62,7 +60,6 @@ func BenchmarkListDir(b *testing.B) {
 	ctx := context.Background()
 	opts := DefaultListDirOptions()
 
-	// Warm check that visible count == 2020 and zero ignored entries appear.
 	checkEntries, err := fsys.ListDir(ctx, root, opts)
 	if err != nil {
 		b.Fatal(err)

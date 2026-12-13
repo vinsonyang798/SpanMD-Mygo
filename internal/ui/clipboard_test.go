@@ -529,7 +529,6 @@ func TestClipboardPasteRendersInLivePreviewAndSearchBarKeepsCtrlV(t *testing.T) 
 		t.Fatalf("expected >= 200 rendered teal pixels in LivePreview after paste, got %d", tealPx)
 	}
 
-	// Verify SearchBar retains normal Ctrl+V text paste when focused.
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if !model.SearchOpenSig.Peek() {
@@ -652,7 +651,6 @@ func BenchmarkPaste2MiBPNGEndToEnd(b *testing.B) {
 		model.SyncFromEditor()
 	}
 
-	// Warm initial state and verify disk byte parity outside measured iterations.
 	warmRes, err := model.PasteImageBytes(ctx, pngBytes)
 	if err != nil {
 		b.Fatalf("warmup PasteImageBytes: %v", err)

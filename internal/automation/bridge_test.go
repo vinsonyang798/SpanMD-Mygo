@@ -87,7 +87,7 @@ func startMockMyGoServer(t testing.TB, endpoint string, pngBytes []byte) *mockMy
 				{
 					ID:     "3",
 					Role:   "button",
-					Key:    42, // non-string keys should be skipped cleanly
+					Key:    42,
 					Bounds: MyGoRect{X: 0, Y: 0, Width: 10, Height: 10},
 				},
 			},
@@ -392,7 +392,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 	mygoSock := filepath.Join(tmp, "mygo.sock")
 	spanmdSock := filepath.Join(tmp, "spanmd.sock")
 
-	// Simulate a stale crash artifact on SPANMD_SOCK before StartBridge.
 	if err := os.WriteFile(spanmdSock, []byte("stale"), 0o600); err != nil {
 		t.Fatalf("write stale sock: %v", err)
 	}
@@ -417,7 +416,7 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 	})
 	reg.BeginFrame()
 	reg.RecordBounds(SemanticEditorModeBadge, "badge", LogicalBounds{X: 1120, Y: 4, Width: 72, Height: 24})
-	reg.RecordBounds(SemanticEditorCanvas, "document", LogicalBounds{X: 10, Y: 10, Width: 200, Height: 200}) // overridden by live MyGo
+	reg.RecordBounds(SemanticEditorCanvas, "document", LogicalBounds{X: 10, Y: 10, Width: 200, Height: 200})
 	reg.CommitFrame()
 
 	bridge, err := StartBridge(BridgeConfig{
@@ -433,7 +432,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 1. ping
 	resp, err := SendRequest(ctx, spanmdSock, Request{Cmd: CmdPing})
 	if err != nil || resp.Status != StatusOK {
 		t.Fatalf("ping failed: resp=%+v err=%v", resp, err)
@@ -443,7 +441,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("bad ping payload: %s err=%v", resp.Data, err)
 	}
 
-	// 2. get_state
 	resp, err = SendRequest(ctx, spanmdSock, Request{Cmd: CmdGetState})
 	if err != nil || resp.Status != StatusOK {
 		t.Fatalf("get_state failed: resp=%+v err=%v", resp, err)
@@ -456,7 +453,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("unexpected state snapshot: %+v", snap)
 	}
 
-	// 3. list_bounds merges registry + live MyGo tree and sorts deterministically
 	resp, err = SendRequest(ctx, spanmdSock, Request{Cmd: CmdListBounds})
 	if err != nil || resp.Status != StatusOK {
 		t.Fatalf("list_bounds failed: resp=%+v err=%v", resp, err)
@@ -475,7 +471,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("unexpected sorted semantic order: %+v", records)
 	}
 
-	// 4. get_bounds missing returns explicit error naming the missing id
 	resp, err = SendRequest(ctx, spanmdSock, Request{Cmd: CmdGetBounds, SemanticID: "missing.id"})
 	if err != nil {
 		t.Fatalf("SendRequest get_bounds missing: %v", err)
@@ -484,7 +479,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("expected error containing missing.id, got %+v", resp)
 	}
 
-	// 5. window.force_repaint fallback calls MyGo idle + increments frame_seq
 	beforeIdle := mygoSrv.idleCalls.Load()
 	resp, err = SendRequest(ctx, spanmdSock, Request{Cmd: CmdDispatchAction, Action: ActionWindowForceRepaint})
 	if err != nil || resp.Status != StatusOK {
@@ -497,7 +491,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("expected frame_seq 2 after fallback repaint, got %d", reg.Snapshot().FrameSeq)
 	}
 
-	// 6. Custom dispatcher accessing Registry must not deadlock + invokes MyGo idle on force_repaint
 	reg.SetActionDispatcher(func(_ context.Context, action string) (any, error) {
 		if action == ActionWindowForceRepaint {
 			seq := reg.CommitFrame()
@@ -513,7 +506,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("expected frame_seq=3 and idleCalls=%d, got seq=%d idle=%d", beforeIdle+2, reg.Snapshot().FrameSeq, mygoSrv.idleCalls.Load())
 	}
 
-	// 7. capture calls Idle then Capture and returns PNG + dimensions
 	resp, err = SendRequest(ctx, spanmdSock, Request{Cmd: CmdCapture})
 	if err != nil || resp.Status != StatusOK {
 		t.Fatalf("capture failed: resp=%+v err=%v", resp, err)
@@ -529,7 +521,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("expected capture to call Idle + Capture")
 	}
 
-	// 8. Persistent multi-request connection + invalid JSON recovery
 	conn, err := dialEndpoint(ctx, spanmdSock)
 	if err != nil {
 		t.Fatalf("dial persistent: %v", err)
@@ -557,7 +548,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 	}
 	_ = conn.Close()
 
-	// 9. Update mock MyGo tree dynamically + verify windows()
 	wins, err := client.Windows(ctx)
 	if err != nil || len(wins) != 1 || wins[0].Title != "README.md [Read] - SpanMD" {
 		t.Fatalf("client.Windows = %+v err=%v", wins, err)
@@ -573,7 +563,6 @@ func TestBridgeWithMockMyGoAutomationServer(t *testing.T) {
 		t.Fatalf("expected updated search.bar bounds, got resp=%+v err=%v", resp, err)
 	}
 
-	// 10. Clean shutdown removes Unix socket file
 	if err := bridge.Close(); err != nil {
 		t.Fatalf("bridge.Close: %v", err)
 	}
@@ -602,7 +591,6 @@ func TestBootstrapMyGoEnv(t *testing.T) {
 		t.Fatalf("unexpected normal derived path: %q", d)
 	}
 
-	// When MYGO_AUTOMATION is already set, BootstrapMyGoEnv returns it immediately without re-exec.
 	t.Setenv(EnvMyGoAutomation, "/tmp/preset.mygo.sock")
 	gotPreset, err := BootstrapMyGoEnv([]string{"spanmd", "--automation-sock", "/tmp/a.sock"})
 	if err != nil || gotPreset != "/tmp/preset.mygo.sock" {
@@ -654,7 +642,6 @@ func TestBootstrapRealUnixExec(t *testing.T) {
 
 	tmp := t.TempDir()
 
-	// 1. No automation flag/env -> no re-exec, empty MYGO_AUTOMATION.
 	out, err := runBootstrapSubproc(t, map[string]string{})
 	if err != nil {
 		t.Fatalf("noop subprocess failed: %v\n%s", err, out)
@@ -663,7 +650,6 @@ func TestBootstrapRealUnixExec(t *testing.T) {
 		t.Fatalf("expected empty MYGO in noop run, got:\n%s", out)
 	}
 
-	// 2. --automation-sock <path> triggers one-shot syscall.Exec setting MYGO_AUTOMATION.
 	sock1 := filepath.Join(tmp, "sub1.sock")
 	out, err = runBootstrapSubproc(t, map[string]string{}, "--automation-sock", sock1)
 	if err != nil {
@@ -674,7 +660,6 @@ func TestBootstrapRealUnixExec(t *testing.T) {
 		t.Fatalf("unexpected space-flag output (want %s):\n%s", want1, out)
 	}
 
-	// 3. --automation-sock=<path> form.
 	sock2 := filepath.Join(tmp, "sub2.sock")
 	out, err = runBootstrapSubproc(t, map[string]string{}, "--automation-sock="+sock2)
 	if err != nil {
@@ -685,7 +670,6 @@ func TestBootstrapRealUnixExec(t *testing.T) {
 		t.Fatalf("unexpected eq-flag output (want %s):\n%s", want2, out)
 	}
 
-	// 4. SPANMD_SOCK env fallback without CLI flag.
 	sock3 := filepath.Join(tmp, "sub3.sock")
 	out, err = runBootstrapSubproc(t, map[string]string{EnvAutomationSock: sock3})
 	if err != nil {
@@ -696,7 +680,6 @@ func TestBootstrapRealUnixExec(t *testing.T) {
 		t.Fatalf("unexpected env fallback output (want %s):\n%s", want3, out)
 	}
 
-	// 5. Loop-prevention guard when bootstrapped marker is already set without MYGO_AUTOMATION.
 	out, err = runBootstrapSubproc(t, map[string]string{
 		EnvAutomationSock:                sock3,
 		"SPANMD_AUTOMATION_BOOTSTRAPPED": "1",
@@ -706,8 +689,6 @@ func TestBootstrapRealUnixExec(t *testing.T) {
 	}
 }
 
-// TestLiveBridgeHelper serves a live SPANMD_SOCK + mock MYGO_AUTOMATION helper
-// process when SPANMD_RUN_LIVE_BRIDGE_HELPER=1 (used by scripts/verify-spmdctl-live.sh).
 func TestLiveBridgeHelper(t *testing.T) {
 	if os.Getenv("SPANMD_RUN_LIVE_BRIDGE_HELPER") != "1" {
 		return
@@ -824,5 +805,38 @@ func BenchmarkBridgeBoundsRPC(b *testing.B) {
 		if err != nil || resp.Status != StatusOK {
 			b.Fatalf("bounds RPC failed: resp=%+v err=%v", resp, err)
 		}
+	}
+}
+
+func TestRegistrySetStateMonotonicFrameSeqAndNonNilListBounds(t *testing.T) {
+	reg := NewRegistry()
+
+	emptyBounds := reg.ListBounds()
+	if emptyBounds == nil || len(emptyBounds) != 0 {
+		t.Fatalf("ListBounds on fresh registry = %#v, want non-nil empty slice", emptyBounds)
+	}
+	rawJSON, err := json.Marshal(emptyBounds)
+	if err != nil || string(rawJSON) != "[]" {
+		t.Fatalf("json.Marshal(ListBounds) = (%q, %v), want []", rawJSON, err)
+	}
+
+	reg.CommitFrame()
+	reg.CommitFrame()
+	reg.CommitFrame()
+	if got := reg.Snapshot().FrameSeq; got != 3 {
+		t.Fatalf("FrameSeq after 3 CommitFrame calls = %d, want 3", got)
+	}
+
+	reg.SetState(AppStateSnapshot{FrameSeq: 1, EditorMode: "source"})
+	if got := reg.Snapshot().FrameSeq; got != 3 {
+		t.Fatalf("SetState(FrameSeq=1) regressed FrameSeq to %d, want 3", got)
+	}
+	if mode := reg.Snapshot().EditorMode; mode != "source" {
+		t.Fatalf("EditorMode = %q, want source", mode)
+	}
+
+	reg.SetState(AppStateSnapshot{FrameSeq: 10, EditorMode: "read"})
+	if got := reg.Snapshot().FrameSeq; got != 10 {
+		t.Fatalf("SetState(FrameSeq=10) = %d, want 10", got)
 	}
 }

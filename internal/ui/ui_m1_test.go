@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"image"
 	"image/color"
 	"image/png"
@@ -75,12 +78,12 @@ func TestRenderBridgeHandleLRUEvictionAndDarkPixels(t *testing.T) {
 	svg3 := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="14" height="14" fill="currentColor"/></svg>`)
 
 	h1, err := smallBridge.ResolveExplicitSVG(svg1, false, theme.ForegroundHex)
-	if err != nil {
+	if err != nil || !h1.Valid() {
 		t.Fatalf("ResolveExplicitSVG svg1: %v", err)
 	}
 	h1Again, err := smallBridge.ResolveExplicitSVG(svg1, false, theme.ForegroundHex)
 	if err != nil || h1Again != h1 {
-		t.Fatalf("expected cache hit returning exact *ui.SVG pointer: h1=%p again=%p err=%v", h1, h1Again, err)
+		t.Fatalf("expected cache hit returning identical ExplicitSVG handle: h1=%v again=%v err=%v", h1, h1Again, err)
 	}
 	if _, err := smallBridge.ResolveExplicitSVG(svg2, false, theme.ForegroundHex); err != nil {
 		t.Fatalf("ResolveExplicitSVG svg2: %v", err)
@@ -92,13 +95,11 @@ func TestRenderBridgeHandleLRUEvictionAndDarkPixels(t *testing.T) {
 		t.Fatalf("unexpected LRU state len=%d evictions=%d, want len=2 evictions=1",
 			smallBridge.HandleCacheLen(), smallBridge.HandleCacheEvictions())
 	}
-	smallBridge.ClearHandleCache()
+	smallBridge.clearHandleCache()
 	if smallBridge.HandleCacheLen() != 0 {
-		t.Fatalf("ClearHandleCache did not empty cache")
+		t.Fatalf("clearHandleCache did not empty cache")
 	}
 
-	// Prepare fixture document with inline/display math, \tag{1}, DegradeNotes,
-	// TierSourcePill, TierErrorCard, Mermaid, GFM table, local PNG, and data: PNG.
 	tmp := t.TempDir()
 	assetsDir := filepath.Join(tmp, "assets")
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
@@ -279,7 +280,6 @@ func TestReadModeMutationGuardAndTitleFormat(t *testing.T) {
 		t.Fatalf("unexpected untracked reads on Shell: %v", tt.Untracked())
 	}
 
-	// Cycle modes via button click + shortcut.
 	if err := tt.Click("[Read]"); err != nil {
 		t.Fatalf("click mode badge: %v", err)
 	}
@@ -309,5 +309,170 @@ func TestReadModeMutationGuardAndTitleFormat(t *testing.T) {
 	afterSeq := reg.Snapshot().FrameSeq
 	if afterSeq <= beforeSeq {
 		t.Fatalf("expected frame_seq to increase (%d -> %d), res=%v", beforeSeq, afterSeq, res)
+	}
+}
+
+func TestMeasureTextFuncTrailingSpaceCompensation(t *testing.T) {
+	svc, err := render.NewEngineService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	bridge := NewRenderBridge(svc, spanfs.NewDefaultFs(), NewSpanMDTheme(true, DefaultTypography()), DefaultHandleCacheCapacity)
+
+	var plainW, trailingSpaceW, trailingNBSPW float64
+	tt := ui.NewTesterWith(func() {
+		ctx := ui.Current()
+		fn := bridge.MeasureTextFunc(ctx, 16)
+		var ok1, ok2, ok3 bool
+		plainW, ok1 = fn("速度", false, false, false)
+		trailingSpaceW, ok2 = fn("速度 ", false, false, false)
+		trailingNBSPW, ok3 = fn("速度\u00A0", false, false, false)
+		if !ok1 || !ok2 || !ok3 {
+			t.Fatalf("MeasureTextFunc returned !ok: %v %v %v", ok1, ok2, ok3)
+		}
+	}, 400, 120, ui.TesterOptions{Dark: true})
+	defer tt.Close()
+	tt.Frame()
+
+	if trailingSpaceW <= plainW+0.20 {
+		t.Fatalf("expected trailing ASCII space advance > plain + 0.20em: plain=%.4f space=%.4f", plainW, trailingSpaceW)
+	}
+	if trailingNBSPW > plainW+0.55 {
+		t.Fatalf("unexpected double-compensated trailing NBSP advance: plain=%.4f nbsp=%.4f", plainW, trailingNBSPW)
+	}
+}
+
+func TestRequiresEditableModeCoversAllActions(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "actions.go", nil, 0)
+	if err != nil {
+		t.Fatalf("ParseFile(actions.go): %v", err)
+	}
+	var declared []string
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range vs.Names {
+				if strings.HasPrefix(name.Name, "Action") {
+					declared = append(declared, name.Name)
+				}
+			}
+		}
+	}
+
+	cases := map[string]struct {
+		sample   string
+		editable bool
+	}{
+		"ActionCycleMode":                 {ActionCycleMode, false},
+		"ActionModeRead":                  {ActionModeRead, false},
+		"ActionModeSource":                {ActionModeSource, false},
+		"ActionModeSplit":                 {ActionModeSplit, false},
+		"ActionModeLivePreview":           {ActionModeLivePreview, false},
+		"ActionFileOpenDialog":            {ActionFileOpenDialog, false},
+		"ActionFileOpenPathBar":           {ActionFileOpenPathBar, false},
+		"ActionFileOpenPathClose":         {ActionFileOpenPathClose, false},
+		"ActionFileOpenPathSubmit":        {ActionFileOpenPathSubmit, false},
+		"ActionFileOpenPrefix":            {ActionFileOpenPrefix + "a.md", false},
+		"ActionReloadDocument":            {ActionReloadDocument, false},
+		"ActionForceRepaint":              {ActionForceRepaint, false},
+		"ActionToggleSidebar":             {ActionToggleSidebar, false},
+		"ActionToggleOutline":             {ActionToggleOutline, false},
+		"ActionSidebarToggleDirPrefix":    {ActionSidebarToggleDirPrefix + "/tmp", false},
+		"ActionSearchFind":                {ActionSearchFind, false},
+		"ActionSearchNext":                {ActionSearchNext, false},
+		"ActionSearchPrev":                {ActionSearchPrev, false},
+		"ActionSearchClose":               {ActionSearchClose, false},
+		"ActionDismissOverlay":            {ActionDismissOverlay, false},
+		"ActionSearchQueryPrefix":         {ActionSearchQueryPrefix + "term", false},
+		"ActionToggleSplitPane":           {ActionToggleSplitPane, false},
+		"ActionTabsNext":                  {ActionTabsNext, false},
+		"ActionTabsPrev":                  {ActionTabsPrev, false},
+		"ActionTabsClose":                 {ActionTabsClose, false},
+		"ActionTabsSelectPrefix":          {ActionTabsSelectPrefix + "0", false},
+		"ActionTabsClosePrefix":           {ActionTabsClosePrefix + "0", false},
+		"ActionOutlineJumpNext":           {ActionOutlineJumpNext, false},
+		"ActionOutlineJumpPrev":           {ActionOutlineJumpPrev, false},
+		"ActionOutlineJumpPrefix":         {ActionOutlineJumpPrefix + "0", false},
+		"ActionEditorSave":                {ActionEditorSave, false},
+		"ActionEditorUndo":                {ActionEditorUndo, true},
+		"ActionEditorRedo":                {ActionEditorRedo, true},
+		"ActionToggleTableSource":         {ActionToggleTableSource, false},
+		"ActionEditorBold":                {ActionEditorBold, true},
+		"ActionEditorItalic":              {ActionEditorItalic, true},
+		"ActionEditorCode":                {ActionEditorCode, true},
+		"ActionEditorCut":                 {ActionEditorCut, true},
+		"ActionEditorPaste":               {ActionEditorPaste, true},
+		"ActionEditorInsertPrefix":        {ActionEditorInsertPrefix + "abc", true},
+		"ActionEditorSetCursorPrefix":     {ActionEditorSetCursorPrefix + "5", false},
+		"ActionEditorSelectRangePrefix":   {ActionEditorSelectRangePrefix + "1:3", false},
+		"ActionEditorActivateBlockPrefix": {ActionEditorActivateBlockPrefix + "2", false},
+		"ActionEditorIMEPreeditPrefix":    {ActionEditorIMEPreeditPrefix + "ni", true},
+		"ActionEditorIMECommitPrefix":     {ActionEditorIMECommitPrefix + "你", true},
+		"ActionEditorPasteImageB64Prefix": {ActionEditorPasteImageB64Prefix + "AA==", true},
+		"ActionRenderMetrics":             {ActionRenderMetrics, false},
+		"ActionQuit":                      {ActionQuit, false},
+	}
+
+	if len(declared) != len(cases) {
+		t.Fatalf("Action constant count=%d in actions.go, want test table count=%d", len(declared), len(cases))
+	}
+	for _, name := range declared {
+		tc, ok := cases[name]
+		if !ok {
+			t.Fatalf("actions.go constant %s missing from RequiresEditableMode test table", name)
+		}
+		if got := RequiresEditableMode(" " + tc.sample + " "); got != tc.editable {
+			t.Fatalf("RequiresEditableMode(%q [%s]) = %v, want %v", tc.sample, name, got, tc.editable)
+		}
+	}
+}
+
+func TestRecordErrorDoesNotFlipDirty(t *testing.T) {
+	svc, err := render.NewEngineService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	tmp := t.TempDir()
+	docPath := filepath.Join(tmp, "clean.md")
+	if err := os.WriteFile(docPath, []byte("# Clean\n\nBody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := automation.NewRegistry()
+	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	if err := model.OpenPath(context.Background(), docPath); err != nil {
+		t.Fatalf("OpenPath: %v", err)
+	}
+
+	model.RecordError("clean error")
+	sess := model.ActiveSession()
+	if sess == nil || sess.Dirty || reg.Snapshot().Dirty {
+		t.Fatalf("RecordError flipped clean session Dirty=true (sess=%v snap=%v)", sess != nil && sess.Dirty, reg.Snapshot().Dirty)
+	}
+	if model.ErrorSig.Peek() != "clean error" || reg.Snapshot().LastError == nil || *reg.Snapshot().LastError != "clean error" {
+		t.Fatalf("RecordError did not propagate LastError: sig=%q snap=%v", model.ErrorSig.Peek(), reg.Snapshot().LastError)
+	}
+
+	model.SetMode(doc.ModeSource)
+	if !model.InsertText("edit ") || !sess.Dirty {
+		t.Fatalf("expected dirty session after InsertText")
+	}
+	model.RecordError("dirty error")
+	if !sess.Dirty || !reg.Snapshot().Dirty {
+		t.Fatalf("RecordError cleared dirty session state")
+	}
+	if model.ErrorSig.Peek() != "dirty error" || reg.Snapshot().LastError == nil || *reg.Snapshot().LastError != "dirty error" {
+		t.Fatalf("RecordError did not update LastError while dirty")
 	}
 }

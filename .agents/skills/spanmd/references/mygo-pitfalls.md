@@ -115,7 +115,7 @@
   2. `EditorController.ScrollToLine` 在 `ScrollTo` 后紧接 `c.state.Refresh()`，并向外暴露 `CaretRect() (ui.Rect, bool)` 供单测核对编辑器局部逻辑坐标。
 
 ### Pitfall 15：`mygo/ui` `e.pictures[*svg.Doc]` 只增不删，磁盘监听误清 `HandleCache` 会持续积累孤儿句柄（`PR-15`）
-- **触发条件**：文件监听器捕获磁盘 `.svg` 或非 Markdown 资源变化时随手调用 `RenderBridge.ClearHandleCache()`，或无上限构造一次性 `*ui.SVG`。
+- **触发条件**：文件监听器捕获磁盘 `.svg` 或非 Markdown 资源变化时随手调用 `RenderBridge` 的 handle 缓存清理接口（现已降为包内私有 `clearHandleCache()`），或无上限构造一次性 `*ui.SVG`。
 - **一手根因**：`github.com/egoist/mygo@v1.0.0-beta.10` `ui/engine.go:175` 与 `ui/image.go:780` 将渲染后的 SVG 缓存在引擎内部 `e.pictures` 映射（按 `*svg.Doc` 指针索引）且从未提供淘汰接口；清空 `RenderBridge` 缓存会导致下一次重新 parse 生成新 `*svg.Doc` 地址，而旧句柄永久滞留引擎并占用显存/堆内存。
 - **强制规避**：`WatchCoordinator` 磁盘资源变更仅调用 `bridge.ClearImageCache()` + 递增 `AssetRevSig`；公式/Mermaid 的 `*ui.SVG` 一律走 **`256` 上限的扁平 O(1) `boundedLRU[handleCacheKey, *ui.SVG]`**，在稳态工作集不变时保持句柄指针稳定（实测 300s `hits=1127, evictions=0`），并由 `TestRenderBridge_256CapEvictionAndRebuildNoCorruption` 锁定 `340 -> 256` 淘汰及重绘无损。
 

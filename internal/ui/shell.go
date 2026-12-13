@@ -11,7 +11,6 @@ import (
 	"spanmd/internal/doc"
 )
 
-// Shell renders the top header bar, M2 workspace chrome, main canvas, and statusbar of SpanMD.
 type Shell struct {
 	Model       *WorkspaceModel
 	Dispatch    func(action string)
@@ -91,7 +90,6 @@ func buildToolbarButton(label, semanticKey string, th SpanMDTheme, onClick func(
 		OnClick(onClick)
 }
 
-// Build constructs the reactive MyGo widget hierarchy for ui.View / ui.NewTesterWith.
 func (s *Shell) Build() {
 	ctx := ui.Current()
 	m := s.Model
@@ -124,7 +122,6 @@ func (s *Shell) Build() {
 		)
 
 	root.Children(func() {
-		// Compact header bar with sidebar toggle, window title, toolbar controls, and mode badge.
 		ui.Row().
 			Style(
 				style.Width(style.Fill),
@@ -199,7 +196,6 @@ func (s *Shell) Build() {
 		BuildSearchBar(m, s.Dispatch)
 		BuildOpenPathBar(m, s.Dispatch)
 
-		// Main workspace area: Sidebar | Editor Canvas | Outline Panel.
 		ui.Row().
 			Style(
 				style.Grow(1),
@@ -214,12 +210,12 @@ func (s *Shell) Build() {
 				Role(ui.RoleRegion).
 				Label("Editor Canvas")
 			canvasEl.Style(
-					style.Grow(1),
-					style.MinWidth(0),
-					style.MinHeight(0),
-					style.Height(style.Fill),
-					style.Background(th.CanvasBg),
-				).Children(func() {
+				style.Grow(1),
+				style.MinWidth(0),
+				style.MinHeight(0),
+				style.Height(style.Fill),
+				style.Background(th.CanvasBg),
+			).Children(func() {
 				ui.DynamicOn(func() string {
 					return m.ModeSig.Get().ID() + "\x00" + m.DocPathSig.Get()
 				}, func(k string) {
@@ -244,7 +240,6 @@ func (s *Shell) Build() {
 			BuildOutlinePanel(m, s.Dispatch)
 		})
 
-		// Bottom statusbar.
 		ui.Row().
 			Key(automation.SemanticStatusbarRoot).
 			Role(ui.RoleStatus).

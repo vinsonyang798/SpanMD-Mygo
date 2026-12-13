@@ -113,7 +113,6 @@ func TestLineEndingDetectAndApplyFidelity(t *testing.T) {
 		t.Fatalf("CRLF apply on single line = %q", got)
 	}
 
-	// Lone '\r' without following '\n' remains untouched.
 	loneCR := "a\rb\nc\r\nd"
 	if got := LineEndingLF.Apply(loneCR); got != "a\rb\nc\nd" {
 		t.Fatalf("LF apply on lone CR = %q", got)
@@ -122,7 +121,6 @@ func TestLineEndingDetectAndApplyFidelity(t *testing.T) {
 		t.Fatalf("CRLF apply on lone CR = %q", got)
 	}
 
-	// Zero-alloc check when unchanged.
 	if allocs := testing.AllocsPerRun(20, func() {
 		_ = LineEndingLF.Apply(lfText)
 		_ = LineEndingCRLF.Apply(crlfText)
@@ -131,7 +129,6 @@ func TestLineEndingDetectAndApplyFidelity(t *testing.T) {
 		t.Fatalf("unchanged Apply allocated %v times, want 0", allocs)
 	}
 
-	// JSON casing compatibility with AppStateSnapshot ("LF", "CRLF", "MIXED").
 	for _, le := range []LineEnding{LineEndingLF, LineEndingCRLF, LineEndingMixed} {
 		raw, err := json.Marshal(le)
 		if err != nil {
@@ -175,7 +172,6 @@ func TestParseWslUncRootsAndRootRelativeAsset(t *testing.T) {
 		t.Fatalf("WSL root-relative ResolveAsset = %+v, want Local \\\\wsl.localhost\\Ubuntu\\assets\\fig.png", resolved)
 	}
 
-	// Verify UTF-16LE wsl.exe -l -q output decoding and 2s timeout guard.
 	var buf bytes.Buffer
 	buf.Write([]byte{0xFF, 0xFE})
 	for _, r := range utf16.Encode([]rune("Ubuntu\r\nArch\r\n\r\n")) {
@@ -203,7 +199,6 @@ func TestReadWriteLFCRLFAndMixedRoundTrip(t *testing.T) {
 	fsys := NewDefaultFs()
 	tmp := t.TempDir()
 
-	// LF round-trip with CJK, table, math, and HTML comment.
 	lfPath := filepath.Join(tmp, "lf_doc.md")
 	lfOriginal := "# SpanMD 中文文档\n\n| Col A | Col B |\n| :--- | :--- |\n| 1 | $E=mc^2$ |\n\n<!-- untouched -->\n"
 	if err := os.WriteFile(lfPath, []byte(lfOriginal), 0o644); err != nil {
@@ -223,7 +218,6 @@ func TestReadWriteLFCRLFAndMixedRoundTrip(t *testing.T) {
 		t.Fatalf("LF disk round-trip mismatch")
 	}
 
-	// CRLF round-trip preserving exact bytes, including LF-normalized editor buffer content.
 	crlfPath := filepath.Join(tmp, "crlf_doc.md")
 	crlfOriginal := "# Windows Doc\r\n\r\nLine one\r\nLine two\r\n"
 	if err := os.WriteFile(crlfPath, []byte(crlfOriginal), 0o644); err != nil {
@@ -240,7 +234,6 @@ func TestReadWriteLFCRLFAndMixedRoundTrip(t *testing.T) {
 		t.Fatalf("CRLF write from LF-normalized mismatch: %q", disk)
 	}
 
-	// MIXED round-trip must leave untouched lines byte-for-byte intact (Invariant I2).
 	mixedPath := filepath.Join(tmp, "mixed_doc.md")
 	mixedOriginal := "# Mixed\r\nline-lf\nline-crlf\r\nuntouched-lf\n"
 	if err := os.WriteFile(mixedPath, []byte(mixedOriginal), 0o644); err != nil {
@@ -257,7 +250,6 @@ func TestReadWriteLFCRLFAndMixedRoundTrip(t *testing.T) {
 		t.Fatalf("MIXED round-trip mutated bytes: got %q, want %q", disk, mixedOriginal)
 	}
 
-	// Ensure no leftover .spanmd-tmp-* files.
 	entries, _ := os.ReadDir(tmp)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".spanmd-tmp-") {
@@ -265,7 +257,6 @@ func TestReadWriteLFCRLFAndMixedRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Missing file and invalid UTF-8 sentinel errors.
 	if _, _, _, err := fsys.ReadDocument(ctx, filepath.Join(tmp, "nope.md")); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing file err = %v, want ErrNotFound", err)
 	}
@@ -586,16 +577,16 @@ func TestResolveAssetHandlesExternalRelativeRootPercentAndSymlinks(t *testing.T)
 
 	for _, ext := range []string{"https://example.com/a.png", "HTTP://example.com/b.png", "#heading-anchor", "mailto:test@example.com"} {
 		res, err := fsys.ResolveAsset(ctx, doc, ext)
-		if err != nil || res.Kind != AssetExternal || res.RawURI != ext {
+		if err != nil || res.Kind != AssetExternal || res.RawURI != ext || res.LocalPath != "" {
 			t.Fatalf("ResolveAsset(%q) = (%+v, %v)", ext, res, err)
 		}
 	}
 
 	pngDataURI := "data:image/png;base64,iVBORw0KGgo="
-	if res, err := fsys.ResolveAsset(ctx, doc, pngDataURI); err != nil || res.Kind != AssetDataURI || res.RawURI != pngDataURI {
+	if res, err := fsys.ResolveAsset(ctx, doc, pngDataURI); err != nil || res.Kind != AssetDataURI || res.RawURI != pngDataURI || res.LocalPath != "" {
 		t.Fatalf("data URI = (%+v, %v)", res, err)
 	}
-	if res, err := fsys.ResolveAsset(ctx, doc, "<DATA:image/svg+xml;utf8,<svg/>>"); err != nil || res.Kind != AssetDataURI || res.RawURI != "DATA:image/svg+xml;utf8,<svg/>" {
+	if res, err := fsys.ResolveAsset(ctx, doc, "<DATA:image/svg+xml;utf8,<svg/>>"); err != nil || res.Kind != AssetDataURI || res.RawURI != "DATA:image/svg+xml;utf8,<svg/>" || res.LocalPath != "" {
 		t.Fatalf("angled data URI = (%+v, %v)", res, err)
 	}
 
@@ -607,21 +598,21 @@ func TestResolveAssetHandlesExternalRelativeRootPercentAndSymlinks(t *testing.T)
 		"file://" + canonImg,
 	} {
 		res, err := fsys.ResolveAsset(ctx, doc, link)
-		if err != nil || res.Kind != AssetLocal || res.LocalPath != canonImg {
-			t.Fatalf("ResolveAsset(%q) = (%+v, %v), want Local %q", link, res, err, canonImg)
+		if err != nil || res.Kind != AssetLocal || res.LocalPath != canonImg || res.RawURI != "" {
+			t.Fatalf("ResolveAsset(%q) = (%+v, %v), want Local %q with empty RawURI", link, res, err, canonImg)
 		}
 	}
 
 	if runtime.GOOS != "windows" {
 		symImg := filepath.Join(tmp, "docs", "sub", "linked.png")
 		_ = os.Symlink(img, symImg)
-		if res, err := fsys.ResolveAsset(ctx, doc, "./linked.png"); err != nil || res.Kind != AssetLocal || res.LocalPath != canonImg {
+		if res, err := fsys.ResolveAsset(ctx, doc, "./linked.png"); err != nil || res.Kind != AssetLocal || res.LocalPath != canonImg || res.RawURI != "" {
 			t.Fatalf("ResolveAsset symlink = (%+v, %v)", res, err)
 		}
 	}
 
 	expectedFuture := filepath.Join(fsys.NormalizePath(ctx, filepath.Join(tmp, "docs", "sub")), "next.png")
-	if res, err := fsys.ResolveAsset(ctx, doc, "./future/../next.png"); err != nil || res.Kind != AssetLocal || res.LocalPath != expectedFuture {
+	if res, err := fsys.ResolveAsset(ctx, doc, "./future/../next.png"); err != nil || res.Kind != AssetLocal || res.LocalPath != expectedFuture || res.RawURI != "" {
 		t.Fatalf("ResolveAsset future = (%+v, %v), want %q", res, err, expectedFuture)
 	}
 }
@@ -646,14 +637,12 @@ func TestWatchDetectsInPlaceWritesAndRepeatedAtomicRenames(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 
-	// Reading target or modifying sibling must not emit an event for watched.md.
 	_, _ = os.ReadFile(doc)
 	_ = os.WriteFile(sibling, []byte("# sibling updated\n"), 0o644)
 	if spurious, ok := recvWatchEvent(t, events, 150*time.Millisecond); ok {
 		t.Fatalf("unexpected watch event for read/sibling: %+v", spurious)
 	}
 
-	// 1. In-place modification.
 	_ = os.WriteFile(doc, []byte("# v1 in-place\n"), 0o644)
 	ev1, ok := recvWatchEvent(t, events, 3*time.Second)
 	if !ok || ev1.Path != expectedPath || ev1.Op != WatchModified {
@@ -661,7 +650,6 @@ func TestWatchDetectsInPlaceWritesAndRepeatedAtomicRenames(t *testing.T) {
 	}
 	drainWatchEvents(events, 80*time.Millisecond)
 
-	// 2. First atomic rename.
 	tmp1 := filepath.Join(tmp, ".watched.md.tmp1")
 	_ = os.WriteFile(tmp1, []byte("# v2 atomic\n"), 0o644)
 	if err := os.Rename(tmp1, doc); err != nil {
@@ -673,7 +661,6 @@ func TestWatchDetectsInPlaceWritesAndRepeatedAtomicRenames(t *testing.T) {
 	}
 	drainWatchEvents(events, 80*time.Millisecond)
 
-	// 3. Second consecutive atomic save via WorkspaceFs.WriteDocument.
 	if err := fsys.WriteDocument(ctx, doc, "# v3 atomic via WorkspaceFs\n", LineEndingLF); err != nil {
 		t.Fatal(err)
 	}
@@ -808,7 +795,6 @@ func TestPollWatcherDetectsCreateModifyRemoveAndStopsCleanly(t *testing.T) {
 	}
 	defer stop()
 
-	// Modify size and mtime.
 	time.Sleep(35 * time.Millisecond)
 	_ = os.WriteFile(target, []byte("v2 longer content\n"), 0o644)
 	ev1, ok := recvWatchEvent(t, events, 2*time.Second)
@@ -816,7 +802,6 @@ func TestPollWatcherDetectsCreateModifyRemoveAndStopsCleanly(t *testing.T) {
 		t.Fatalf("expected WatchModified from PollWatcher, got %+v (ok=%v)", ev1, ok)
 	}
 
-	// Remove and recreate.
 	_ = os.Remove(target)
 	ev2, ok := recvWatchEvent(t, events, 2*time.Second)
 	if !ok || ev2.Op != WatchRemoved {
@@ -830,7 +815,7 @@ func TestPollWatcherDetectsCreateModifyRemoveAndStopsCleanly(t *testing.T) {
 	}
 
 	stop()
-	stop() // Must be idempotent.
+	stop()
 	for {
 		if _, open := <-events; !open {
 			break
@@ -838,7 +823,6 @@ func TestPollWatcherDetectsCreateModifyRemoveAndStopsCleanly(t *testing.T) {
 	}
 }
 
-// TestLiveFsExternalHarness runs only when driven by scripts/verify-fs-live.sh.
 func TestLiveFsExternalHarness(t *testing.T) {
 	wsDir := os.Getenv("SPANMD_FS_LIVE_DIR")
 	if wsDir == "" {
@@ -857,7 +841,6 @@ func TestLiveFsExternalHarness(t *testing.T) {
 	linkDoc := filepath.Join(wsDir, "link.md")
 	polledDoc := filepath.Join(wsDir, "polled.md")
 
-	// Verify round-trip write fidelity first.
 	for _, p := range []string{lfDoc, crlfDoc, mixedDoc} {
 		c, e, _, err := fsys.ReadDocument(ctx, p)
 		if err != nil {
@@ -1165,6 +1148,43 @@ func TestBatch2_PR02_5_AtomicWritePreservesExistingFileMode(t *testing.T) {
 		}
 		if got := info.Mode().Perm(); got != tc.mode {
 			t.Fatalf("mode changed for %s: got %#o, want %#o", tc.name, got, tc.mode)
+		}
+	}
+}
+
+func TestTrimUnescapedTrailingSpacesInGitignore(t *testing.T) {
+	if got := trimUnescapedTrailingSpaces(`foo   `); got != `foo` {
+		t.Fatalf("trimUnescapedTrailingSpaces(%q) = %q, want %q", `foo   `, got, `foo`)
+	}
+	if got := trimUnescapedTrailingSpaces(`foo\ `); got != `foo\ ` {
+		t.Fatalf("trimUnescapedTrailingSpaces(%q) = %q, want %q", `foo\ `, got, `foo\ `)
+	}
+	if got := trimUnescapedTrailingSpaces(`foo\\ `); got != `foo\\` {
+		t.Fatalf("trimUnescapedTrailingSpaces(%q) = %q, want %q", `foo\\ `, got, `foo\\`)
+	}
+	if got := trimUnescapedTrailingSpaces(`foo\  `); got != `foo\ ` {
+		t.Fatalf("trimUnescapedTrailingSpaces(%q) = %q, want %q", `foo\  `, got, `foo\ `)
+	}
+}
+
+func TestClampPollInterval(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{in: -10 * time.Millisecond, want: DefaultPollInterval},
+		{in: 0, want: DefaultPollInterval},
+		{in: 100 * time.Millisecond, want: MinPollInterval},
+		{in: 499 * time.Millisecond, want: MinPollInterval},
+		{in: 500 * time.Millisecond, want: 500 * time.Millisecond},
+		{in: 650 * time.Millisecond, want: 650 * time.Millisecond},
+		{in: 1000 * time.Millisecond, want: 1000 * time.Millisecond},
+		{in: 1001 * time.Millisecond, want: MaxPollInterval},
+		{in: 5 * time.Second, want: MaxPollInterval},
+	}
+	for _, tc := range cases {
+		if got := ClampPollInterval(tc.in); got != tc.want {
+			t.Fatalf("ClampPollInterval(%v) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
 }

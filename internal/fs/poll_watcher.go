@@ -10,7 +10,6 @@ import (
 )
 
 const (
-	// DefaultPollInterval is the fallback polling period for WSL2 9P UNC paths.
 	DefaultPollInterval = 750 * time.Millisecond
 	MinPollInterval     = 500 * time.Millisecond
 	MaxPollInterval     = 1000 * time.Millisecond
@@ -206,7 +205,6 @@ func WatchByPoll(ctx context.Context, path string, interval time.Duration) (<-ch
 	return events, stop, nil
 }
 
-// ClampPollInterval keeps user-configured polling periods within the 500-1000 ms spec window.
 func ClampPollInterval(d time.Duration) time.Duration {
 	if d <= 0 {
 		return DefaultPollInterval

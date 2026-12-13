@@ -9,14 +9,19 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// DefaultMarkdownExtensions configures CommonMark, GFM, dollar math, and YAML/TOML frontmatter.
 const DefaultMarkdownExtensions = parser.Default | parser.ExtDollarMath | parser.ExtFrontmatter
 
-// DocumentSession owns the canonical *editor.Buffer, *editor.State, incremental *parser.Document,
-// heading outline, and monotonic block index for one open Markdown document.
+type LineEnding string
+
+const (
+	LineEndingLF    LineEnding = "LF"
+	LineEndingCRLF  LineEnding = "CRLF"
+	LineEndingMixed LineEnding = "MIXED"
+)
+
 type DocumentSession struct {
 	FilePath   string
-	LineEnding string // "LF" | "CRLF" | "MIXED"
+	LineEnding LineEnding
 	Dirty      bool
 	Mode       EditorMode
 
@@ -39,8 +44,6 @@ func (s *DocumentSession) EndingRev() uint64 {
 	return s.endingRev
 }
 
-// NewDocumentSession initializes a DocumentSession from raw on-disk text while preserving
-// LF, CRLF, and mixed per-line endings verbatim inside editor.Buffer (Invariant I2).
 func NewDocumentSession(filePath, rawContent string, mode EditorMode) *DocumentSession {
 	buf := editor.NewBuffer(rawContent)
 	if lang := editor.LanguageNamed("Markdown"); lang != nil {
@@ -68,21 +71,19 @@ func NewDocumentSession(filePath, rawContent string, mode EditorMode) *DocumentS
 	return s
 }
 
-// BufferLineEnding classifies buf's line breaks into "LF", "CRLF", or "MIXED".
-func BufferLineEnding(buf *editor.Buffer) string {
+func BufferLineEnding(buf *editor.Buffer) LineEnding {
 	if buf == nil {
-		return "LF"
+		return LineEndingLF
 	}
 	if buf.MixedLineEndings() {
-		return "MIXED"
+		return LineEndingMixed
 	}
 	if buf.LineEnding() == "\r\n" {
-		return "CRLF"
+		return LineEndingCRLF
 	}
-	return "LF"
+	return LineEndingLF
 }
 
-// SetMode switches the active mode and keeps State.ReadOnly synchronized.
 func (s *DocumentSession) SetMode(mode EditorMode) {
 	s.Mode = mode
 	if s.State != nil {
@@ -90,7 +91,6 @@ func (s *DocumentSession) SetMode(mode EditorMode) {
 	}
 }
 
-// SerializedBytes writes the canonical buffer bytes with each line's preserved line ending (Invariant I2).
 func (s *DocumentSession) SerializedBytes() ([]byte, error) {
 	if s.Buffer == nil {
 		return nil, nil
@@ -140,8 +140,6 @@ func clampByteInSnap(snap editor.Snapshot, off int) int {
 	return start + pos
 }
 
-// SyncASTIfNeeded incrementally refreshes AST, Outline, BlockSpans, Dirty, and LineEnding
-// whenever Buffer.Version() advances beyond LastVer.
 func (s *DocumentSession) SyncASTIfNeeded() bool {
 	if s.Buffer == nil {
 		return false
@@ -163,8 +161,6 @@ func (s *DocumentSession) SyncASTIfNeeded() bool {
 	return true
 }
 
-// ApplyEdit applies a clamped local edit to Buffer and forwards an incremental Edit
-// to AST without copying the full buffer string.
 func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {
 	if s.Buffer == nil {
 		return false
@@ -200,7 +196,6 @@ func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {
 	return true
 }
 
-// Undo reverts the latest local edit transaction and refreshes session state.
 func (s *DocumentSession) Undo() bool {
 	if s.Buffer == nil || !s.Buffer.Undo() {
 		return false
@@ -209,7 +204,6 @@ func (s *DocumentSession) Undo() bool {
 	return true
 }
 
-// Redo reapplies the last undone local edit transaction and refreshes session state.
 func (s *DocumentSession) Redo() bool {
 	if s.Buffer == nil || !s.Buffer.Redo() {
 		return false
@@ -218,17 +212,14 @@ func (s *DocumentSession) Redo() bool {
 	return true
 }
 
-// CanUndo reports whether local undo steps are available.
 func (s *DocumentSession) CanUndo() bool {
 	return s.Buffer != nil && s.Buffer.CanUndo()
 }
 
-// CanRedo reports whether local redo steps are available.
 func (s *DocumentSession) CanRedo() bool {
 	return s.Buffer != nil && s.Buffer.CanRedo()
 }
 
-// MarkSaved marks the current buffer content and line endings as saved on disk.
 func (s *DocumentSession) MarkSaved() {
 	if s.Buffer == nil {
 		return
@@ -479,7 +470,6 @@ func myersDiffHunks(a []bufLine, b []diskLine, baseA, baseB int) []lineHunk {
 		return []lineHunk{{a0: baseA, a1: baseA + n, b0: baseB, b1: baseB + m}}
 	}
 
-	// Reconstruct operations in reverse from (n, m) back to (0, 0).
 	type opKind uint8
 	const (
 		opEq opKind = iota

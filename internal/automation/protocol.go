@@ -29,24 +29,19 @@ const (
 	StatusOK    = "ok"
 	StatusError = "error"
 
-	// MaxMessageBytes caps single NDJSON messages (supports full lossless PNG captures).
 	MaxMessageBytes = 32 << 20
 
-	// DefaultDialTimeout bounds dial/RPC calls when the caller passes a context without deadline.
 	DefaultDialTimeout = 5 * time.Second
 )
 
-// PNGSignature is the standard 8-byte PNG file header.
 var PNGSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
 var pngHeaderBytes = [...]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
-// HasPNGSignature reports whether b starts with the 8-byte PNG magic header.
 func HasPNGSignature(b []byte) bool {
 	return len(b) >= len(pngHeaderBytes) && bytes.Equal(b[:len(pngHeaderBytes)], pngHeaderBytes[:])
 }
 
-// LogicalBounds holds window-local logical pixel coordinates matching the Rust Golden Oracle.
 type LogicalBounds struct {
 	X      float32 `json:"x"`
 	Y      float32 `json:"y"`
@@ -54,19 +49,16 @@ type LogicalBounds struct {
 	Height float32 `json:"height"`
 }
 
-// IsNonEmpty reports whether both Width and Height are strictly positive.
 func (b LogicalBounds) IsNonEmpty() bool {
 	return b.Width > 0 && b.Height > 0
 }
 
-// ElementRecord describes one introspectable UI element and its logical bounds.
 type ElementRecord struct {
 	SemanticID string        `json:"semantic_id"`
 	Role       string        `json:"role"`
 	Bounds     LogicalBounds `json:"bounds"`
 }
 
-// AppStateSnapshot mirrors the Rust Golden Oracle snapshot schema verbatim across all 23 fields.
 type AppStateSnapshot struct {
 	WindowTitle       string   `json:"window_title"`
 	ActiveFile        *string  `json:"active_file"`
@@ -93,7 +85,6 @@ type AppStateSnapshot struct {
 	PreviewSyncBlock  *int     `json:"preview_sync_block"`
 }
 
-// DefaultAppStateSnapshot returns an initialized baseline snapshot matching Rust Default.
 func DefaultAppStateSnapshot() AppStateSnapshot {
 	return AppStateSnapshot{
 		LineEnding: "LF",
@@ -102,7 +93,6 @@ func DefaultAppStateSnapshot() AppStateSnapshot {
 	}
 }
 
-// Clone returns a deep copy of s with non-nil OpenTabs.
 func (s AppStateSnapshot) Clone() AppStateSnapshot {
 	out := s
 	out.ActiveFile = cloneStringPtr(s.ActiveFile)
@@ -119,7 +109,6 @@ func (s AppStateSnapshot) Clone() AppStateSnapshot {
 	return out
 }
 
-// MarshalJSON guarantees OpenTabs serializes as `[]` rather than `null`.
 func (s AppStateSnapshot) MarshalJSON() ([]byte, error) {
 	type rawSnapshot AppStateSnapshot
 	raw := rawSnapshot(s)
@@ -145,34 +134,29 @@ func cloneIntPtr(p *int) *int {
 	return &v
 }
 
-// PingPayload is returned by `ping`.
 type PingPayload struct {
 	Pong            bool `json:"pong"`
 	ProtocolVersion int  `json:"protocol_version"`
 }
 
-// CapturePayload is returned by `capture`.
 type CapturePayload struct {
 	PNG    []byte `json:"png"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 }
 
-// Request is a client-to-server NDJSON automation command.
 type Request struct {
 	Cmd        string `json:"cmd"`
 	SemanticID string `json:"semantic_id,omitempty"`
 	Action     string `json:"action,omitempty"`
 }
 
-// Response is a server-to-client NDJSON automation reply.
 type Response struct {
 	Status  string          `json:"status"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Message string          `json:"message,omitempty"`
 }
 
-// OKResponse serializes data into an ok Response.
 func OKResponse(data any) Response {
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -184,7 +168,6 @@ func OKResponse(data any) Response {
 	}
 }
 
-// ErrorResponse constructs an error Response with msg.
 func ErrorResponse(msg string) Response {
 	return Response{
 		Status:  StatusError,
@@ -192,7 +175,6 @@ func ErrorResponse(msg string) Response {
 	}
 }
 
-// DefaultSocketEndpoint returns the platform-appropriate default SPANMD_SOCK endpoint.
 func DefaultSocketEndpoint() string {
 	return defaultSocketEndpointForOS(runtime.GOOS, os.TempDir(), os.Getenv("XDG_RUNTIME_DIR"), os.Getpid())
 }
@@ -294,7 +276,6 @@ func listenEndpoint(endpoint string) (ln net.Listener, boundAddr string, isFSUni
 	return listenPlatformEndpoint(network, addr, isFSUnix)
 }
 
-// readNDJSONLine reads a single newline-delimited message capped at maxBytes.
 func readNDJSONLine(r *bufio.Reader, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxMessageBytes
@@ -325,7 +306,6 @@ func readNDJSONLine(r *bufio.Reader, maxBytes int64) ([]byte, error) {
 	}
 }
 
-// SendRequest sends one NDJSON Request to endpoint and reads its Response.
 func SendRequest(ctx context.Context, endpoint string, req Request) (Response, error) {
 	if strings.TrimSpace(req.Cmd) == "" {
 		return Response{}, errors.New("empty automation request command")
@@ -369,7 +349,6 @@ func SendRequest(ctx context.Context, endpoint string, req Request) (Response, e
 	return resp, nil
 }
 
-// ParseAutomationSockArg extracts --automation-sock from CLI arguments or falls back to SPANMD_SOCK.
 func ParseAutomationSockArg(args []string, getenv func(string) string) string {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

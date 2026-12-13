@@ -65,13 +65,11 @@ func TestByteLRU_EvictionAt512(t *testing.T) {
 		t.Fatalf("MathEntries=%d after filling cache, want %d", got, DefaultMathCacheCapacity)
 	}
 
-	// Touch entry 0 so entry 1 becomes LRU victim.
 	hit0, err := svc.RenderMath(ctx, MathRequest{LaTeX: `x + 0`, Display: false})
 	if err != nil || !hit0.CacheHit {
 		t.Fatalf("expected x+0 cache hit, got hit=%v err=%v", hit0.CacheHit, err)
 	}
 
-	// Insert the 513th formula; should evict x + 1 while retaining x + 0.
 	miss512, err := svc.RenderMath(ctx, MathRequest{LaTeX: fmt.Sprintf(`x + %d`, DefaultMathCacheCapacity), Display: false})
 	if err != nil || miss512.CacheHit {
 		t.Fatalf("expected x+512 cache miss, got hit=%v err=%v", miss512.CacheHit, err)
@@ -98,7 +96,6 @@ func TestEngineService_CachingAndEpochIsolation(t *testing.T) {
 	defer svc.Close()
 	ctx := context.Background()
 
-	// Offline / epoch=0 hit path & caller slice mutation isolation.
 	m1, err := svc.RenderMath(ctx, MathRequest{LaTeX: `\text{速度 } v = \frac{s}{t}`, Display: true})
 	if err != nil || m1.CacheHit || !m1.HasTextElement {
 		t.Fatalf("first RenderMath unexpected: hit=%v text=%v err=%v", m1.CacheHit, m1.HasTextElement, err)
@@ -114,7 +111,6 @@ func TestEngineService_CachingAndEpochIsolation(t *testing.T) {
 		t.Fatalf("cached SVG mutated when caller modified returned slice")
 	}
 
-	// MeasureEpoch != 0 isolates cache entries by shaper epoch; ad-hoc MeasureText with epoch=0 bypasses cache.
 	adHoc := func(s string, bold, italic, mono bool) (float64, bool) { return 2.2, true }
 	adhoc1, err := svc.RenderMath(ctx, MathRequest{LaTeX: `\text{速度 } v`, Display: false, MeasureText: adHoc})
 	if err != nil || adhoc1.CacheHit {
@@ -138,7 +134,6 @@ func TestEngineService_CachingAndEpochIsolation(t *testing.T) {
 		t.Fatalf("epoch=2 should not collide with epoch=1, got hit=%v err=%v", ep2Miss.CacheHit, err)
 	}
 
-	// Mermaid caches separately for dark vs light.
 	diaSrc := "flowchart LR\n  A --> B\n"
 	if _, err := svc.RenderMermaid(ctx, diaSrc, true); err != nil {
 		t.Fatal(err)

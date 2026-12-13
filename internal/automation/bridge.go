@@ -19,10 +19,8 @@ import (
 	"time"
 )
 
-// ActionDispatcher executes a named action received over SPANMD_SOCK.
 type ActionDispatcher func(ctx context.Context, action string) (any, error)
 
-// Registry stores the double-buffered element bounds, AppStateSnapshot, and action callback.
 type Registry struct {
 	mu              sync.RWMutex
 	snapshot        AppStateSnapshot
@@ -32,7 +30,6 @@ type Registry struct {
 	dispatcher      ActionDispatcher
 }
 
-// NewRegistry returns a Registry initialized with DefaultAppStateSnapshot().
 func NewRegistry() *Registry {
 	return &Registry{
 		snapshot:        DefaultAppStateSnapshot(),
@@ -41,7 +38,6 @@ func NewRegistry() *Registry {
 	}
 }
 
-// Snapshot returns a deep-cloned snapshot of the current state.
 func (r *Registry) Snapshot() AppStateSnapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -61,7 +57,6 @@ func (r *Registry) UpdateState(fn func(*AppStateSnapshot)) {
 	}
 }
 
-// SetState replaces the current snapshot while keeping FrameSeq monotonic.
 func (r *Registry) SetState(s AppStateSnapshot) {
 	next := s.Clone()
 	r.mu.Lock()
@@ -141,7 +136,6 @@ func sortElementRecords(out []ElementRecord) {
 	})
 }
 
-// ListBounds returns a sorted slice of all published ElementRecords (never nil).
 func (r *Registry) ListBounds() []ElementRecord {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -153,7 +147,6 @@ func (r *Registry) ListBounds() []ElementRecord {
 	return out
 }
 
-// GetBounds retrieves one published ElementRecord by SemanticID.
 func (r *Registry) GetBounds(semanticID string) (ElementRecord, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -161,14 +154,12 @@ func (r *Registry) GetBounds(semanticID string) (ElementRecord, bool) {
 	return rec, ok
 }
 
-// SetActionDispatcher installs the callback invoked for `dispatch_action` commands.
 func (r *Registry) SetActionDispatcher(fn ActionDispatcher) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.dispatcher = fn
 }
 
-// HasActionDispatcher reports whether an ActionDispatcher is currently installed.
 func (r *Registry) HasActionDispatcher() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -187,7 +178,6 @@ func (r *Registry) DispatchAction(ctx context.Context, action string) (any, erro
 	return fn(ctx, action)
 }
 
-// BridgeConfig configures StartBridge.
 type BridgeConfig struct {
 	Endpoint    string
 	Registry    *Registry
@@ -196,7 +186,6 @@ type BridgeConfig struct {
 	IdleTimeout time.Duration
 }
 
-// Bridge serves SpanMD's SPANMD_SOCK NDJSON protocol backed by Registry and MyGoBackend.
 type Bridge struct {
 	endpoint    string
 	boundAddr   string
@@ -252,12 +241,10 @@ func StartBridge(cfg BridgeConfig) (*Bridge, error) {
 	return b, nil
 }
 
-// Endpoint returns the configured SPANMD_SOCK endpoint string.
 func (b *Bridge) Endpoint() string {
 	return b.endpoint
 }
 
-// Registry returns the backing Registry used by this Bridge.
 func (b *Bridge) Registry() *Registry {
 	return b.registry
 }
@@ -396,7 +383,6 @@ func (b *Bridge) settleMyGo(ctx context.Context) error {
 	return err
 }
 
-// HandleRequest executes one decoded automation Request synchronously.
 func (b *Bridge) HandleRequest(ctx context.Context, req Request) Response {
 	switch req.Cmd {
 	case CmdPing:

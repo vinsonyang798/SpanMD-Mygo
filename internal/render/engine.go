@@ -20,7 +20,6 @@ type engineConfig struct {
 	mermaidCacheCap int
 }
 
-// EngineOption configures EngineService construction.
 type EngineOption func(*engineConfig)
 
 // WithMathCacheCapacity overrides the bounded math LRU capacity (<= 0 disables caching).
@@ -37,7 +36,6 @@ func WithMermaidCacheCapacity(n int) EngineOption {
 	}
 }
 
-// EngineStats exposes bounded cache capacities and hit/miss counters for telemetry and tests.
 type EngineStats struct {
 	MathEntries    int
 	MathCap        int
@@ -49,8 +47,6 @@ type EngineStats struct {
 	MermaidMisses  uint64
 }
 
-// EngineService is the unified RenderEngine composing MathRenderer, MermaidRenderer,
-// and bounded byte-slice LRU caches while hiding third-party library types.
 type EngineService struct {
 	math         *MathRenderer
 	mermaid      *MermaidRenderer
@@ -71,7 +67,6 @@ var (
 	_ MetricsProvider = (*EngineService)(nil)
 )
 
-// NewEngineService constructs the v1 pure-Go RenderEngine with bounded caches (512 math, 128 Mermaid by default).
 func NewEngineService(opts ...EngineOption) (*EngineService, error) {
 	cfg := engineConfig{
 		mathCacheCap:    DefaultMathCacheCapacity,
@@ -95,7 +90,6 @@ func NewEngineService(opts ...EngineOption) (*EngineService, error) {
 	}, nil
 }
 
-// RenderMath compiles or retrieves a cached MathArtifact across all 4 tiers.
 func (s *EngineService) RenderMath(ctx context.Context, req MathRequest) (*MathArtifact, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -145,7 +139,6 @@ func (s *EngineService) RenderMath(ctx context.Context, req MathRequest) (*MathA
 	return art, nil
 }
 
-// RenderMermaid compiles or retrieves a cached DiagramArtifact for Mermaid source.
 func (s *EngineService) RenderMermaid(ctx context.Context, src string, dark bool) (*DiagramArtifact, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -184,13 +177,11 @@ func (s *EngineService) RenderMermaid(ctx context.Context, src string, dark bool
 	return art, nil
 }
 
-// ClearCache clears both math and Mermaid bounded LRU caches.
 func (s *EngineService) ClearCache() {
 	s.mathCache.Clear()
 	s.mermaidCache.Clear()
 }
 
-// Stats returns a point-in-time snapshot of cache occupancy and hit/miss counters.
 func (s *EngineService) Stats() EngineStats {
 	return EngineStats{
 		MathEntries:    s.mathCache.Len(),
@@ -204,12 +195,10 @@ func (s *EngineService) Stats() EngineStats {
 	}
 }
 
-// Metrics returns an immutable snapshot of per-tier math telemetry and Plan B evaluation state.
 func (s *EngineService) Metrics() MetricsSnapshot {
 	return s.metrics.snapshot()
 }
 
-// ResetMetrics resets all per-tier math telemetry counters to zero.
 func (s *EngineService) ResetMetrics() {
 	s.metrics.reset()
 }

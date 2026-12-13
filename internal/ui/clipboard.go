@@ -18,17 +18,13 @@ import (
 )
 
 var (
-	// ErrEmptyPNGPayload indicates a clipboard or IPC image paste carried zero bytes.
-	ErrEmptyPNGPayload = errors.New("clipboard PNG payload is empty")
-	// ErrInvalidPNGPayload indicates bytes did not start with the 8-byte PNG signature.
+	ErrEmptyPNGPayload   = errors.New("clipboard PNG payload is empty")
 	ErrInvalidPNGPayload = errors.New("clipboard PNG payload is not a valid PNG signature")
-	// ErrUnsavedDocument indicates an image paste was requested on a buffer without a disk path.
-	ErrUnsavedDocument = errors.New("save document to disk before pasting images")
+	ErrUnsavedDocument   = errors.New("save document to disk before pasting images")
 )
 
 var pngSignature = [8]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
 
-// ClipboardKind classifies the negotiated clipboard paste payload.
 type ClipboardKind uint8
 
 const (
@@ -37,7 +33,6 @@ const (
 	ClipboardText
 )
 
-// String returns the canonical string identifier for ClipboardKind.
 func (k ClipboardKind) String() string {
 	switch k {
 	case ClipboardImagePNG:
@@ -49,14 +44,12 @@ func (k ClipboardKind) String() string {
 	}
 }
 
-// ClipboardPayload holds the prioritized payload read from a ClipboardProvider.
 type ClipboardPayload struct {
 	Kind ClipboardKind
 	PNG  []byte
 	Text string
 }
 
-// ClipboardProvider abstracts system/test clipboard format discovery and reading.
 type ClipboardProvider interface {
 	Formats() []transfer.Format
 	ReadFormat(format transfer.Format) ([]byte, error)
@@ -77,7 +70,6 @@ type PasteImageTarget struct {
 	HasVersion      bool
 }
 
-// PasteResult reports the outcome of a clipboard or IPC paste operation.
 type PasteResult struct {
 	Kind            ClipboardKind
 	Inserted        string
@@ -86,7 +78,6 @@ type PasteResult struct {
 	Changed         bool
 }
 
-// ValidatePNGPayload verifies data is non-empty and begins with the standard PNG signature.
 func ValidatePNGPayload(data []byte) error {
 	if len(data) == 0 {
 		return ErrEmptyPNGPayload
@@ -298,7 +289,6 @@ func selectionContextAround(sess *doc.DocumentSession, sel editor.Selection) (be
 	return sess.Buffer.Slice(bStart, s), sess.Buffer.Slice(e, aEnd)
 }
 
-// PasteDispatchPayload formats a uniform IPC/Dispatch response map for paste actions.
 func PasteDispatchPayload(action string, res PasteResult, dirty bool) map[string]any {
 	return map[string]any{
 		"dispatched": action,
@@ -313,7 +303,6 @@ func PasteDispatchPayload(action string, res PasteResult, dirty bool) map[string
 
 type mygoClipboardProvider struct{}
 
-// NewMyGoClipboardProvider wraps mygo.Clipboard for native GUI sessions.
 func NewMyGoClipboardProvider() ClipboardProvider {
 	return mygoClipboardProvider{}
 }
@@ -340,7 +329,6 @@ type contextClipboardProvider struct {
 	ctx *ui.Context
 }
 
-// NewContextClipboardProvider wraps ui.Context.Clipboard for ui.Tester and view-context reads.
 func NewContextClipboardProvider(ctx *ui.Context) ClipboardProvider {
 	return contextClipboardProvider{ctx: ctx}
 }
@@ -368,7 +356,6 @@ func (p contextClipboardProvider) WriteText(text string) error {
 	return nil
 }
 
-// MemoryClipboardProvider implements ClipboardProvider in memory for deterministic unit/race tests.
 type MemoryClipboardProvider struct {
 	mu      sync.Mutex
 	formats []transfer.Format
@@ -376,14 +363,12 @@ type MemoryClipboardProvider struct {
 	err     error
 }
 
-// NewMemoryClipboardProvider constructs an empty MemoryClipboardProvider.
 func NewMemoryClipboardProvider() *MemoryClipboardProvider {
 	return &MemoryClipboardProvider{
 		blobs: make(map[transfer.Format][]byte),
 	}
 }
 
-// Clear resets all clipboard formats, payloads, and injected errors.
 func (m *MemoryClipboardProvider) Clear() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -392,14 +377,12 @@ func (m *MemoryClipboardProvider) Clear() {
 	m.err = nil
 }
 
-// SetError injects a read error returned by subsequent ReadFormat calls.
 func (m *MemoryClipboardProvider) SetError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.err = err
 }
 
-// SetText configures plain-text clipboard content.
 func (m *MemoryClipboardProvider) SetText(text string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -413,13 +396,11 @@ func (m *MemoryClipboardProvider) SetText(text string) {
 	m.blobs[transfer.Text] = []byte(text)
 }
 
-// WriteText stores plain-text clipboard content, satisfying ClipboardWriter.
 func (m *MemoryClipboardProvider) WriteText(text string) error {
 	m.SetText(text)
 	return nil
 }
 
-// SetPNG configures a PNG payload (including zero-byte advertised PNGs for error testing).
 func (m *MemoryClipboardProvider) SetPNG(pngBytes []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -429,7 +410,6 @@ func (m *MemoryClipboardProvider) SetPNG(pngBytes []byte) {
 	m.blobs[transfer.PNG] = bytes.Clone(pngBytes)
 }
 
-// SetData materializes all formats from data into the in-memory clipboard.
 func (m *MemoryClipboardProvider) SetData(data transfer.Data) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -445,14 +425,12 @@ func (m *MemoryClipboardProvider) SetData(data transfer.Data) {
 	}
 }
 
-// Formats returns advertised formats in preference order.
 func (m *MemoryClipboardProvider) Formats() []transfer.Format {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.formats)
 }
 
-// ReadFormat returns stored bytes for format or transfer.ErrFormat when absent.
 func (m *MemoryClipboardProvider) ReadFormat(format transfer.Format) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

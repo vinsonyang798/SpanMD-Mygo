@@ -22,17 +22,14 @@ const (
 	slotDescentEm     = 0.18
 	slotRulePadEm     = 0.10
 	slotRuleThick     = 0.05
-	slotTopTotalEm    = slotAscentEm + slotRulePadEm + slotRuleThick // 0.80 em => 800 SVG units at scale=1
+	slotTopTotalEm    = slotAscentEm + slotRulePadEm + slotRuleThick
 	overlineStyleAttr = "border-top:0.05em solid;padding-top:0.1em"
 )
 
-// MathRenderer compiles LaTeX formulas into SVG artifacts using pure-Go gomathgo
-// and the 4-tier stateless degradation pipeline.
 type MathRenderer struct {
 	stixFont *mathsvg.Font
 }
 
-// NewMathRenderer parses the embedded STIX Two Math font tables once.
 func NewMathRenderer() (*MathRenderer, error) {
 	font, err := mathsvg.ParseFont(stixtwo.Data())
 	if err != nil {
@@ -41,8 +38,6 @@ func NewMathRenderer() (*MathRenderer, error) {
 	return &MathRenderer{stixFont: font}, nil
 }
 
-// RenderUncached executes Precheck routing and rendering without touching any cache.
-// Every call creates fresh local state so concurrent renders and repeated \tag calls are strictly idempotent.
 func (r *MathRenderer) RenderUncached(ctx context.Context, req MathRequest) (*MathArtifact, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -94,10 +89,10 @@ func (r *MathRenderer) renderDirect(latex string, display bool, pre PrecheckResu
 			SVG:            img.SVG,
 			HasTextElement: false,
 			Metrics: MathMetrics{
-				WidthEm:  img.Width,
-				HeightEm: img.Height,
-				DepthEm:  img.Depth,
-				Display:  display,
+				WidthEm:   img.Width,
+				AscentEm:  img.Height,
+				DescentEm: img.Depth,
+				Display:   display,
 			},
 			RawLaTeX: latex,
 		}
@@ -289,10 +284,6 @@ func (s *rewriteState) allocSlot(text string, bold, italic, mono bool, measure T
 	if measure != nil {
 		if mw, ok := measure(text, bold, italic, mono); ok && mw > 0 {
 			w = mw*slotFontRatio + 0.05
-			if strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\u00A0") {
-				// Host ShapeText trims trailing whitespace; add +0.25em compensation (Pitfall 6).
-				w += 0.25
-			}
 		}
 	}
 	if w <= 0 {
@@ -366,10 +357,10 @@ func (r *MathRenderer) renderDegraded(latex string, display bool, pre PrecheckRe
 			RowTags:        flatTags,
 			DegradeNotes:   st.notes,
 			Metrics: MathMetrics{
-				WidthEm:  img.Width,
-				HeightEm: img.Height,
-				DepthEm:  img.Depth,
-				Display:  display,
+				WidthEm:   img.Width,
+				AscentEm:  img.Height,
+				DescentEm: img.Depth,
+				Display:   display,
 			},
 			RawLaTeX: latex,
 		}
@@ -405,10 +396,10 @@ func (r *MathRenderer) renderDegraded(latex string, display bool, pre PrecheckRe
 		RowTags:        flatTags,
 		DegradeNotes:   st.notes,
 		Metrics: MathMetrics{
-			WidthEm:  img.Width,
-			HeightEm: img.Height,
-			DepthEm:  img.Depth,
-			Display:  display,
+			WidthEm:   img.Width,
+			AscentEm:  img.Height,
+			DescentEm: img.Depth,
+			Display:   display,
 		},
 		RawLaTeX: latex,
 	}
@@ -1145,7 +1136,6 @@ func parseSlotMarker(s string) (int, bool) {
 	return id, true
 }
 
-// Pass 4: Replace sentinel <rect fill="#faXXXX"> elements with native Y-down SVG <text> nodes.
 func replaceSVGSentinels(svg []byte, slots []slotStyle) ([]byte, bool) {
 	byHex := make(map[string]slotStyle, len(slots))
 	for _, sl := range slots {

@@ -42,7 +42,6 @@ func TestComputeTableCellEdit_PreservesDelimiterCRLFAndEscapes(t *testing.T) {
 		t.Fatalf("expected 3 content rows, got %d", len(snap.Rows))
 	}
 
-	// 1. Edit body cell (1, 1) with escaped pipe content while preserving CRLF + delimiter row.
 	row1 := snap.Rows[1]
 	if row1.LineStart <= 0 || strings.ContainsAny(crlfSrc[row1.LineStart:row1.LineEnd], "\r\n") {
 		t.Fatalf("row LineEnd should strip trailing CRLF: %q", crlfSrc[row1.LineStart:row1.LineEnd])
@@ -59,7 +58,6 @@ func TestComputeTableCellEdit_PreservesDelimiterCRLFAndEscapes(t *testing.T) {
 		t.Fatalf("unexpected edited row:\n%q", edited)
 	}
 
-	// 2. Re-parse edited document and verify parser extracts unescaped pipe cleanly.
 	d2 := parser.New(DefaultMarkdownExtensions)
 	d2.Set(edited)
 	table2 := -1
@@ -77,7 +75,6 @@ func TestComputeTableCellEdit_PreservesDelimiterCRLFAndEscapes(t *testing.T) {
 		t.Fatalf("re-parsed cell mismatch: got %+v", snap2.Rows[1].Cells)
 	}
 
-	// 3. Row with missing third column can edit col 2 without corrupting CRLF.
 	row2 := snap.Rows[2]
 	es2, ee2, repl2, _, ok := ComputeTableCellEdit(crlfSrc, row2.LineStart, row2.LineEnd, 3, 2, "filled")
 	if !ok {
@@ -88,7 +85,6 @@ func TestComputeTableCellEdit_PreservesDelimiterCRLFAndEscapes(t *testing.T) {
 		t.Fatalf("unexpected col 2 expansion on ragged row:\n%q", edited2)
 	}
 
-	// 4. Empty cell edit inside middle column stays bounded by pipes.
 	es3, ee3, repl3, _, ok := ComputeTableCellEdit(crlfSrc, row2.LineStart, row2.LineEnd, 3, 1, "Added")
 	if !ok {
 		t.Fatalf("ComputeTableCellEdit(2,1) failed")
@@ -282,7 +278,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Locate inactive rendered cell text "ReadyValue" and click near character 5 inside it.
 	rReady, ok := tt.Find("ReadyValue")
 	if !ok {
 		t.Fatalf("expected rendered cell 'ReadyValue' in LivePreview, texts=%v", tt.Texts())
@@ -291,7 +286,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Table must STAY rendered (never flipped to raw markdown delimiter row '| :--- |').
 	if tt.HasText("| :--- | :---: | ---: |") {
 		t.Fatalf("clicking table cell unexpectedly flipped table to raw source")
 	}
@@ -303,7 +297,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		t.Fatalf("expected sibling rendered cells to remain visible")
 	}
 
-	// Verify a focused text field editing "ReadyValue" mounted in place.
 	foundField := false
 	for _, a := range tt.AccessAll() {
 		if a.Role == ui.RoleTextField && a.Focused && a.Value == "ReadyValue" {
@@ -315,7 +308,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		t.Fatalf("expected focused text field with Value='ReadyValue', access=%+v", tt.AccessAll())
 	}
 
-	// Typing should insert into the cell near the clicked offset and update Buffer in place.
 	tt.Type("_MID_")
 	tt.Frame()
 	tt.Frame()
@@ -327,7 +319,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		t.Fatalf("clicked middle of 'ReadyValue', expected caret inside word rather than offset 0; draft=%q", ctrl.ActiveCellDraft())
 	}
 
-	// Clicking another cell ("Second row") transfers focus in 1 click without flipping to raw source.
 	rSecond, ok := tt.Find("Second row")
 	if !ok {
 		t.Fatalf("expected rendered cell 'Second row'")
@@ -343,7 +334,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		t.Fatalf("switching cells unexpectedly showed raw markdown source")
 	}
 
-	// Shift+Tab moves back to (2, 1) and Tab advances back to (2, 2).
 	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Frame()
 	tt.Frame()
@@ -357,7 +347,6 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		t.Fatalf("Tab expected (2,2), got %+v", got)
 	}
 
-	// Enter must NOT insert newline into GFM table row; instead navigates cleanly.
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
 	tt.Frame()
@@ -371,14 +360,12 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		t.Fatalf("KeyEnter expected move down to (2,2), got %+v", got)
 	}
 
-	// Explicit toggle shows raw source, and toggling back restores rendered table.
 	ctrl.Callbacks().ToggleSourceAt(2)
 	tt.Frame()
 	tt.Frame()
 	if ctrl.ActiveTableLine() != -1 || len(lastProj.Blocks) == 0 {
 		t.Fatalf("expected active cell cleared on explicit source toggle")
 	}
-	// MathBlock remains unaffected: clicking math still expands math source when touched.
 	mathOff := strings.Index(sess.Buffer.String(), "x^2 + y^2 = 1")
 	st.Select(mathOff, mathOff)
 	st.Refresh()
@@ -388,6 +375,9 @@ func TestLivePreviewTableClickMapsCellAndOffsetAndEditsInPlace(t *testing.T) {
 		if blk.Label == "Display Math" {
 			t.Fatalf("non-table MathBlock should still expand to source when cursor enters it")
 		}
+	}
+	if len(tt.OwnedWrites()) != 0 || len(tt.Untracked()) != 0 {
+		t.Fatalf("unexpected reactive diagnostics owned=%v untracked=%v", tt.OwnedWrites(), tt.Untracked())
 	}
 }
 
@@ -406,7 +396,6 @@ func TestTableSnapshotAndExitBelow_EOFTrailingPipeNoNewline(t *testing.T) {
 				"| left | right |",
 			}, tc.eol)
 
-			// Direct parser test verifies TableEnd strips neither trailing pipe nor EOF row.
 			direct := parser.New(DefaultMarkdownExtensions)
 			direct.Set(src)
 			directIdx := -1
@@ -445,12 +434,11 @@ func TestTableSnapshotAndExitBelow_EOFTrailingPipeNoNewline(t *testing.T) {
 				t.Fatalf("TableEnd = %d, want %d (trailing pipe must not be cut)", snap.TableEnd, len(bufSrc))
 			}
 			l0, l1, ok := TableLineRangeAt(sess, 2)
-			if !ok || l0 != 0 || l1 != 2 {
-				t.Fatalf("TableLineRangeAt(2) = (%d, %d, %v), want (0, 2, true)", l0, l1, ok)
+			if !ok || l0 != 0 || l1 != 3 {
+				t.Fatalf("TableLineRangeAt(2) = (%d, %d, %v), want (0, 3, true)", l0, l1, ok)
 			}
 
 			proj := NewLivePreviewProjector()
-			// Empty selection simulates untouched EOF table -> full hide range [0, len(bufSrc)].
 			res := proj.Project(sess, nil, RenderHooks{BaseFontSize: 14, TableWidthPx: 680})
 			var coveredEOF bool
 			for _, rep := range res.Replacements {
@@ -597,7 +585,6 @@ func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Click near top-left of wrapped cell (row 1, col 0) -> places caret on visual line 0.
 	rLong, ok := tt.Find("Alpha Beta Gamma Delta Epsilon Zeta Theta")
 	if !ok {
 		t.Fatalf("expected wrapped cell 'Alpha Beta Gamma Delta Epsilon Zeta Theta', texts=%v", tt.Texts())
@@ -609,7 +596,6 @@ func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
 		t.Fatalf("expected active cell (1,0), got %+v", got)
 	}
 
-	// First KeyDown must move inside the wrapped cell instead of jumping immediately to row 2.
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
 	tt.Frame()
@@ -617,7 +603,6 @@ func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
 		t.Fatalf("expected first KeyDown in wrapped multi-line cell to stay in (1,0), got %+v", got)
 	}
 
-	// Pressing KeyDown down past the last visual line transitions cleanly to (2, 0).
 	for i := 0; i < 6 && ctrl.ActiveSig.Peek().Row == 1; i++ {
 		tt.Key(0, ui.KeyDown)
 		tt.Frame()
@@ -627,7 +612,6 @@ func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
 		t.Fatalf("expected KeyDown at bottom line of wrapped cell to advance to (2,0), got %+v", got)
 	}
 
-	// 2. IME composition preedit MUST NOT pollute sess.Buffer before commit.
 	tt.Compose("zhong", 5)
 	tt.Frame()
 	if strings.Contains(sess.Buffer.String(), "zhong") {
@@ -640,7 +624,6 @@ func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
 		t.Fatalf("expected committed IME text in Markdown buffer, got:\n%s", sess.Buffer.String())
 	}
 
-	// 3. Multi-line paste flattens newlines to spaces and escapes unescaped pipes cleanly.
 	tt.Key(0, ui.KeyTab)
 	tt.Frame()
 	tt.Frame()
@@ -653,5 +636,8 @@ func TestLivePreviewTable_WrappedCellNavigationPasteAndIME(t *testing.T) {
 	}
 	if got := ctrl.ActiveCellDraft(); !strings.Contains(got, "hello world foo | bar") {
 		t.Fatalf("expected unescaped flattened draft in cell, got %q", got)
+	}
+	if len(tt.OwnedWrites()) != 0 || len(tt.Untracked()) != 0 {
+		t.Fatalf("unexpected reactive diagnostics owned=%v untracked=%v", tt.OwnedWrites(), tt.Untracked())
 	}
 }

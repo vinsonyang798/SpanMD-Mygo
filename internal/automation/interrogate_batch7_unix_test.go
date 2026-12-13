@@ -42,7 +42,6 @@ func TestBatch7_PR07_1_BootstrapCreatesMissingParentDir(t *testing.T) {
 		t.Fatalf("derived socket = %q, want %q", gotDerived, derivedWant)
 	}
 
-	// Real subprocess one-shot re-exec with non-existent nested parent directory.
 	subSock := filepath.Join(tmp, "subnested", "deep", "b.sock")
 	out, subErr := runBootstrapSubproc(t, map[string]string{}, "--automation-sock", subSock)
 	if subErr != nil {

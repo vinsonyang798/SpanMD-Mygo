@@ -9,28 +9,22 @@ const (
 	FormatStrikethrough = "~~"
 )
 
-// ToggleBold toggles Markdown bold (`**...**`) around [start, end).
 func (s *DocumentSession) ToggleBold(start, end int) (int, int, bool) {
 	return s.ToggleInlineWrap(start, end, FormatBold)
 }
 
-// ToggleItalic toggles Markdown italic (`*...*`) around [start, end).
 func (s *DocumentSession) ToggleItalic(start, end int) (int, int, bool) {
 	return s.ToggleInlineWrap(start, end, FormatItalic)
 }
 
-// ToggleInlineCode toggles inline code (“ `...` “) around [start, end).
 func (s *DocumentSession) ToggleInlineCode(start, end int) (int, int, bool) {
 	return s.ToggleInlineWrap(start, end, FormatInlineCode)
 }
 
-// ToggleStrikethrough toggles strikethrough (`~~...~~`) around [start, end).
 func (s *DocumentSession) ToggleStrikethrough(start, end int) (int, int, bool) {
 	return s.ToggleInlineWrap(start, end, FormatStrikethrough)
 }
 
-// ToggleInlineWrap toggles inline Markdown formatting markers (`**`, `*`, "`", `~~`)
-// matching archive/rust-gpui/crates/spanmd-core/src/buffer/formatting.rs verbatim.
 func (s *DocumentSession) ToggleInlineWrap(start, end int, marker string) (newStart, newEnd int, changed bool) {
 	if s.Buffer == nil {
 		return start, end, false
@@ -45,7 +39,6 @@ func (s *DocumentSession) ToggleInlineWrap(start, end int, marker string) (newSt
 	snap := s.Buffer.Snapshot()
 	selected := snap.Slice(start, end)
 
-	// Case 1: The selection itself starts and ends with marker -> unwrap inside.
 	wrappedInside := len(selected) >= mlen*2 &&
 		strings.HasPrefix(selected, marker) &&
 		strings.HasSuffix(selected, marker) &&
@@ -56,7 +49,6 @@ func (s *DocumentSession) ToggleInlineWrap(start, end int, marker string) (newSt
 		return start, start + len(inner), changed
 	}
 
-	// Case 2: Immediately surrounding text matches marker -> unwrap outside.
 	outerMatches := false
 	if marker == "*" {
 		leftStars := countAdjacentStarsLeft(snap, start)
@@ -74,14 +66,12 @@ func (s *DocumentSession) ToggleInlineWrap(start, end int, marker string) (newSt
 		return outerStart, outerStart + len(selected), changed
 	}
 
-	// Case 3: Empty selection -> insert marker pair and place caret in the middle.
 	if start == end {
 		changed = s.ApplyEdit(start, start, marker+marker)
 		caret := start + mlen
 		return caret, caret, changed
 	}
 
-	// Case 4: Wrap non-empty selection and keep inner text selected.
 	changed = s.ApplyEdit(start, end, marker+selected+marker)
 	return start + mlen, start + mlen + len(selected), changed
 }

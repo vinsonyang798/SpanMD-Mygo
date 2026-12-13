@@ -104,7 +104,6 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 		}
 	}
 
-	// Click heading 2 ("Render Pipeline") -> dispatches outline.jump:2.
 	if err := tt.Click("Render Pipeline"); err != nil {
 		t.Fatalf("Click Render Pipeline: %v", err)
 	}
@@ -116,7 +115,6 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 		t.Fatalf("after clicking Render Pipeline: CursorLine=%d, want %d", snap.CursorLine, headings[2].Line)
 	}
 
-	// Click heading 0 ("Top Overview") -> dispatches outline.jump:0.
 	if err := tt.Click("Top Overview"); err != nil {
 		t.Fatalf("Click Top Overview: %v", err)
 	}
@@ -128,7 +126,6 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 		t.Fatalf("after clicking Top Overview: CursorLine=%d, want %d", snap.CursorLine, headings[0].Line)
 	}
 
-	// Alt+Down steps through 1 -> 2 -> 3 -> wraps to 0.
 	for _, wantIdx := range []int{1, 2, 3, 0} {
 		tt.Key(ui.Alt, ui.KeyDown)
 		tt.Frame()
@@ -140,7 +137,6 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 		}
 	}
 
-	// Alt+Up from 0 wraps around to 3, then steps back to 2.
 	for _, wantIdx := range []int{3, 2} {
 		tt.Key(ui.Alt, ui.KeyUp)
 		tt.Frame()
@@ -152,7 +148,6 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 		}
 	}
 
-	// Ctrl+Shift+O toggles outline closed (pruning it) and open again.
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyO)
 	tt.Frame()
 	if model.OutlineOpenSig.Peek() {

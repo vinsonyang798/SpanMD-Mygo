@@ -9,7 +9,6 @@ import (
 	"spanmd/internal/automation"
 )
 
-// BuildTabsBar renders the multi-document open tab strip bound reactively to m.TabsSig.
 func BuildTabsBar(m *WorkspaceModel, dispatch func(string)) {
 	if m == nil {
 		return

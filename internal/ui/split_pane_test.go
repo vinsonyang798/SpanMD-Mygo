@@ -98,7 +98,6 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 		t.Fatalf("unexpected owned writes on mount: %v", tt.OwnedWrites())
 	}
 
-	// Verify 50/50 split regions exist side by side.
 	srcRect, okSrc := tt.Find("Source Pane")
 	prevRect, okPrev := tt.Find("Preview Pane")
 	if !okSrc || !okPrev {
@@ -108,7 +107,6 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 		t.Fatalf("expected 50/50 side-by-side split, got src=%+v prev=%+v", srcRect, prevRect)
 	}
 
-	// 1. Test editor.activate_block:2 syncing PreviewSyncBlockSig, snapshot, and CursorLine.
 	if _, err := model.Dispatch(context.Background(), ActionEditorActivateBlockPrefix+"2"); err != nil {
 		t.Fatalf("dispatch activate_block:2: %v", err)
 	}
@@ -125,7 +123,6 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 		t.Fatalf("snapshot CursorLine = %d, want %d", snap.CursorLine, spans[2].StartLine)
 	}
 
-	// Moving cursor back to block 0 via SetCursorByte updates PreviewSyncBlockSig to 0.
 	if _, err := model.Dispatch(context.Background(), ActionEditorSetCursorPrefix+"2"); err != nil {
 		t.Fatalf("dispatch set_cursor:2: %v", err)
 	}
@@ -134,8 +131,6 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 		t.Fatalf("PreviewSyncBlockSig after moving to block 0 = %d, want 0", got)
 	}
 
-	// 2. Test live typing in the focused left editor updating the right preview pane.
-	// Place caret at end of block 0 line ("# Block Zero Heading").
 	headingEnd := strings.Index(rawDoc, "\n")
 	if _, err := model.Dispatch(context.Background(), fmt.Sprintf("%s%d", ActionEditorSetCursorPrefix, headingEnd)); err != nil {
 		t.Fatalf("dispatch set_cursor heading end: %v", err)
@@ -151,7 +146,6 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 		t.Fatalf("expected preview pane to render live typed text, texts=%v", tt.Texts())
 	}
 
-	// 3. Test clicking a preview block on the right half syncs back to block 2.
 	prevBlockBox, okBlock := tt.Find("Preview Block 2")
 	if !okBlock {
 		t.Fatalf("expected Preview Block 2 in preview pane, texts=%v", tt.Texts())
@@ -159,15 +153,27 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 	if prevBlockBox.X < prevRect.X {
 		t.Fatalf("expected Preview Block 2 inside right Preview Pane (%+v), got %+v", prevRect, prevBlockBox)
 	}
-	if err := tt.Click("Preview Block 2"); err != nil {
-		t.Fatalf("Click Preview Block 2: %v", err)
+	var innerHeadingBox ui.Rect
+	var okInnerHeading bool
+	for _, a := range tt.AccessAll() {
+		if strings.Contains(a.Name, "Block Two Target") && a.Bounds.X >= prevRect.X && a.Bounds.W > 0 && a.Bounds.H > 0 {
+			innerHeadingBox = a.Bounds
+			okInnerHeading = true
+			break
+		}
 	}
+	if !okInnerHeading {
+		t.Fatalf("expected inner rendered heading 'Block Two Target' inside Preview Pane (%+v), access=%+v", prevRect, tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{
+		X: innerHeadingBox.X + innerHeadingBox.W*0.5,
+		Y: innerHeadingBox.Y + innerHeadingBox.H*0.5,
+	})
 	tt.Frame()
 	if got := model.PreviewSyncBlockSig.Peek(); got != 2 {
-		t.Fatalf("PreviewSyncBlockSig after clicking Preview Block 2 = %d, want 2", got)
+		t.Fatalf("PreviewSyncBlockSig after clicking rendered inner text = %d, want 2", got)
 	}
 
-	// 4. Test CJK IME preedit and commit actions.
 	if _, err := model.Dispatch(context.Background(), ActionEditorIMEPreeditPrefix+"shishi"); err != nil {
 		t.Fatalf("dispatch ime_preedit: %v", err)
 	}
@@ -225,7 +231,6 @@ func TestSplitPaneLargeDocFallbackAndCRLF(t *testing.T) {
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
 
-	// Build a >64 block CRLF document to exercise both CRLF offset handling and single-view fallback.
 	var sb strings.Builder
 	for i := range 70 {
 		fmt.Fprintf(&sb, "## Heading %d\r\n\r\nParagraph %d body.\r\n\r\n", i, i)
@@ -245,6 +250,72 @@ func TestSplitPaneLargeDocFallbackAndCRLF(t *testing.T) {
 	tt := mountSplitTester(t, model, 900, 600)
 	if !tt.HasText("Heading 0") {
 		t.Fatalf("expected Heading 0 rendered in large-doc fallback preview, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Heading 69") {
+		t.Fatalf("expected Heading 69 culled offscreen by virtualized ui.List in SplitPane")
+	}
+	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 || len(tt.OwnedWrites()) != 0 {
+		t.Fatalf("unexpected reactive diagnostics untracked=%v static=%v owned=%v",
+			tt.Untracked(), tt.StaticEffects(), tt.OwnedWrites())
+	}
+}
+
+func TestReadPaneLargeDocVirtualization(t *testing.T) {
+	timer := time.AfterFunc(15*time.Second, func() {
+		panic("DEADLOCK DETECTED: TestReadPaneLargeDocVirtualization exceeded 15s")
+	})
+	defer timer.Stop()
+
+	svc, err := render.NewEngineService()
+	if err != nil {
+		t.Fatalf("NewEngineService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	reg := automation.NewRegistry()
+	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+
+	var sb strings.Builder
+	for i := range 70 {
+		fmt.Fprintf(&sb, "## Heading %d\n\nParagraph %d body.\n\n", i, i)
+	}
+	model.ApplyLoadedDocument(LoadedDocument{
+		Path:       "/virtual/large-read.md",
+		RawContent: sb.String(),
+		Ending:     spanfs.LineEndingLF,
+	})
+	model.SetMode(doc.ModeRead)
+
+	sess := model.ActiveSession()
+	if sess == nil || sess.BlockCount() <= splitPerBlockThreshold {
+		t.Fatalf("expected >%d blocks in large doc, got %d", splitPerBlockThreshold, sess.BlockCount())
+	}
+
+	tt := ui.NewTesterWith(func() {
+		ctx := ui.Current()
+		ctx.SetTheme(model.Theme.UI)
+		ui.Column().
+			Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Background(model.Theme.CanvasBg),
+				style.TextColor(model.Theme.TextColor),
+			).
+			Children(func() {
+				BuildReadPane(ctx, model)
+			})
+	}, 900, 600, ui.TesterOptions{Dark: true})
+	defer tt.Close()
+	tt.Frame()
+
+	if !model.LargeDocSig.Peek() {
+		t.Fatalf("expected LargeDocSig=true for >%d blocks", splitPerBlockThreshold)
+	}
+	if !tt.HasText("Heading 0") {
+		t.Fatalf("expected Heading 0 rendered in virtualized ReadPane, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Heading 69") {
+		t.Fatalf("expected Heading 69 culled offscreen by virtualized ui.List in ReadPane")
 	}
 	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 || len(tt.OwnedWrites()) != 0 {
 		t.Fatalf("unexpected reactive diagnostics untracked=%v static=%v owned=%v",

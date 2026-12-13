@@ -7,30 +7,22 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// EditorController is the sole authorized mutator for programmatic editor
-// selections, pairing st.Select with st.Refresh (Pitfall 3 guardrail).
 type EditorController struct {
 	state *editor.State
 }
 
-// NewEditorController wraps st in an EditorController.
 func NewEditorController(st *editor.State) *EditorController {
 	return &EditorController{state: st}
 }
 
-// Bind rebinds the controller to a new *editor.State.
 func (c *EditorController) Bind(st *editor.State) {
 	c.state = st
 }
 
-// State returns the underlying *editor.State.
 func (c *EditorController) State() *editor.State {
 	return c.state
 }
 
-// SelectAndRefresh clamps [start, end] to UTF-8 rune boundaries within the
-// buffer length, applies the selection via st.Select, and immediately calls
-// st.Refresh() so reactive readers and LivePreview Effect listeners stay synchronized.
 func (c *EditorController) SelectAndRefresh(start, end int) {
 	if c == nil || c.state == nil {
 		return
@@ -47,18 +39,21 @@ func (c *EditorController) SelectAndRefresh(start, end int) {
 	st.Refresh()
 }
 
-// MoveCaretAndRefresh collapses the caret to offset and refreshes state.
 func (c *EditorController) MoveCaretAndRefresh(offset int) {
 	c.SelectAndRefresh(offset, offset)
 }
 
-// InsertAtSelectionAndRefresh inserts text at the active selection via st.Insert
-// and refreshes editor state so reactive listeners stay synchronized.
 func (c *EditorController) InsertAtSelectionAndRefresh(text string) bool {
 	if c == nil || c.state == nil {
 		return false
 	}
-	st := c.state
+	return insertEditorTextAndRefresh(c.state, text)
+}
+
+func insertEditorTextAndRefresh(st *editor.State, text string) bool {
+	if st == nil {
+		return false
+	}
 	buf := st.Buffer
 	var beforeVer uint64
 	if buf != nil {
@@ -71,7 +66,6 @@ func (c *EditorController) InsertAtSelectionAndRefresh(text string) bool {
 	return buf != nil && buf.Version() != beforeVer
 }
 
-// Selection returns the active selection range.
 func (c *EditorController) Selection() editor.Selection {
 	if c == nil || c.state == nil {
 		return editor.Selection{}
@@ -140,8 +134,6 @@ func clampUTF8Offset(buf *editor.Buffer, off int) int {
 	return start + pos
 }
 
-// ScrollToLine scrolls line to the top of the editor viewport and refreshes
-// editor state so SetTextInput caret coordinates stay synchronized.
 func (c *EditorController) ScrollToLine(line int) {
 	if c == nil || c.state == nil {
 		return
@@ -150,7 +142,6 @@ func (c *EditorController) ScrollToLine(line int) {
 	c.state.Refresh()
 }
 
-// Refresh flushes pending editor layout/reactive state.
 func (c *EditorController) Refresh() {
 	if c == nil || c.state == nil {
 		return

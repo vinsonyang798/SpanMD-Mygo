@@ -357,20 +357,20 @@ func launchGUI(opts cliOptions) error {
 			return
 		}
 		if trimmed == uiapp.ActionEditorSave {
-			path, content, ending, ok := model.PrepareSave()
+			tx, ok := model.PrepareSave()
 			if !ok {
 				return
 			}
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				writeErr := workspaceFS.WriteDocument(ctx, path, content, ending)
+				writeErr := workspaceFS.WriteDocument(ctx, tx.Path, tx.Content, tx.Ending)
 				if w := winPtr.Load(); w != nil {
 					w.Update(func() {
-						model.CompleteSave(path, writeErr)
+						tx.Complete(writeErr)
 					})
 				} else {
-					model.CompleteSave(path, writeErr)
+					tx.Complete(writeErr)
 				}
 			}()
 			return
@@ -380,7 +380,6 @@ func launchGUI(opts cliOptions) error {
 				model.RecordError("cannot paste in Read mode; switch to Source, Split, or LivePreview")
 				return
 			}
-			// GTK4 GdkClipboard reads must run on the UI main thread; SavePastedImage runs asynchronously off-thread.
 			payload, clipErr := uiapp.ReadClipboardPayload(model.ClipboardProvider())
 			if clipErr != nil {
 				model.RecordError(clipErr.Error())
@@ -461,27 +460,25 @@ func launchGUI(opts cliOptions) error {
 		}
 		if trimmed == uiapp.ActionEditorSave {
 			var (
-				path    string
-				content string
-				ending  spanfs.LineEnding
-				ok      bool
+				tx *uiapp.SaveTx
+				ok bool
 			)
 			mygo.RunOnMain(func() {
-				path, content, ending, ok = model.PrepareSave()
+				tx, ok = model.PrepareSave()
 			})
 			if !ok {
 				return map[string]any{"dispatched": trimmed, "saved": false}, nil
 			}
-			writeErr := workspaceFS.WriteDocument(ctx, path, content, ending)
+			writeErr := workspaceFS.WriteDocument(ctx, tx.Path, tx.Content, tx.Ending)
 			var dirty bool
 			mygo.RunOnMain(func() {
-				model.CompleteSave(path, writeErr)
+				tx.Complete(writeErr)
 				dirty = reg.Snapshot().Dirty
 			})
 			if writeErr != nil {
 				return nil, writeErr
 			}
-			return map[string]any{"dispatched": trimmed, "saved": true, "path": path, "dirty": dirty}, nil
+			return map[string]any{"dispatched": trimmed, "saved": true, "path": tx.Path, "dirty": dirty}, nil
 		}
 		if trimmed == uiapp.ActionEditorPaste {
 			var (

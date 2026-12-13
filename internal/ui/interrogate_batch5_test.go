@@ -29,7 +29,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 	})
 	defer timer.Stop()
 
-	// 1. Native File menu MUST contain Open File... bound to CmdOrCtrl+O / file.open_dialog.
 	var menuDispatched []string
 	menu := BuildAppMenu(func(action string) {
 		menuDispatched = append(menuDispatched, action)
@@ -49,7 +48,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 		t.Fatalf("unexpected menu click dispatch log: %v", menuDispatched)
 	}
 
-	// 2. Ctrl+O root shortcut + ActionEditorCut / Ctrl+X wiring.
 	svc, err := render.NewEngineService()
 	if err != nil {
 		t.Fatalf("NewEngineService: %v", err)
@@ -87,7 +85,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Read mode: Ctrl+O dispatches ActionFileOpenDialog and invokes OpenFileDialogFunc; editor.cut is rejected without Dirty.
 	var seenDefaultDir string
 	model.SetOpenFileDialogFunc(func(_ context.Context, defaultDir string) (string, error) {
 		seenDefaultDir = defaultDir
@@ -110,7 +107,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 			tmp, seenDefaultDir, model.DocPathSig.Peek())
 	}
 
-	// Cancel returns opened=false without error and preserves active docB.
 	model.SetOpenFileDialogFunc(func(_ context.Context, _ string) (string, error) {
 		return "", nil
 	})
@@ -125,7 +121,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 		t.Fatalf("cancel altered active document: %q", model.DocPathSig.Peek())
 	}
 
-	// Dialog error records ErrorSig cleanly.
 	model.SetOpenFileDialogFunc(func(_ context.Context, _ string) (string, error) {
 		return "", fmt.Errorf("dialog aborted")
 	})
@@ -133,7 +128,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 		t.Fatalf("expected dialog error recorded in ErrorSig, err=%v errSig=%q", err, model.ErrorSig.Peek())
 	}
 
-	// Return to docA for ActionEditorCut checks.
 	if err := model.OpenPath(ctx, docA); err != nil {
 		t.Fatalf("OpenPath a.md: %v", err)
 	}
@@ -142,7 +136,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 		t.Fatalf("expected Read mode to reject %q", ActionEditorCut)
 	}
 
-	// Source mode: ActionEditorCut cuts selection to clipboard, marks dirty, supports Undo and Ctrl+X/Ctrl+V.
 	model.SetMode(doc.ModeSource)
 	tt.Frame()
 
@@ -170,7 +163,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 		t.Fatalf("expected Dirty=true and CanUndo=true after cut: %+v", reg.Snapshot())
 	}
 
-	// Paste cut text back via ActionEditorPaste, then verify Ctrl+X keybinding.
 	if _, err := model.Dispatch(ctx, ActionEditorPaste); err != nil {
 		t.Fatalf("ActionEditorPaste after cut: %v", err)
 	}
@@ -190,7 +182,6 @@ func TestBatch5_PR08_1_OpenDialogMenuShortcutAndEditorCut(t *testing.T) {
 		t.Fatalf("clipboard after Ctrl+X = %q (err=%v), want %q", string(gotClip), clipErr, "beta")
 	}
 
-	// Undo restores prior text; empty selection cut is a safe no-op.
 	if !model.Undo() {
 		t.Fatalf("expected Undo() to restore Ctrl+X cut")
 	}
@@ -223,7 +214,6 @@ func TestBatch5_PR08_3_SelectAndRefreshAlignsUTF8Boundaries(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// 1. Mid-rune CJK offsets (1, 4): "中" is bytes [0..3), "文" is [3..6).
 	ctrl.SelectAndRefresh(1, 4)
 	tt.Frame()
 	sel := ctrl.Selection()
@@ -241,11 +231,10 @@ func TestBatch5_PR08_3_SelectAndRefreshAlignsUTF8Boundaries(t *testing.T) {
 		t.Fatalf("buffer corrupted into invalid UTF-8 after insert: %x", []byte(buf.String()))
 	}
 
-	// 2. 4-byte emoji mid-rune + reversed bounds.
 	buf2 := editor.NewBuffer("中文测试🚀abc")
 	st2 := &editor.State{Buffer: buf2, LineHeight: 1.5}
 	ctrl2 := NewEditorController(st2)
-	ctrl2.SelectAndRefresh(15, 13) // "🚀" occupies bytes [12..16)
+	ctrl2.SelectAndRefresh(15, 13)
 	sel2 := ctrl2.Selection()
 	if sel2.Anchor != 12 || sel2.Head != 12 {
 		t.Fatalf("reversed emoji mid-byte SelectAndRefresh(15, 13) = %+v, want {12, 12}", sel2)
@@ -255,7 +244,6 @@ func TestBatch5_PR08_3_SelectAndRefreshAlignsUTF8Boundaries(t *testing.T) {
 		t.Fatalf("buffer corrupted into invalid UTF-8 after emoji insert: %x", []byte(buf2.String()))
 	}
 
-	// 3. Out-of-bounds negative / overflow clamping.
 	ctrl2.SelectAndRefresh(-5, 9999)
 	sel3 := ctrl2.Selection()
 	if sel3.Start() != 0 || sel3.End() != buf2.Len() {
@@ -364,7 +352,6 @@ func TestBatch5_PR09_1_ReadModeSearchScrollsPreview(t *testing.T) {
 					tc.name, yTail, snap.ScrollOffsetY)
 			}
 
-			// SearchNext / SearchPrev across top and bottom matches must update preview scroll accordingly.
 			model.UpdateSearchQuery("NEEDLE_BOTH")
 			tt.Frame()
 			tt.Frame()
@@ -518,12 +505,10 @@ func TestBatch5_PR09_3_WatchCoordinatorWatchesExternalFileOutsideWorkspaceRoot(t
 	defer tt.Close()
 	tt.Frame()
 
-	// Allow watcher initialization to settle before external modifications.
 	time.Sleep(150 * time.Millisecond)
 	drainMain()
 	tt.Frame()
 
-	// 1. Clean external file outside workspaceRoot MUST hot-reload on disk change.
 	if err := os.WriteFile(otherPath, []byte("# External Reloaded\n\nline two\n"), 0o644); err != nil {
 		t.Fatalf("external overwrite other.md: %v", err)
 	}
@@ -544,7 +529,6 @@ func TestBatch5_PR09_3_WatchCoordinatorWatchesExternalFileOutsideWorkspaceRoot(t
 		t.Fatalf("expected clean reloaded external session, sess=%+v", sess)
 	}
 
-	// 2. Dirty external file MUST surface unsaved conflict warning without losing local edit.
 	model.SetMode(doc.ModeSource)
 	sess := model.ActiveSession()
 	if sess == nil || !sess.ApplyEdit(len(sess.SerializedString()), len(sess.SerializedString()), "local unsaved edit\n") {
@@ -573,7 +557,6 @@ func TestBatch5_PR09_3_WatchCoordinatorWatchesExternalFileOutsideWorkspaceRoot(t
 		t.Fatalf("dirty local edit lost after external write: %q", sess.SerializedString())
 	}
 
-	// 3. Open folder rootA must STILL watch directory changes (sidebar tree refresh).
 	if err := os.WriteFile(filepath.Join(rootA, "added.md"), []byte("# Added\n"), 0o644); err != nil {
 		t.Fatalf("write rootA/added.md: %v", err)
 	}
@@ -633,7 +616,6 @@ func TestBatch5_PR09_4_CloseSearchRestoresEditorFocus(t *testing.T) {
 			defer tt.Close()
 			tt.Frame()
 
-			// Open Search -> type query -> press Esc to close SearchBar -> type into document.
 			tt.Key(ui.Cmd, ui.KeyF)
 			tt.Frame()
 			if !model.SearchOpenSig.Peek() {
@@ -656,7 +638,6 @@ func TestBatch5_PR09_4_CloseSearchRestoresEditorFocus(t *testing.T) {
 		})
 	}
 
-	// Read mode: Ctrl+F -> Esc returns focus to root so global Ctrl+2 shortcut works.
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
 	defer model.StopWatching()
@@ -736,7 +717,6 @@ func TestBatch5_PR09_5_CloseInactiveTabPreservesActiveScroll(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Scroll active tab b.md down to y=300.
 	model.ReadScroll.ScrollTo(0, 300)
 	tt.Frame()
 	yBefore := model.ReadScroll.Y()
@@ -744,7 +724,6 @@ func TestBatch5_PR09_5_CloseInactiveTabPreservesActiveScroll(t *testing.T) {
 		t.Fatalf("expected active scroll >= 200 before closing inactive tab, got %.2f", yBefore)
 	}
 
-	// Closing inactive tab a.md (index 0) MUST preserve active tab b.md scroll.
 	if !model.CloseTabIndex(0) {
 		t.Fatalf("CloseTabIndex(0) returned false")
 	}
@@ -757,7 +736,6 @@ func TestBatch5_PR09_5_CloseInactiveTabPreservesActiveScroll(t *testing.T) {
 		t.Fatalf("closing inactive tab disturbed active ReadScroll.Y: before=%.2f after=%.2f", yBefore, yAfter)
 	}
 
-	// Opening c.md, scrolling down, and closing the ACTIVE tab c.md MUST reset scroll to 0.
 	if err := model.OpenPath(ctx, pathC); err != nil {
 		t.Fatalf("OpenPath c.md: %v", err)
 	}

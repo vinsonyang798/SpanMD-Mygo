@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// BuildOpenPathBar mounts the inline file-path fallback bar under file.open_path.bar,
-// shown when the native OS file picker is unavailable or fails.
 func BuildOpenPathBar(m *WorkspaceModel, dispatch func(string)) {
 	if m == nil || m.OpenPathOpenSig == nil {
 		return

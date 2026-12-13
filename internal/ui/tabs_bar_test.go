@@ -87,7 +87,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		}
 	}
 
-	// Dirty indicator on second.md, preserved across path-dedup re-open.
 	model.mu.Lock()
 	secondSess := model.tabs.sessions[secondNorm]
 	if secondSess == nil || !secondSess.ApplyEdit(0, 0, "edited ") {
@@ -103,7 +102,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("expected dirty indicator second.md*, got texts=%v", tt.Texts())
 	}
 
-	// Re-opening via relative "./second.md" and symlink must deduplicate to the existing tab.
 	dotSecond := filepath.Join(tmp, ".", "second.md")
 	if err := model.OpenPath(ctx, dotSecond); err != nil {
 		t.Fatalf("OpenPath(./second.md): %v", err)
@@ -126,7 +124,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("dedup open lost dirty/undo state: snap=%+v texts=%v", reg.Snapshot(), tt.Texts())
 	}
 
-	// Click tab button to switch to first.md.
 	if err := tt.Click("first.md"); err != nil {
 		t.Fatalf("Click first.md tab: %v", err)
 	}
@@ -135,7 +132,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("click first.md active = %q, want %q", got, firstNorm)
 	}
 
-	// Ctrl+Tab cycles forward with wrap-around.
 	tt.Key(ui.Ctrl, ui.KeyTab)
 	tt.Frame()
 	if got := model.DocPathSig.Peek(); got != secondNorm {
@@ -152,7 +148,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("Ctrl+Tab wrap active = %q, want %q", got, firstNorm)
 	}
 
-	// Ctrl+Shift+Tab cycles backward with wrap-around.
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
 	tt.Frame()
 	if got := model.DocPathSig.Peek(); got != thirdNorm {
@@ -164,7 +159,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("Ctrl+Shift+Tab #2 active = %q, want %q", got, secondNorm)
 	}
 
-	// Ctrl+W closes active middle tab (second.md) -> right neighbor fallback (third.md).
 	tt.Key(ui.Cmd, ui.KeyW)
 	tt.Frame()
 	if got := reg.Snapshot().OpenTabs; !slices.Equal(got, []string{firstNorm, thirdNorm}) {
@@ -177,7 +171,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("closed second.md still visible in %v", tt.Texts())
 	}
 
-	// Close button on trailing tab (third.md) -> left neighbor fallback (first.md).
 	if err := tt.Click("Close tab third.md"); err != nil {
 		t.Fatalf("Click Close tab third.md: %v", err)
 	}
@@ -189,7 +182,6 @@ func TestTabsBarDedupDirtySwitchAndClose(t *testing.T) {
 		t.Fatalf("close trailing tab neighbor fallback = %q, want %q", got, firstNorm)
 	}
 
-	// Closing last open tab resets cleanly to Welcome.md.
 	if err := tt.Click("Close tab first.md"); err != nil {
 		t.Fatalf("Click Close tab first.md: %v", err)
 	}

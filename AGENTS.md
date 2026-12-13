@@ -14,7 +14,7 @@ All agents working in this repository MUST read [`docs/spec/SPEC-MYGO.md`](docs/
 | [`docs/research/mygo-pure-go-spike-report.md`](docs/research/mygo-pure-go-spike-report.md) | **Empirical Spike 1–6 Report & `ADR-2026-12-10`** (benchmark, RSS, cross-compile & screenshot evidence) |
 | [`archive/rust-gpui/`](archive/rust-gpui/README.md) | **Read-Only Rust + GPUI (`M1–M3`) Golden Oracle** (42/42 tests, original `SPEC.md`, scripts, `.agents/skills/spanmd`) |
 
-Planned Go repository layout at root (once Phase G1 begins):
+Go repository layout at root:
 
 ```text
 SpanMD-Mygo/

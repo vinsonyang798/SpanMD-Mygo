@@ -49,14 +49,12 @@ func isGoMathGoColor(name string) bool {
 	}
 }
 
-// parseColorSpecToHex resolves #hex, [HTML], [RGB] (0-255), and [rgb] (0-1) specifications.
-// Exact uppercase "RGB" is checked before case-insensitive "rgb".
 func parseColorSpecToHex(model, spec string) (string, bool) {
 	s := strings.TrimSpace(spec)
-	if model == "" {
+	switch {
+	case model == "":
 		return normalizeHexColor(s)
-	}
-	if model == "RGB" {
+	case model == "RGB":
 		parts := strings.Split(s, ",")
 		if len(parts) != 3 {
 			return "", false
@@ -70,15 +68,12 @@ func parseColorSpecToHex(model, spec string) (string, bool) {
 			vals[i] = v
 		}
 		return fmt.Sprintf("#%02x%02x%02x", vals[0], vals[1], vals[2]), true
-	}
-
-	switch strings.ToLower(model) {
-	case "html":
+	case strings.EqualFold(model, "html"):
 		if !strings.HasPrefix(s, "#") {
 			s = "#" + s
 		}
 		return normalizeHexColor(s)
-	case "rgb":
+	case model == "rgb":
 		parts := strings.Split(s, ",")
 		if len(parts) != 3 {
 			return "", false

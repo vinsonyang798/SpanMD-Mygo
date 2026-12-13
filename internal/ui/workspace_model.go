@@ -25,10 +25,8 @@ import (
 	"spanmd/internal/render"
 )
 
-// WelcomeFileName is displayed in the title bar when no disk file is open.
 const WelcomeFileName = "Welcome.md"
 
-// WelcomeMarkdown provides built-in M1 parity demonstration content when launched with no arguments.
 const WelcomeMarkdown = `# Welcome to SpanMD
 
 SpanMD is a pure Go (` + "`CGO_ENABLED=0`" + `) + MyGo 1.0 native GPU Markdown viewer and editor.
@@ -50,7 +48,6 @@ flowchart LR
 ` + "```" + `
 `
 
-// TabItem is the view-model entry rendered in the workspace tab bar.
 type TabItem struct {
 	Path   string
 	Title  string
@@ -58,7 +55,6 @@ type TabItem struct {
 	Dirty  bool
 }
 
-// SidebarRow is a flattened directory or file row rendered in the workspace sidebar.
 type SidebarRow struct {
 	Path     string
 	Name     string
@@ -67,7 +63,6 @@ type SidebarRow struct {
 	Expanded bool
 }
 
-// ReadScrollTarget identifies a virtualized Read-mode outline jump without polluting PreviewSyncBlock.
 type ReadScrollTarget struct {
 	Seq   uint64
 	Block int
@@ -87,7 +82,7 @@ type watchSlot struct {
 type inFlightSave struct {
 	sess    *doc.DocumentSession
 	version uint64
-	ending  string
+	ending  doc.LineEnding
 	content string
 }
 
@@ -145,25 +140,23 @@ func FormatWindowTitle(filePath string, dirty bool, mode doc.EditorMode) string 
 	return fmt.Sprintf("%s%s [%s] - SpanMD", name, star, mode.String())
 }
 
-// WorkspaceModel owns open workspace state, reactive UI signals, DocumentSession tabs,
-// EditorController, RenderBridge, WatchCoordinator, and automation.Registry synchronization.
 type WorkspaceModel struct {
 	fs       spanfs.WorkspaceFs
 	engine   render.RenderEngine
 	registry *automation.Registry
 
-	Theme               SpanMDTheme
-	Bridge              *RenderBridge
-	Controller          *EditorController
-	ContentSig          *ui.Signal[string]
-	ModeSig             *ui.Signal[doc.EditorMode]
-	TitleSig            *ui.Signal[string]
-	StatusSig           *ui.Signal[string]
-	DocPathSig          *ui.Signal[string]
-	ErrorSig            *ui.Signal[string]
-	FrameTickSig        *ui.Signal[uint64]
-	SidebarOpenSig      *ui.Signal[bool]
-	OutlineOpenSig      *ui.Signal[bool]
+	Theme                SpanMDTheme
+	Bridge               *RenderBridge
+	Controller           *EditorController
+	ContentSig           *ui.Signal[string]
+	ModeSig              *ui.Signal[doc.EditorMode]
+	TitleSig             *ui.Signal[string]
+	StatusSig            *ui.Signal[string]
+	DocPathSig           *ui.Signal[string]
+	ErrorSig             *ui.Signal[string]
+	FrameTickSig         *ui.Signal[uint64]
+	SidebarOpenSig       *ui.Signal[bool]
+	OutlineOpenSig       *ui.Signal[bool]
 	SearchOpenSig        *ui.Signal[bool]
 	SearchQuerySig       *ui.Signal[string]
 	SearchCountSig       *ui.Signal[string]
@@ -173,17 +166,17 @@ type WorkspaceModel struct {
 	OpenPathFocusTickSig *ui.Signal[uint64]
 	TableSourceToggleSig *ui.Signal[uint64]
 	TreeSig              *ui.Signal[[]SidebarRow]
-	OutlineSig          *ui.Signal[[]doc.HeadingItem]
-	ActiveHeadingIdxSig *ui.Signal[int]
-	TabsSig             *ui.Signal[[]TabItem]
-	WorkspaceRootSig    *ui.Signal[string]
-	AssetRevSig         *ui.Signal[uint64]
-	ActiveBlockSig      *ui.Signal[int]
-	PreviewSyncBlockSig *ui.Signal[int]
-	ReadScrollTargetSig *ui.Signal[ReadScrollTarget]
-	LargeDocSig         *ui.Signal[bool]
-	IMEMarkedTextSig    *ui.Signal[string]
-	ReadScroll          *ui.ScrollState
+	OutlineSig           *ui.Signal[[]doc.HeadingItem]
+	ActiveHeadingIdxSig  *ui.Signal[int]
+	TabsSig              *ui.Signal[[]TabItem]
+	WorkspaceRootSig     *ui.Signal[string]
+	AssetRevSig          *ui.Signal[uint64]
+	ActiveBlockSig       *ui.Signal[int]
+	PreviewSyncBlockSig  *ui.Signal[int]
+	ReadScrollTargetSig  *ui.Signal[ReadScrollTarget]
+	LargeDocSig          *ui.Signal[bool]
+	IMEMarkedTextSig     *ui.Signal[string]
+	ReadScroll           *ui.ScrollState
 
 	mu               sync.Mutex
 	tabs             tabBook
@@ -195,10 +188,10 @@ type WorkspaceModel struct {
 	cursorSel        editor.Selection
 	activeBlockIdx   *int
 	previewSyncBlock *int
-	readScrollSeq   uint64
-	outlineJumpSeq  atomic.Uint64
-	jumpPinnedBlock int
-	imeMarkedText   *string
+	readScrollSeq    uint64
+	outlineJumpSeq   atomic.Uint64
+	jumpPinnedBlock  int
+	imeMarkedText    *string
 	savingPaths      map[string]int
 	inFlightSaves    map[string][]inFlightSave
 	lastSavedDisk    map[string]savedDiskRecord
@@ -219,7 +212,7 @@ type WorkspaceModel struct {
 
 	cachedContentSess      *doc.DocumentSession
 	cachedContentVer       uint64
-	cachedContentEnding    string
+	cachedContentEnding    doc.LineEnding
 	cachedContentEndingRev uint64
 	cachedContentStr       string
 
@@ -229,7 +222,6 @@ type WorkspaceModel struct {
 	cachedBlocks     []previewBlockItem
 }
 
-// PreviewBlockItems returns block slices for virtualized Read/Split lists, memoized by session and AST version.
 func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent string) []previewBlockItem {
 	if sess == nil {
 		return nil
@@ -256,7 +248,6 @@ func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent
 	return items
 }
 
-// NewWorkspaceModel constructs a WorkspaceModel initialized with Welcome.md in Read mode.
 func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngine, reg *automation.Registry) *WorkspaceModel {
 	if reg == nil {
 		reg = automation.NewRegistry()
@@ -267,21 +258,21 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 	ctrl := NewEditorController(sess.State)
 
 	m := &WorkspaceModel{
-		fs:                  workspaceFS,
-		engine:              engine,
-		registry:            reg,
-		Theme:               theme,
-		Bridge:              bridge,
-		Controller:          ctrl,
-		ContentSig:          ui.NewSignal(WelcomeMarkdown),
-		ModeSig:             ui.NewSignal(doc.ModeRead),
-		TitleSig:            ui.NewSignal(FormatWindowTitle(WelcomeFileName, false, doc.ModeRead)),
-		StatusSig:           ui.NewSignal(""),
-		DocPathSig:          ui.NewSignal(WelcomeFileName),
-		ErrorSig:            ui.NewSignal(""),
-		FrameTickSig:        ui.NewSignal[uint64](0),
-		SidebarOpenSig:      ui.NewSignal(true),
-		OutlineOpenSig:      ui.NewSignal(true),
+		fs:                   workspaceFS,
+		engine:               engine,
+		registry:             reg,
+		Theme:                theme,
+		Bridge:               bridge,
+		Controller:           ctrl,
+		ContentSig:           ui.NewSignal(WelcomeMarkdown),
+		ModeSig:              ui.NewSignal(doc.ModeRead),
+		TitleSig:             ui.NewSignal(FormatWindowTitle(WelcomeFileName, false, doc.ModeRead)),
+		StatusSig:            ui.NewSignal(""),
+		DocPathSig:           ui.NewSignal(WelcomeFileName),
+		ErrorSig:             ui.NewSignal(""),
+		FrameTickSig:         ui.NewSignal[uint64](0),
+		SidebarOpenSig:       ui.NewSignal(true),
+		OutlineOpenSig:       ui.NewSignal(true),
 		SearchOpenSig:        ui.NewSignal(false),
 		SearchQuerySig:       ui.NewSignal(""),
 		SearchCountSig:       ui.NewSignal(""),
@@ -290,23 +281,23 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		OpenPathValueSig:     ui.NewSignal(""),
 		OpenPathFocusTickSig: ui.NewSignal[uint64](0),
 		TableSourceToggleSig: ui.NewSignal[uint64](0),
-		TreeSig:             ui.NewSignalFunc[[]SidebarRow](nil, slices.Equal),
-		OutlineSig:          ui.NewSignalFunc[[]doc.HeadingItem](nil, slices.Equal),
-		ActiveHeadingIdxSig: ui.NewSignal(-1),
-		TabsSig:             ui.NewSignalFunc[[]TabItem](nil, slices.Equal),
-		WorkspaceRootSig:    ui.NewSignal(""),
-		AssetRevSig:         ui.NewSignal[uint64](0),
-		ActiveBlockSig:      ui.NewSignal(-1),
-		PreviewSyncBlockSig: ui.NewSignal(-1),
-		ReadScrollTargetSig: ui.NewSignal(ReadScrollTarget{Block: -1}),
-		LargeDocSig:         ui.NewSignal(false),
-		IMEMarkedTextSig:    ui.NewSignal(""),
-		ReadScroll:          ui.NewScrollState(),
-		savingPaths:         make(map[string]int),
-		inFlightSaves:       make(map[string][]inFlightSave),
-		lastSavedDisk:       make(map[string]savedDiskRecord),
-		projector:           doc.NewLivePreviewProjector(),
-		jumpPinnedBlock:     -1,
+		TreeSig:              ui.NewSignalFunc[[]SidebarRow](nil, slices.Equal),
+		OutlineSig:           ui.NewSignalFunc[[]doc.HeadingItem](nil, slices.Equal),
+		ActiveHeadingIdxSig:  ui.NewSignal(-1),
+		TabsSig:              ui.NewSignalFunc[[]TabItem](nil, slices.Equal),
+		WorkspaceRootSig:     ui.NewSignal(""),
+		AssetRevSig:          ui.NewSignal[uint64](0),
+		ActiveBlockSig:       ui.NewSignal(-1),
+		PreviewSyncBlockSig:  ui.NewSignal(-1),
+		ReadScrollTargetSig:  ui.NewSignal(ReadScrollTarget{Block: -1}),
+		LargeDocSig:          ui.NewSignal(false),
+		IMEMarkedTextSig:     ui.NewSignal(""),
+		ReadScroll:           ui.NewScrollState(),
+		savingPaths:          make(map[string]int),
+		inFlightSaves:        make(map[string][]inFlightSave),
+		lastSavedDisk:        make(map[string]savedDiskRecord),
+		projector:            doc.NewLivePreviewProjector(),
+		jumpPinnedBlock:      -1,
 		tabs: tabBook{
 			order:    []string{WelcomeFileName},
 			sessions: map[string]*doc.DocumentSession{WelcomeFileName: sess},
@@ -334,35 +325,30 @@ func (m *WorkspaceModel) activeSessionLocked() *doc.DocumentSession {
 	return m.tabs.sessions[m.tabs.active]
 }
 
-// SetTitleCallback registers a callback invoked whenever window_title changes.
 func (m *WorkspaceModel) SetTitleCallback(fn func(string)) {
 	m.mu.Lock()
 	m.titleFn = fn
 	m.mu.Unlock()
 }
 
-// SetRepaintCallback registers a callback invoked on window.force_repaint.
 func (m *WorkspaceModel) SetRepaintCallback(fn func()) {
 	m.mu.Lock()
 	m.repaintFn = fn
 	m.mu.Unlock()
 }
 
-// SetQuitCallback registers a callback invoked on app.quit.
 func (m *WorkspaceModel) SetQuitCallback(fn func()) {
 	m.mu.Lock()
 	m.quitFn = fn
 	m.mu.Unlock()
 }
 
-// SetFocusRootCallback registers a callback invoked when returning focus to the root view (e.g. CloseSearch).
 func (m *WorkspaceModel) SetFocusRootCallback(fn func()) {
 	m.mu.Lock()
 	m.focusRootFn = fn
 	m.mu.Unlock()
 }
 
-// SetFocusEditorCallback registers a callback returning focus to the active mounted editor view.
 func (m *WorkspaceModel) SetFocusEditorCallback(fn func() bool) uint64 {
 	m.mu.Lock()
 	m.focusEditorToken++
@@ -372,7 +358,6 @@ func (m *WorkspaceModel) SetFocusEditorCallback(fn func() bool) uint64 {
 	return tok
 }
 
-// ClearFocusEditorCallback removes the active editor focus callback if token still matches the owner.
 func (m *WorkspaceModel) ClearFocusEditorCallback(token uint64) {
 	m.mu.Lock()
 	if m.focusEditorToken == token {
@@ -381,21 +366,18 @@ func (m *WorkspaceModel) ClearFocusEditorCallback(token uint64) {
 	m.mu.Unlock()
 }
 
-// SetOpenFileDialogFunc registers the native or mock file-picker callback used by ActionFileOpenDialog.
 func (m *WorkspaceModel) SetOpenFileDialogFunc(fn OpenFileDialogFunc) {
 	m.mu.Lock()
 	m.openDialogFn = fn
 	m.mu.Unlock()
 }
 
-// OpenFileDialogFunc returns the registered file-picker callback, if any.
 func (m *WorkspaceModel) OpenFileDialogFunc() OpenFileDialogFunc {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.openDialogFn
 }
 
-// DefaultOpenDir returns a sensible initial directory for Open File dialogs.
 func (m *WorkspaceModel) DefaultOpenDir() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -456,7 +438,6 @@ func (m *WorkspaceModel) OpenPathFallback(defaultDir, reason string) {
 	}
 }
 
-// UpdateOpenPathValue stores val from either direct model calls or OpenPathBar input edits.
 func (m *WorkspaceModel) UpdateOpenPathValue(val string) {
 	m.mu.Lock()
 	changed := m.chrome.openPathValue != val
@@ -470,7 +451,6 @@ func (m *WorkspaceModel) UpdateOpenPathValue(val string) {
 	}
 }
 
-// CloseOpenPathBar hides the inline path input bar and restores keyboard focus to the active pane.
 func (m *WorkspaceModel) CloseOpenPathBar() bool {
 	m.mu.Lock()
 	if !m.chrome.openPathOpen {
@@ -562,21 +542,18 @@ func (m *WorkspaceModel) OpenFromDialog(ctx context.Context) (activeFile string,
 	return m.DocPathSig.Peek(), true, nil
 }
 
-// SetMainThreadRunner registers the UI main-thread scheduler (e.g. mygo.RunOnMain) used by WatchCoordinator.
 func (m *WorkspaceModel) SetMainThreadRunner(fn func(func())) {
 	m.mu.Lock()
 	m.runOnMainFn = fn
 	m.mu.Unlock()
 }
 
-// SetClipboardProvider configures the clipboard source used by editor.paste.
 func (m *WorkspaceModel) SetClipboardProvider(p ClipboardProvider) {
 	m.mu.Lock()
 	m.clipboard = p
 	m.mu.Unlock()
 }
 
-// SetFallbackClipboardProvider configures a clipboard source only when none is already set.
 func (m *WorkspaceModel) SetFallbackClipboardProvider(p ClipboardProvider) {
 	m.mu.Lock()
 	if m.clipboard == nil {
@@ -585,19 +562,16 @@ func (m *WorkspaceModel) SetFallbackClipboardProvider(p ClipboardProvider) {
 	m.mu.Unlock()
 }
 
-// ClipboardProvider returns the configured clipboard source, if any.
 func (m *WorkspaceModel) ClipboardProvider() ClipboardProvider {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.clipboard
 }
 
-// SetMarkdownView stores the mounted markdown.ViewElement for anchor scrolling from outline jumps.
 func (m *WorkspaceModel) SetMarkdownView(v *markdown.ViewElement) {
 	m.markdownView.Store(v)
 }
 
-// SetScrollOffsetY updates the tracked vertical scroll offset without touching UI signals.
 func (m *WorkspaceModel) SetScrollOffsetY(y float32) {
 	m.mu.Lock()
 	if m.scrollOffsetY == y {
@@ -609,14 +583,12 @@ func (m *WorkspaceModel) SetScrollOffsetY(y float32) {
 	m.mu.Unlock()
 }
 
-// WorkspaceRoot returns the current workspace directory path, if any.
 func (m *WorkspaceModel) WorkspaceRoot() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.chrome.workspaceRoot
 }
 
-// WindowTitle returns the formatted current window title.
 func (m *WorkspaceModel) WindowTitle() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -627,7 +599,6 @@ func (m *WorkspaceModel) WindowTitle() string {
 	return FormatWindowTitle(sess.FilePath, sess.Dirty, sess.Mode)
 }
 
-// Mode returns the current EditorMode.
 func (m *WorkspaceModel) Mode() doc.EditorMode {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -775,7 +746,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	}
 	sess := doc.NewDocumentSession(path, loaded.RawContent, mode)
 	if loaded.Ending != "" {
-		sess.LineEnding = string(loaded.Ending)
+		sess.LineEnding = docLineEndingFromFS(loaded.Ending)
 	}
 	if len(m.tabs.order) == 1 && m.tabs.order[0] == WelcomeFileName {
 		if ws := m.tabs.sessions[WelcomeFileName]; ws != nil && !ws.Dirty && path != WelcomeFileName {
@@ -826,7 +797,6 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	m.syncWatchTarget()
 }
 
-// OpenPath loads rawPath via WorkspaceFs (or switches to it if already open) and activates it.
 func (m *WorkspaceModel) OpenPath(ctx context.Context, rawPath string) error {
 	if m.fs != nil {
 		norm := m.fs.NormalizePath(ctx, rawPath)
@@ -907,8 +877,6 @@ func (m *WorkspaceModel) PrepareReload(ctx context.Context) (LoadedDocument, boo
 	return loaded, false, nil
 }
 
-// ApplyReload applies externally loaded disk content onto the matching session via EditRemote,
-// aborting safely if concurrent local edits happened while disk read was in flight.
 func (m *WorkspaceModel) ApplyReload(loaded LoadedDocument) {
 	_ = m.ApplyReloadChecked(loaded)
 }
@@ -945,7 +913,7 @@ func (m *WorkspaceModel) ApplyReloadChecked(loaded LoadedDocument) error {
 		} else {
 			sess.ApplyExternalReload(loaded.RawContent, true)
 			if loaded.Ending != "" {
-				sess.LineEnding = string(loaded.Ending)
+				sess.LineEnding = docLineEndingFromFS(loaded.Ending)
 			}
 			if m.lastSavedDisk == nil {
 				m.lastSavedDisk = make(map[string]savedDiskRecord)
@@ -971,7 +939,6 @@ func (m *WorkspaceModel) ApplyReloadChecked(loaded LoadedDocument) error {
 	return abortErr
 }
 
-// ReloadCurrent reloads the active disk document via EditRemote when unmodified.
 func (m *WorkspaceModel) ReloadCurrent(ctx context.Context) error {
 	loaded, _, err := m.PrepareReload(ctx)
 	if err != nil {
@@ -981,7 +948,6 @@ func (m *WorkspaceModel) ReloadCurrent(ctx context.Context) error {
 	return m.ApplyReloadChecked(loaded)
 }
 
-// NextTab switches to the next open tab, wrapping around.
 func (m *WorkspaceModel) NextTab() string {
 	m.mu.Lock()
 	if len(m.tabs.order) <= 1 {
@@ -1000,7 +966,6 @@ func (m *WorkspaceModel) NextTab() string {
 	return m.DocPathSig.Peek()
 }
 
-// PrevTab switches to the previous open tab, wrapping around.
 func (m *WorkspaceModel) PrevTab() string {
 	m.mu.Lock()
 	if len(m.tabs.order) <= 1 {
@@ -1019,7 +984,6 @@ func (m *WorkspaceModel) PrevTab() string {
 	return m.DocPathSig.Peek()
 }
 
-// SelectTabIndex activates the tab at idx if in range.
 func (m *WorkspaceModel) SelectTabIndex(idx int) bool {
 	m.mu.Lock()
 	if idx < 0 || idx >= len(m.tabs.order) {
@@ -1051,7 +1015,6 @@ func (m *WorkspaceModel) SelectTabIndex(idx int) bool {
 	return true
 }
 
-// CloseTabIndex removes the tab at idx, activating an adjacent tab or resetting to Welcome.md if empty.
 func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 	m.mu.Lock()
 	if idx < 0 || idx >= len(m.tabs.order) {
@@ -1108,7 +1071,6 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 	return true
 }
 
-// CloseActiveTab closes the currently active tab.
 func (m *WorkspaceModel) CloseActiveTab() bool {
 	m.mu.Lock()
 	idx := slices.Index(m.tabs.order, m.tabs.active)
@@ -1146,7 +1108,6 @@ func (m *WorkspaceModel) resolveTabIndex(arg string) (int, bool) {
 	return -1, false
 }
 
-// SetMode switches EditorMode and synchronizes title, status, and automation snapshot.
 func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	needRefresh := false
@@ -1174,7 +1135,6 @@ func (m *WorkspaceModel) SetMode(mode doc.EditorMode) {
 	}
 }
 
-// CycleMode advances mode through Read -> Source -> Split -> LivePreview -> Read.
 func (m *WorkspaceModel) CycleMode() doc.EditorMode {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	needRefresh := false
@@ -1205,7 +1165,6 @@ func (m *WorkspaceModel) CycleMode() doc.EditorMode {
 	return next
 }
 
-// ToggleSplitPane toggles between ModeSplit and the previously active EditorMode (default ModeRead).
 func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	needRefresh := false
@@ -1242,7 +1201,6 @@ func (m *WorkspaceModel) ToggleSplitPane() doc.EditorMode {
 	return next
 }
 
-// ToggleSidebar toggles sidebar visibility.
 func (m *WorkspaceModel) ToggleSidebar() bool {
 	m.mu.Lock()
 	m.chrome.sidebarOpen = !m.chrome.sidebarOpen
@@ -1257,7 +1215,6 @@ func (m *WorkspaceModel) ToggleSidebar() bool {
 	return open
 }
 
-// ToggleOutline toggles outline panel visibility.
 func (m *WorkspaceModel) ToggleOutline() bool {
 	m.mu.Lock()
 	m.chrome.outlineOpen = !m.chrome.outlineOpen
@@ -1272,7 +1229,6 @@ func (m *WorkspaceModel) ToggleOutline() bool {
 	return open
 }
 
-// ToggleDir toggles expansion state of a directory row in the sidebar tree.
 func (m *WorkspaceModel) ToggleDir(path string) {
 	if path == "" {
 		return
@@ -1292,7 +1248,6 @@ func (m *WorkspaceModel) ToggleDir(path string) {
 	m.TreeSig.Set(rows)
 }
 
-// ApplyTree updates the workspace root and directory tree entries and publishes TreeSig.
 func (m *WorkspaceModel) ApplyTree(root string, entries []spanfs.DirEntry) {
 	m.mu.Lock()
 	rows := m.applyTreeLocked(root, entries)
@@ -1312,7 +1267,6 @@ func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry)
 	return flattenTreeRows(entries, m.chrome.collapsedDirs)
 }
 
-// RefreshTree re-lists WorkspaceRoot via WorkspaceFs off the UI lock and applies the updated tree.
 func (m *WorkspaceModel) RefreshTree(ctx context.Context) error {
 	root := m.WorkspaceRoot()
 	if root == "" || m.fs == nil {
@@ -1326,7 +1280,6 @@ func (m *WorkspaceModel) RefreshTree(ctx context.Context) error {
 	return nil
 }
 
-// OpenSearch opens the in-document search bar and bumps SearchFocusTickSig.
 func (m *WorkspaceModel) OpenSearch() {
 	m.mu.Lock()
 	m.chrome.openPathOpen = false
@@ -1341,17 +1294,25 @@ func (m *WorkspaceModel) OpenSearch() {
 	}
 }
 
-// CloseSearch closes the search bar, clears matches, and restores focus to the
-// active editor view in editable modes (falling back to rootFocusFn in Read mode).
-// If SearchBar is already closed while OpenPathBar is open, it dismisses OpenPathBar instead.
+func (m *WorkspaceModel) DismissActiveOverlay() bool {
+	m.mu.Lock()
+	searchOpen := m.chrome.searchOpen
+	openPathOpen := m.chrome.openPathOpen
+	m.mu.Unlock()
+	if searchOpen {
+		m.CloseSearch()
+		return true
+	}
+	if openPathOpen {
+		return m.CloseOpenPathBar()
+	}
+	return false
+}
+
 func (m *WorkspaceModel) CloseSearch() {
 	m.mu.Lock()
 	if !m.chrome.searchOpen {
-		openPathOpen := m.chrome.openPathOpen
 		m.mu.Unlock()
-		if openPathOpen {
-			m.CloseOpenPathBar()
-		}
 		return
 	}
 	m.chrome.searchOpen = false
@@ -1397,7 +1358,6 @@ func (m *WorkspaceModel) scrollReadPreviewToMatch(match doc.SearchMatch) {
 	m.mu.Unlock()
 }
 
-// UpdateSearchQuery updates the search query and jumps to the first match (idempotent when query unchanged).
 func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	m.mu.Lock()
 	if m.chrome.searchOpen && m.chrome.search.Query == query {
@@ -1435,7 +1395,6 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	}
 }
 
-// SearchNext advances to the next match (wrapping) and selects it via EditorController.
 func (m *WorkspaceModel) SearchNext() {
 	m.mu.Lock()
 	var match doc.SearchMatch
@@ -1461,7 +1420,6 @@ func (m *WorkspaceModel) SearchNext() {
 	}
 }
 
-// SearchPrev steps to the previous match (wrapping) and selects it via EditorController.
 func (m *WorkspaceModel) SearchPrev() {
 	m.mu.Lock()
 	var match doc.SearchMatch
@@ -1499,7 +1457,6 @@ func (m *WorkspaceModel) recomputeSearchLocked(sess *doc.DocumentSession) {
 	m.chrome.search.Update(sess.Buffer.Snapshot(), m.chrome.search.Query, m.chrome.search.CaseSensitive)
 }
 
-// OutlineJump moves the caret and view scroll to outline heading idx.
 func (m *WorkspaceModel) OutlineJump(idx int) error {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -1544,7 +1501,6 @@ func (m *WorkspaceModel) OutlineJump(idx int) error {
 	return nil
 }
 
-// OutlineJumpNext jumps to the next outline heading (wrapping around).
 func (m *WorkspaceModel) OutlineJumpNext() bool {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
@@ -1575,7 +1531,6 @@ func (m *WorkspaceModel) OutlineJumpNext() bool {
 	return m.OutlineJump(next) == nil
 }
 
-// OutlineJumpPrev jumps to the previous outline heading (wrapping around).
 func (m *WorkspaceModel) OutlineJumpPrev() bool {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
@@ -1606,7 +1561,6 @@ func (m *WorkspaceModel) OutlineJumpPrev() bool {
 	return m.OutlineJump(prev) == nil
 }
 
-// StopWatching stops all active filesystem watchers cleanly without holding m.mu.
 func (m *WorkspaceModel) StopWatching() {
 	m.mu.Lock()
 	rootStop, rootCancel := detachWatchSlotLocked(&m.rootWatch)
@@ -1778,7 +1732,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 						}
 						changed := curSess.ApplyExternalReload(raw, true)
 						if ending != "" {
-							curSess.LineEnding = string(ending)
+							curSess.LineEnding = docLineEndingFromFS(ending)
 						}
 						if m.lastSavedDisk == nil {
 							m.lastSavedDisk = make(map[string]savedDiskRecord)
@@ -1851,8 +1805,6 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 				repaintCb := m.repaintFn
 				m.mu.Unlock()
 
-				// Disk .svg image assets live in bridge.images; never wipe bridge.handles
-				// (which retains math/Mermaid *ui.SVG handles sharing mygo e.pictures).
 				if bridge != nil {
 					bridge.ClearImageCache()
 				}
@@ -1894,14 +1846,12 @@ func isWatchedAssetExt(ext string) bool {
 	}
 }
 
-// ActiveSession returns the currently active DocumentSession, if any.
 func (m *WorkspaceModel) ActiveSession() *doc.DocumentSession {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.activeSessionLocked()
 }
 
-// Projector returns the workspace LivePreviewProjector.
 func (m *WorkspaceModel) Projector() doc.LivePreviewProjector {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1911,8 +1861,6 @@ func (m *WorkspaceModel) Projector() doc.LivePreviewProjector {
 	return m.projector
 }
 
-// ConfigureEditorState applies SpanMD theme, typography, wrap, ReadOnly, and
-// OnInput shortcut interception (before editor DefaultBindings) to sess.State.
 func (m *WorkspaceModel) ConfigureEditorState(sess *doc.DocumentSession, dispatch func(string)) {
 	if sess == nil || sess.State == nil {
 		return
@@ -2024,8 +1972,6 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 	return "", false
 }
 
-// ApplyTableCellEdit updates one cell inside the rendered GFM table at tableLine
-// while keeping AST/line endings/alignment delimiter row intact.
 func (m *WorkspaceModel) ApplyTableCellEdit(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2042,7 +1988,6 @@ func (m *WorkspaceModel) ApplyTableCellEdit(tableLine, rowIdx, colIdx int, newRa
 	return ver, caretByte, applied
 }
 
-// AppendTableRowAt appends a blank body row to the GFM table at tableLine.
 func (m *WorkspaceModel) AppendTableRowAt(tableLine int) (uint64, int, bool) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2059,7 +2004,6 @@ func (m *WorkspaceModel) AppendTableRowAt(tableLine int) (uint64, int, bool) {
 	return ver, newRowIdx, applied
 }
 
-// DeleteTrailingEmptyTableRowAt removes an empty trailing body row on double-Enter.
 func (m *WorkspaceModel) DeleteTrailingEmptyTableRowAt(tableLine int) (uint64, int, bool) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2076,7 +2020,6 @@ func (m *WorkspaceModel) DeleteTrailingEmptyTableRowAt(tableLine int) (uint64, i
 	return ver, focusByte, applied
 }
 
-// ExitBelowTableAt returns a safe editor caret offset below the GFM table at tableLine.
 func (m *WorkspaceModel) ExitBelowTableAt(tableLine int) (int, bool) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2095,7 +2038,6 @@ func (m *WorkspaceModel) ExitBelowTableAt(tableLine int) (int, bool) {
 	return focusByte, ok
 }
 
-// LivePreviewRenderHooks builds doc.RenderHooks wired to RenderBridge and WorkspaceModel edits.
 func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx float32) doc.RenderHooks {
 	if tableWidthPx <= 0 {
 		tableWidthPx = doc.DefaultTableWidthPx
@@ -2147,7 +2089,6 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 				return 0, nil
 			}
 			return obj.Width, func(e ui.Element, _ editor.Replacement) {
-				// Invariant I6: obj.Draw paints via p.Image, NEVER ui.Icon/p.Icon.
 				e.Style(style.Width(style.Fill), style.Height(style.Fill)).
 					Draw(func(p *ui.Painter, rect ui.Rect) {
 						obj.Draw(p, rect)
@@ -2157,8 +2098,6 @@ func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx fl
 	}
 }
 
-// SyncFromEditor synchronizes AST, active/sync block indices, reactive signals,
-// automation snapshot, and window title after an editor buffer or cursor change.
 func (m *WorkspaceModel) SyncFromEditor() {
 	m.syncEditorState(true)
 }
@@ -2244,25 +2183,34 @@ func (m *WorkspaceModel) syncEditorState(allowRecomputeSearch bool) {
 	}
 }
 
-// RecordPreviewBlockBounds publishes element bounds into the automation registry.
 func (m *WorkspaceModel) RecordPreviewBlockBounds(recs []automation.ElementRecord) {
 	if m.registry != nil {
 		m.registry.ReplaceBounds(recs)
 	}
 }
 
-// ClearPreviewBlockBounds clears published bounds from the automation registry.
 func (m *WorkspaceModel) ClearPreviewBlockBounds() {
 	if m.registry != nil {
 		m.registry.ReplaceBounds(nil)
 	}
 }
 
-func lineEndingFromString(s string) spanfs.LineEnding {
-	switch strings.ToUpper(strings.TrimSpace(s)) {
-	case "CRLF":
+func docLineEndingFromFS(le spanfs.LineEnding) doc.LineEnding {
+	switch le {
+	case spanfs.LineEndingCRLF:
+		return doc.LineEndingCRLF
+	case spanfs.LineEndingMixed:
+		return doc.LineEndingMixed
+	default:
+		return doc.LineEndingLF
+	}
+}
+
+func fsLineEndingFromDoc(le doc.LineEnding) spanfs.LineEnding {
+	switch le {
+	case doc.LineEndingCRLF:
 		return spanfs.LineEndingCRLF
-	case "MIXED":
+	case doc.LineEndingMixed:
 		return spanfs.LineEndingMixed
 	default:
 		return spanfs.LineEndingLF
@@ -2279,18 +2227,34 @@ func (m *WorkspaceModel) isSavingPath(path string) bool {
 	return m.isSavingPathLocked(path)
 }
 
-// PrepareSave snapshots the active document's serialized bytes and line ending (Invariant I2)
-// and marks the path as in-flight so WatchCoordinator suppresses self-triggered dirty warnings.
-func (m *WorkspaceModel) PrepareSave() (path, content string, ending spanfs.LineEnding, ok bool) {
+type SaveTx struct {
+	model   *WorkspaceModel
+	Path    string
+	Content string
+	Ending  spanfs.LineEnding
+	done    atomic.Bool
+}
+
+func (tx *SaveTx) Complete(writeErr error) {
+	if tx == nil || tx.model == nil {
+		return
+	}
+	if !tx.done.CompareAndSwap(false, true) {
+		return
+	}
+	tx.model.completeSave(tx.Path, writeErr)
+}
+
+func (m *WorkspaceModel) PrepareSave() (*SaveTx, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sess := m.activeSessionLocked()
 	if sess == nil || sess.FilePath == "" || sess.FilePath == WelcomeFileName {
-		return "", "", "", false
+		return nil, false
 	}
-	path = sess.FilePath
-	content = sess.SerializedString()
-	ending = lineEndingFromString(sess.LineEnding)
+	path := sess.FilePath
+	content := sess.SerializedString()
+	ending := fsLineEndingFromDoc(sess.LineEnding)
 	if m.savingPaths == nil {
 		m.savingPaths = make(map[string]int)
 	}
@@ -2308,12 +2272,15 @@ func (m *WorkspaceModel) PrepareSave() (path, content string, ending spanfs.Line
 		ending:  sess.LineEnding,
 		content: content,
 	})
-	return path, content, ending, true
+	return &SaveTx{
+		model:   m,
+		Path:    path,
+		Content: content,
+		Ending:  ending,
+	}, true
 }
 
-// CompleteSave finalizes an in-flight async save on the UI thread, clearing Dirty/lastError
-// only when the buffer still matches the PrepareSave snapshot without concurrent edits.
-func (m *WorkspaceModel) CompleteSave(path string, writeErr error) {
+func (m *WorkspaceModel) completeSave(path string, writeErr error) {
 	m.mu.Lock()
 	if m.savingPaths != nil && path != "" {
 		if c := m.savingPaths[path]; c <= 1 {
@@ -2371,22 +2338,21 @@ func (m *WorkspaceModel) CompleteSave(path string, writeErr error) {
 	}
 }
 
-// SaveCurrent persists the active disk document through WorkspaceFs preserving line endings (Invariant I2).
 func (m *WorkspaceModel) SaveCurrent(ctx context.Context) error {
-	path, content, ending, ok := m.PrepareSave()
+	tx, ok := m.PrepareSave()
 	if !ok {
 		return nil
 	}
 	if m.fs == nil {
 		err := fmt.Errorf("workspace filesystem unavailable")
-		m.CompleteSave(path, err)
+		tx.Complete(err)
 		return err
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	err := m.fs.WriteDocument(ctx, path, content, ending)
-	m.CompleteSave(path, err)
+	err := m.fs.WriteDocument(ctx, tx.Path, tx.Content, tx.Ending)
+	tx.Complete(err)
 	return err
 }
 
@@ -2409,22 +2375,18 @@ func (m *WorkspaceModel) formatInline(toggle func(s *doc.DocumentSession, start,
 	return changed
 }
 
-// FormatBold toggles Markdown bold (`**...**`) around the active editor selection.
 func (m *WorkspaceModel) FormatBold() bool {
 	return m.formatInline((*doc.DocumentSession).ToggleBold)
 }
 
-// FormatItalic toggles Markdown italic (`*...*`) around the active editor selection.
 func (m *WorkspaceModel) FormatItalic() bool {
 	return m.formatInline((*doc.DocumentSession).ToggleItalic)
 }
 
-// FormatInlineCode toggles Markdown inline code ("`...`") around the active editor selection.
 func (m *WorkspaceModel) FormatInlineCode() bool {
 	return m.formatInline((*doc.DocumentSession).ToggleInlineCode)
 }
 
-// Undo reverts the latest edit transaction in the active editable document.
 func (m *WorkspaceModel) Undo() bool {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2441,7 +2403,6 @@ func (m *WorkspaceModel) Undo() bool {
 	return ok
 }
 
-// Redo reapplies the last undone edit transaction in the active editable document.
 func (m *WorkspaceModel) Redo() bool {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2458,7 +2419,13 @@ func (m *WorkspaceModel) Redo() bool {
 	return ok
 }
 
-// InsertText inserts text at the active editor selection when in an editable mode.
+func (m *WorkspaceModel) insertTextIntoState(st *editor.State, text string) bool {
+	if m.Controller != nil && m.Controller.State() == st {
+		return m.Controller.InsertAtSelectionAndRefresh(text)
+	}
+	return insertEditorTextAndRefresh(st, text)
+}
+
 func (m *WorkspaceModel) InsertText(text string) bool {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2467,23 +2434,15 @@ func (m *WorkspaceModel) InsertText(text string) bool {
 		return false
 	}
 	st := sess.State
-	buf := sess.Buffer
-	var beforeVer uint64
-	if buf != nil {
-		beforeVer = buf.Version()
-	}
 	m.mu.Unlock()
 
-	st.Insert(text)
-	changed := buf != nil && buf.Version() != beforeVer
+	changed := m.insertTextIntoState(st, text)
 	if changed || text != "" {
 		m.SyncFromEditor()
 	}
 	return changed
 }
 
-// CutSelection writes the currently selected text to the clipboard (when ClipboardWriter
-// is supported) and deletes the selected range as an undoable edit.
 func (m *WorkspaceModel) CutSelection() (cutText string, changed bool, err error) {
 	_, _, sel, hasCursor := m.readActiveCursorOutsideLock()
 
@@ -2532,7 +2491,6 @@ func (m *WorkspaceModel) CutSelection() (cutText string, changed bool, err error
 	return cutText, applied, nil
 }
 
-// PasteText inserts plain clipboard text at the active editor selection outside m.mu.
 func (m *WorkspaceModel) PasteText(text string) PasteResult {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2540,27 +2498,14 @@ func (m *WorkspaceModel) PasteText(text string) PasteResult {
 		m.mu.Unlock()
 		return PasteResult{}
 	}
-	ctrl := m.Controller
 	st := sess.State
-	buf := sess.Buffer
 	m.mu.Unlock()
 
 	if text == "" {
 		return PasteResult{Kind: ClipboardText}
 	}
 
-	var changed bool
-	if ctrl != nil && ctrl.State() == st {
-		changed = ctrl.InsertAtSelectionAndRefresh(text)
-	} else {
-		var beforeVer uint64
-		if buf != nil {
-			beforeVer = buf.Version()
-		}
-		st.Insert(text)
-		st.Refresh()
-		changed = buf != nil && buf.Version() != beforeVer
-	}
+	changed := m.insertTextIntoState(st, text)
 	if changed {
 		m.SyncFromEditor()
 	}
@@ -2571,8 +2516,6 @@ func (m *WorkspaceModel) PasteText(text string) PasteResult {
 	}
 }
 
-// PreparePasteImage validates editable state, captures invocation-time selection/version
-// outside m.mu (Pitfall 10), and returns target metadata before async PNG save.
 func (m *WorkspaceModel) PreparePasteImage() (PasteImageTarget, error) {
 	st, _, sel, hasCursor := m.readActiveCursorOutsideLock()
 
@@ -2613,8 +2556,6 @@ func (m *WorkspaceModel) PreparePasteImage() (PasteImageTarget, error) {
 	return target, nil
 }
 
-// CompletePasteImage inserts the Markdown link for a saved PNG at invocation-time selection on the UI thread,
-// invalidates preview image caches, and triggers synchronized preview updates.
 func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, relLink string, saveErr error) (PasteResult, error) {
 	if saveErr != nil {
 		msg := fmt.Sprintf("failed to save pasted image: %v", saveErr)
@@ -2639,7 +2580,6 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 	ctrl := m.Controller
 	m.mu.Unlock()
 
-	// Pitfall 10: read Selection() and mutate editor.State strictly outside m.mu.
 	sel := target.Session.State.Selection()
 	if target.HasSelection {
 		s := target.Session.ClampByte(target.Selection.Start())
@@ -2663,16 +2603,7 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 			target.Session.State.Refresh()
 		}
 	} else {
-		buf := target.Session.Buffer
-		var beforeVer uint64
-		if buf != nil {
-			beforeVer = buf.Version()
-		}
-		if mdText != "" {
-			target.Session.State.Insert(mdText)
-		}
-		target.Session.State.Refresh()
-		changed = buf != nil && buf.Version() != beforeVer
+		changed = insertEditorTextAndRefresh(target.Session.State, mdText)
 	}
 
 	m.mu.Lock()
@@ -2683,10 +2614,6 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 	repaintCb := m.repaintFn
 	m.mu.Unlock()
 
-	// SavePastedImage writes a brand-new unique path, so ContentSig and SyncFromEditor
-	// refresh Split/LivePreview/Read without bumping AssetRevSig (which would tear down
-	// SplitPane's ui.DynamicOn subtree) or evicting unrelated cached images; external
-	// overwrites of existing images continue to bump AssetRevSig in WatchCoordinator.
 	m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
 	m.SyncFromEditor()
 	if repaintCb != nil {
@@ -2702,7 +2629,6 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 	}, nil
 }
 
-// PasteImageBytes validates pngBytes, saves them via WorkspaceFs.SavePastedImage, and inserts the link.
 func (m *WorkspaceModel) PasteImageBytes(ctx context.Context, pngBytes []byte) (PasteResult, error) {
 	if err := ValidatePNGPayload(pngBytes); err != nil {
 		m.RecordError(err.Error())
@@ -2723,7 +2649,6 @@ func (m *WorkspaceModel) PasteImageBytes(ctx context.Context, pngBytes []byte) (
 	return m.CompletePasteImage(target, absPath, relLink, saveErr)
 }
 
-// PasteFromClipboard negotiates PNG-over-text from ClipboardProvider and applies the paste.
 func (m *WorkspaceModel) PasteFromClipboard(ctx context.Context) (PasteResult, error) {
 	if !m.Mode().IsEditable() {
 		msg := "cannot paste in Read mode; switch to Source, Split, or LivePreview"
@@ -2745,7 +2670,6 @@ func (m *WorkspaceModel) PasteFromClipboard(ctx context.Context) (PasteResult, e
 	}
 }
 
-// SetCursorByte moves the primary caret to clamped byte offset off via EditorController.
 func (m *WorkspaceModel) SetCursorByte(off int) bool {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2761,7 +2685,6 @@ func (m *WorkspaceModel) SetCursorByte(off int) bool {
 	return true
 }
 
-// SelectByteRange selects [start, end) clamped to UTF-8 boundaries via EditorController.
 func (m *WorkspaceModel) SelectByteRange(start, end int) bool {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2778,7 +2701,6 @@ func (m *WorkspaceModel) SelectByteRange(start, end int) bool {
 	return true
 }
 
-// ActivateBlock moves the caret to top-level block idx and updates active/sync block tracking.
 func (m *WorkspaceModel) ActivateBlock(idx int) error {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2825,7 +2747,6 @@ func (m *WorkspaceModel) ActivateBlock(idx int) error {
 	return nil
 }
 
-// SetIMEPreedit records active IME composition preedit text without modifying the buffer.
 func (m *WorkspaceModel) SetIMEPreedit(text string) {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
@@ -2845,7 +2766,6 @@ func (m *WorkspaceModel) SetIMEPreedit(text string) {
 	}
 }
 
-// CommitIME clears IME preedit state and inserts text into the active editable buffer.
 func (m *WorkspaceModel) CommitIME(text string) bool {
 	m.mu.Lock()
 	m.imeMarkedText = nil
@@ -2860,17 +2780,9 @@ func (m *WorkspaceModel) CommitIME(text string) bool {
 		return false
 	}
 	st := sess.State
-	buf := sess.Buffer
-	var beforeVer uint64
-	if buf != nil {
-		beforeVer = buf.Version()
-	}
 	m.mu.Unlock()
 
-	if text != "" {
-		st.Insert(text)
-	}
-	changed := buf != nil && buf.Version() != beforeVer
+	changed := m.insertTextIntoState(st, text)
 	m.SyncFromEditor()
 	return changed
 }
@@ -2931,8 +2843,6 @@ func (m *WorkspaceModel) commitScrolledHeadingLocked(nextIdx int) {
 	}
 }
 
-// SyncActiveHeadingForVisibleLines updates the highlighted outline heading from the
-// current editor viewport lines (or final heading when scrolled to bottom).
 func (m *WorkspaceModel) SyncActiveHeadingForVisibleLines(first, last int, atBottom bool) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -2948,8 +2858,6 @@ func (m *WorkspaceModel) SyncActiveHeadingForVisibleLines(first, last int, atBot
 	m.commitScrolledHeadingLocked(sess.OutlineIndexAtLine(targetLine))
 }
 
-// SyncActiveHeadingForVisibleBlocks updates the highlighted outline heading from a
-// virtualized block list's half-open [first, last) visible slice.
 func (m *WorkspaceModel) SyncActiveHeadingForVisibleBlocks(first, last int, atBottom bool) {
 	m.mu.Lock()
 	if m.jumpPinnedBlock >= 0 {
@@ -2972,7 +2880,6 @@ func (m *WorkspaceModel) SyncActiveHeadingForVisibleBlocks(first, last int, atBo
 	m.commitScrolledHeadingLocked(sess.OutlineIndexAtBlock(targetBlock))
 }
 
-// SyncActiveHeadingForScrollRatio estimates the active heading for unvirtualized ScrollViews.
 func (m *WorkspaceModel) SyncActiveHeadingForScrollRatio(y, maxY float32) {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
@@ -3031,7 +2938,6 @@ func (m *WorkspaceModel) syncBlocksFromCursorLocked(sess *doc.DocumentSession) {
 	}
 }
 
-// RecordError updates last_error in signals and Registry without flipping Dirty.
 func (m *WorkspaceModel) RecordError(msg string) {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
@@ -3045,7 +2951,6 @@ func (m *WorkspaceModel) RecordError(msg string) {
 	}
 }
 
-// SyncSnapshot pushes all 23 canonical fields to automation.Registry and returns the snapshot.
 func (m *WorkspaceModel) SyncSnapshot() automation.AppStateSnapshot {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
 	m.mu.Lock()
@@ -3271,7 +3176,7 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 		if active != "" {
 			snap.ActiveFile = &active
 		}
-		snap.LineEnding = sess.LineEnding
+		snap.LineEnding = string(sess.LineEnding)
 		snap.EditorMode = sess.Mode.ID()
 		snap.BlockCount = sess.BlockCount()
 		snap.Dirty = sess.Dirty
@@ -3326,24 +3231,36 @@ func (m *WorkspaceModel) buildAndPublishSnapshotLocked() automation.AppStateSnap
 	return snap
 }
 
+func parseDispatchAction(raw string) (cmd, payload string) {
+	for _, pfx := range []string{
+		ActionSearchQueryPrefix,
+		ActionEditorInsertPrefix,
+		ActionEditorIMEPreeditPrefix,
+		ActionEditorIMECommitPrefix,
+	} {
+		if strings.HasPrefix(raw, pfx) {
+			return pfx, strings.TrimPrefix(raw, pfx)
+		}
+	}
+	return strings.TrimSpace(raw), ""
+}
+
 // Dispatch executes a named SpanMD or IPC automation action synchronously on the active thread.
 func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, error) {
-	trimmed := strings.TrimSpace(action)
-	if trimmed == "" {
+	cmd, payload := parseDispatchAction(action)
+	if cmd == "" {
 		return nil, fmt.Errorf("empty action")
 	}
 
-	if IsMutationAction(action) && m.Mode() == doc.ModeRead {
+	if RequiresEditableMode(action) && m.Mode() == doc.ModeRead {
 		msg := "cannot mutate document in Read mode; switch to Source, Split, or LivePreview"
 		m.RecordError(msg)
 		return nil, fmt.Errorf("%s", msg)
 	}
 
-	// Preserve exact leading/trailing spaces for text/query payloads.
 	switch {
-	case strings.HasPrefix(action, ActionSearchQueryPrefix):
-		query := strings.TrimPrefix(action, ActionSearchQueryPrefix)
-		m.UpdateSearchQuery(query)
+	case cmd == ActionSearchQueryPrefix:
+		m.UpdateSearchQuery(payload)
 		snap := m.SyncSnapshot()
 		return map[string]any{
 			"dispatched":   action,
@@ -3353,8 +3270,7 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"active_match": snap.SearchActiveMatch,
 		}, nil
 
-	case strings.HasPrefix(action, ActionEditorInsertPrefix):
-		payload := strings.TrimPrefix(action, ActionEditorInsertPrefix)
+	case cmd == ActionEditorInsertPrefix:
 		changed := m.InsertText(payload)
 		snap := m.SyncSnapshot()
 		return map[string]any{
@@ -3366,8 +3282,7 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"cursor_col":  snap.CursorCol,
 		}, nil
 
-	case strings.HasPrefix(action, ActionEditorIMEPreeditPrefix):
-		payload := strings.TrimPrefix(action, ActionEditorIMEPreeditPrefix)
+	case cmd == ActionEditorIMEPreeditPrefix:
 		m.SetIMEPreedit(payload)
 		snap := m.SyncSnapshot()
 		return map[string]any{
@@ -3375,8 +3290,7 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"ime_marked_text": snap.IMEMarkedText,
 		}, nil
 
-	case strings.HasPrefix(action, ActionEditorIMECommitPrefix):
-		payload := strings.TrimPrefix(action, ActionEditorIMECommitPrefix)
+	case cmd == ActionEditorIMECommitPrefix:
 		committed := m.CommitIME(payload)
 		snap := m.SyncSnapshot()
 		return map[string]any{
@@ -3386,10 +3300,8 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"ime_marked_text": snap.IMEMarkedText,
 			"dirty":           snap.Dirty,
 		}, nil
-	}
 
-	switch {
-	case trimmed == ActionForceRepaint:
+	case cmd == ActionForceRepaint:
 		m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
 		m.mu.Lock()
 		cb := m.repaintFn
@@ -3403,122 +3315,126 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		}
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"frame_seq":  max(nextSeq, snap.FrameSeq),
 		}, nil
 
-	case trimmed == ActionCycleMode:
+	case cmd == ActionCycleMode:
 		next := m.CycleMode()
 		return map[string]any{
-			"dispatched":  trimmed,
+			"dispatched":  cmd,
 			"editor_mode": next.ID(),
 		}, nil
 
-	case trimmed == ActionModeRead:
+	case cmd == ActionModeRead:
 		m.SetMode(doc.ModeRead)
-		return map[string]any{"dispatched": trimmed, "editor_mode": doc.ModeRead.ID()}, nil
+		return map[string]any{"dispatched": cmd, "editor_mode": doc.ModeRead.ID()}, nil
 
-	case trimmed == ActionModeSource:
+	case cmd == ActionModeSource:
 		m.SetMode(doc.ModeSource)
-		return map[string]any{"dispatched": trimmed, "editor_mode": doc.ModeSource.ID()}, nil
+		return map[string]any{"dispatched": cmd, "editor_mode": doc.ModeSource.ID()}, nil
 
-	case trimmed == ActionModeSplit:
+	case cmd == ActionModeSplit:
 		m.SetMode(doc.ModeSplit)
-		return map[string]any{"dispatched": trimmed, "editor_mode": doc.ModeSplit.ID()}, nil
+		return map[string]any{"dispatched": cmd, "editor_mode": doc.ModeSplit.ID()}, nil
 
-	case trimmed == ActionModeLivePreview:
+	case cmd == ActionModeLivePreview:
 		m.SetMode(doc.ModeLivePreview)
-		return map[string]any{"dispatched": trimmed, "editor_mode": doc.ModeLivePreview.ID()}, nil
+		return map[string]any{"dispatched": cmd, "editor_mode": doc.ModeLivePreview.ID()}, nil
 
-	case trimmed == ActionToggleSplitPane:
+	case cmd == ActionToggleSplitPane:
 		next := m.ToggleSplitPane()
-		return map[string]any{"dispatched": trimmed, "editor_mode": next.ID()}, nil
+		return map[string]any{"dispatched": cmd, "editor_mode": next.ID()}, nil
 
-	case trimmed == ActionToggleSidebar:
+	case cmd == ActionToggleSidebar:
 		open := m.ToggleSidebar()
-		return map[string]any{"dispatched": trimmed, "sidebar_open": open}, nil
+		return map[string]any{"dispatched": cmd, "sidebar_open": open}, nil
 
-	case trimmed == ActionToggleOutline:
+	case cmd == ActionToggleOutline:
 		open := m.ToggleOutline()
-		return map[string]any{"dispatched": trimmed, "outline_open": open}, nil
+		return map[string]any{"dispatched": cmd, "outline_open": open}, nil
 
-	case strings.HasPrefix(trimmed, ActionSidebarToggleDirPrefix):
-		dirPath := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionSidebarToggleDirPrefix))
+	case strings.HasPrefix(cmd, ActionSidebarToggleDirPrefix):
+		dirPath := strings.TrimSpace(strings.TrimPrefix(cmd, ActionSidebarToggleDirPrefix))
 		m.ToggleDir(dirPath)
-		return map[string]any{"dispatched": trimmed, "path": dirPath}, nil
+		return map[string]any{"dispatched": cmd, "path": dirPath}, nil
 
-	case trimmed == ActionSearchFind:
+	case cmd == ActionSearchFind:
 		m.OpenSearch()
-		return map[string]any{"dispatched": trimmed, "search_open": true}, nil
+		return map[string]any{"dispatched": cmd, "search_open": true}, nil
 
-	case trimmed == ActionSearchClose:
+	case cmd == ActionSearchClose:
 		m.CloseSearch()
-		return map[string]any{"dispatched": trimmed, "search_open": false}, nil
+		return map[string]any{"dispatched": cmd, "search_open": false}, nil
 
-	case trimmed == ActionSearchNext:
+	case cmd == ActionDismissOverlay:
+		dismissed := m.DismissActiveOverlay()
+		return map[string]any{"dispatched": cmd, "dismissed": dismissed}, nil
+
+	case cmd == ActionSearchNext:
 		m.SearchNext()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched":   trimmed,
+			"dispatched":   cmd,
 			"match_count":  snap.SearchMatchCount,
 			"active_match": snap.SearchActiveMatch,
 		}, nil
 
-	case trimmed == ActionSearchPrev:
+	case cmd == ActionSearchPrev:
 		m.SearchPrev()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched":   trimmed,
+			"dispatched":   cmd,
 			"match_count":  snap.SearchMatchCount,
 			"active_match": snap.SearchActiveMatch,
 		}, nil
 
-	case trimmed == ActionTabsNext:
+	case cmd == ActionTabsNext:
 		active := m.NextTab()
-		return map[string]any{"dispatched": trimmed, "active_file": active}, nil
+		return map[string]any{"dispatched": cmd, "active_file": active}, nil
 
-	case trimmed == ActionTabsPrev:
+	case cmd == ActionTabsPrev:
 		active := m.PrevTab()
-		return map[string]any{"dispatched": trimmed, "active_file": active}, nil
+		return map[string]any{"dispatched": cmd, "active_file": active}, nil
 
-	case trimmed == ActionTabsClose:
+	case cmd == ActionTabsClose:
 		m.CloseActiveTab()
-		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
+		return map[string]any{"dispatched": cmd, "active_file": m.DocPathSig.Peek()}, nil
 
-	case strings.HasPrefix(trimmed, ActionTabsSelectPrefix):
-		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionTabsSelectPrefix))
+	case strings.HasPrefix(cmd, ActionTabsSelectPrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(cmd, ActionTabsSelectPrefix))
 		idx, ok := m.resolveTabIndex(arg)
 		if !ok || !m.SelectTabIndex(idx) {
 			return nil, fmt.Errorf("tab not found: %q", arg)
 		}
-		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
+		return map[string]any{"dispatched": cmd, "active_file": m.DocPathSig.Peek()}, nil
 
-	case strings.HasPrefix(trimmed, ActionTabsClosePrefix):
-		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionTabsClosePrefix))
+	case strings.HasPrefix(cmd, ActionTabsClosePrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(cmd, ActionTabsClosePrefix))
 		idx, ok := m.resolveTabIndex(arg)
 		if !ok || !m.CloseTabIndex(idx) {
 			return nil, fmt.Errorf("tab not found: %q", arg)
 		}
-		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
+		return map[string]any{"dispatched": cmd, "active_file": m.DocPathSig.Peek()}, nil
 
-	case trimmed == ActionOutlineJumpNext:
+	case cmd == ActionOutlineJumpNext:
 		ok := m.OutlineJumpNext()
 		return map[string]any{
-			"dispatched":     trimmed,
+			"dispatched":     cmd,
 			"jumped":         ok,
 			"active_heading": m.ActiveHeadingIdxSig.Peek(),
 		}, nil
 
-	case trimmed == ActionOutlineJumpPrev:
+	case cmd == ActionOutlineJumpPrev:
 		ok := m.OutlineJumpPrev()
 		return map[string]any{
-			"dispatched":     trimmed,
+			"dispatched":     cmd,
 			"jumped":         ok,
 			"active_heading": m.ActiveHeadingIdxSig.Peek(),
 		}, nil
 
-	case strings.HasPrefix(trimmed, ActionOutlineJumpPrefix):
-		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionOutlineJumpPrefix))
+	case strings.HasPrefix(cmd, ActionOutlineJumpPrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(cmd, ActionOutlineJumpPrefix))
 		idx, err := strconv.Atoi(arg)
 		if err != nil {
 			return nil, fmt.Errorf("invalid outline index %q: %w", arg, err)
@@ -3526,102 +3442,102 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		if err := m.OutlineJump(idx); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": trimmed, "jumped_to_outline": idx}, nil
+		return map[string]any{"dispatched": cmd, "jumped_to_outline": idx}, nil
 
-	case trimmed == ActionEditorSave:
+	case cmd == ActionEditorSave:
 		if err := m.SaveCurrent(ctx); err != nil {
 			return nil, err
 		}
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"saved":      true,
 			"dirty":      snap.Dirty,
 		}, nil
 
-	case trimmed == ActionEditorUndo:
+	case cmd == ActionEditorUndo:
 		ok := m.Undo()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"undone":     ok,
 			"dirty":      snap.Dirty,
 			"can_undo":   snap.CanUndo,
 			"can_redo":   snap.CanRedo,
 		}, nil
 
-	case trimmed == ActionEditorRedo:
+	case cmd == ActionEditorRedo:
 		ok := m.Redo()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"redone":     ok,
 			"dirty":      snap.Dirty,
 			"can_undo":   snap.CanUndo,
 			"can_redo":   snap.CanRedo,
 		}, nil
 
-	case trimmed == ActionToggleTableSource:
+	case cmd == ActionToggleTableSource:
 		if m.TableSourceToggleSig != nil {
 			m.TableSourceToggleSig.Set(m.TableSourceToggleSig.Peek() + 1)
 		}
 		m.Controller.Refresh()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"toggled":    true,
 		}, nil
 
-	case trimmed == ActionEditorBold:
+	case cmd == ActionEditorBold:
 		changed := m.FormatBold()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"changed":    changed,
 			"dirty":      snap.Dirty,
 		}, nil
 
-	case trimmed == ActionEditorItalic:
+	case cmd == ActionEditorItalic:
 		changed := m.FormatItalic()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"changed":    changed,
 			"dirty":      snap.Dirty,
 		}, nil
 
-	case trimmed == ActionEditorCode:
+	case cmd == ActionEditorCode:
 		changed := m.FormatInlineCode()
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"changed":    changed,
 			"dirty":      snap.Dirty,
 		}, nil
 
-	case trimmed == ActionEditorCut:
+	case cmd == ActionEditorCut:
 		cutText, changed, err := m.CutSelection()
 		if err != nil {
 			return nil, err
 		}
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched": trimmed,
+			"dispatched": cmd,
 			"cut":        cutText,
 			"changed":    changed,
 			"dirty":      snap.Dirty,
 			"can_undo":   snap.CanUndo,
 		}, nil
 
-	case trimmed == ActionEditorPaste:
+	case cmd == ActionEditorPaste:
 		res, err := m.PasteFromClipboard(ctx)
 		if err != nil {
 			return nil, err
 		}
 		snap := m.SyncSnapshot()
-		return PasteDispatchPayload(trimmed, res, snap.Dirty), nil
+		return PasteDispatchPayload(cmd, res, snap.Dirty), nil
 
-	case strings.HasPrefix(trimmed, ActionEditorPasteImageB64Prefix):
-		rawB64 := strings.TrimPrefix(trimmed, ActionEditorPasteImageB64Prefix)
+	case strings.HasPrefix(cmd, ActionEditorPasteImageB64Prefix):
+		rawB64 := strings.TrimPrefix(cmd, ActionEditorPasteImageB64Prefix)
 		pngBytes, err := DecodeBase64PNG(rawB64)
 		if err != nil {
 			m.RecordError(err.Error())
@@ -3632,10 +3548,10 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			return nil, err
 		}
 		snap := m.SyncSnapshot()
-		return PasteDispatchPayload(trimmed, res, snap.Dirty), nil
+		return PasteDispatchPayload(cmd, res, snap.Dirty), nil
 
-	case strings.HasPrefix(trimmed, ActionEditorSetCursorPrefix):
-		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorSetCursorPrefix))
+	case strings.HasPrefix(cmd, ActionEditorSetCursorPrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(cmd, ActionEditorSetCursorPrefix))
 		off, err := strconv.Atoi(arg)
 		if err != nil || off < 0 {
 			return nil, fmt.Errorf("invalid cursor byte offset %q", arg)
@@ -3643,7 +3559,7 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		ok := m.SetCursorByte(off)
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched":         trimmed,
+			"dispatched":         cmd,
 			"moved":              ok,
 			"cursor_line":        snap.CursorLine,
 			"cursor_col":         snap.CursorCol,
@@ -3651,8 +3567,8 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"preview_sync_block": snap.PreviewSyncBlock,
 		}, nil
 
-	case strings.HasPrefix(trimmed, ActionEditorSelectRangePrefix):
-		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorSelectRangePrefix))
+	case strings.HasPrefix(cmd, ActionEditorSelectRangePrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(cmd, ActionEditorSelectRangePrefix))
 		startStr, endStr, found := strings.Cut(arg, ":")
 		if !found {
 			return nil, fmt.Errorf("expected start:end range, got: %q", arg)
@@ -3665,15 +3581,15 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		ok := m.SelectByteRange(start, end)
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched":    trimmed,
+			"dispatched":    cmd,
 			"selected":      ok,
 			"selection_len": snap.SelectionLen,
 			"cursor_line":   snap.CursorLine,
 			"cursor_col":    snap.CursorCol,
 		}, nil
 
-	case strings.HasPrefix(trimmed, ActionEditorActivateBlockPrefix):
-		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionEditorActivateBlockPrefix))
+	case strings.HasPrefix(cmd, ActionEditorActivateBlockPrefix):
+		arg := strings.TrimSpace(strings.TrimPrefix(cmd, ActionEditorActivateBlockPrefix))
 		idx, err := strconv.Atoi(arg)
 		if err != nil || idx < 0 {
 			return nil, fmt.Errorf("invalid block index %q", arg)
@@ -3683,7 +3599,7 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		}
 		snap := m.SyncSnapshot()
 		return map[string]any{
-			"dispatched":         trimmed,
+			"dispatched":         cmd,
 			"block_index":        idx,
 			"active_block_index": snap.ActiveBlockIndex,
 			"preview_sync_block": snap.PreviewSyncBlock,
@@ -3691,33 +3607,33 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"cursor_col":         snap.CursorCol,
 		}, nil
 
-	case trimmed == ActionReloadDocument:
+	case cmd == ActionReloadDocument:
 		if err := m.ReloadCurrent(ctx); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": trimmed, "reloaded": true}, nil
+		return map[string]any{"dispatched": cmd, "reloaded": true}, nil
 
-	case trimmed == ActionFileOpenDialog:
+	case cmd == ActionFileOpenDialog:
 		activeFile, opened, err := m.OpenFromDialog(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{
-			"dispatched":  trimmed,
+			"dispatched":  cmd,
 			"opened":      opened,
 			"cancelled":   !opened,
 			"active_file": activeFile,
 		}, nil
 
-	case trimmed == ActionFileOpenPathBar:
+	case cmd == ActionFileOpenPathBar:
 		m.OpenPathFallback(m.DefaultOpenDir(), "")
-		return map[string]any{"dispatched": trimmed, "open_path_open": true}, nil
+		return map[string]any{"dispatched": cmd, "open_path_open": true}, nil
 
-	case trimmed == ActionFileOpenPathClose:
+	case cmd == ActionFileOpenPathClose:
 		closed := m.CloseOpenPathBar()
-		return map[string]any{"dispatched": trimmed, "closed": closed, "open_path_open": false}, nil
+		return map[string]any{"dispatched": cmd, "closed": closed, "open_path_open": false}, nil
 
-	case trimmed == ActionFileOpenPathSubmit:
+	case cmd == ActionFileOpenPathSubmit:
 		path, resolveErr := m.ResolveOpenPathInput()
 		if resolveErr != nil {
 			m.RecordError(resolveErr.Error())
@@ -3726,16 +3642,16 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 		if err := m.OpenPath(ctx, path); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
+		return map[string]any{"dispatched": cmd, "active_file": m.DocPathSig.Peek()}, nil
 
-	case strings.HasPrefix(trimmed, ActionFileOpenPrefix):
-		path := strings.TrimSpace(strings.TrimPrefix(trimmed, ActionFileOpenPrefix))
+	case strings.HasPrefix(cmd, ActionFileOpenPrefix):
+		path := strings.TrimSpace(strings.TrimPrefix(cmd, ActionFileOpenPrefix))
 		if err := m.OpenPath(ctx, path); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": trimmed, "active_file": m.DocPathSig.Peek()}, nil
+		return map[string]any{"dispatched": cmd, "active_file": m.DocPathSig.Peek()}, nil
 
-	case trimmed == ActionRenderMetrics:
+	case cmd == ActionRenderMetrics:
 		var rm render.MetricsSnapshot
 		var es render.EngineStats
 		if mp, ok := m.engine.(render.MetricsProvider); ok {
@@ -3753,29 +3669,29 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			lastPauseNs = ms.PauseNs[(ms.NumGC+255)%256]
 		}
 		return map[string]any{
-			"dispatched":     trimmed,
+			"dispatched":     cmd,
 			"render_metrics": rm,
 			"engine_stats":   es,
 			"bridge_stats":   bs,
 			"runtime": map[string]any{
-				"num_gc":            ms.NumGC,
-				"heap_alloc_bytes":  ms.HeapAlloc,
-				"heap_inuse_bytes":  ms.HeapInuse,
-				"sys_bytes":         ms.Sys,
-				"last_gc_pause_ns":  lastPauseNs,
+				"num_gc":           ms.NumGC,
+				"heap_alloc_bytes": ms.HeapAlloc,
+				"heap_inuse_bytes": ms.HeapInuse,
+				"sys_bytes":        ms.Sys,
+				"last_gc_pause_ns": lastPauseNs,
 			},
 		}, nil
 
-	case trimmed == ActionQuit:
+	case cmd == ActionQuit:
 		m.mu.Lock()
 		quitCb := m.quitFn
 		m.mu.Unlock()
 		if quitCb != nil {
 			quitCb()
 		}
-		return map[string]any{"dispatched": trimmed}, nil
+		return map[string]any{"dispatched": cmd}, nil
 
 	default:
-		return nil, fmt.Errorf("unknown action: %s", trimmed)
+		return nil, fmt.Errorf("unknown action: %s", cmd)
 	}
 }

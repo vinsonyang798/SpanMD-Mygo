@@ -2,12 +2,11 @@ package doc
 
 import (
 	"strings"
-	"unicode"
 
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// HeadingItem represents a document heading entry in the outline panel.
 type HeadingItem struct {
 	Level      int
 	Title      string
@@ -19,26 +18,10 @@ type HeadingItem struct {
 	astRev     uint32
 }
 
-// SlugifyHeading generates a GFM/MyGo-markdown-compatible anchor slug matching markdown.Slug.
-func SlugifyHeading(text string) string {
-	var b strings.Builder
-	b.Grow(len(text))
-	for _, r := range strings.ToLower(strings.TrimSpace(text)) {
-		switch {
-		case r == ' ':
-			b.WriteByte('-')
-		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 func extractHeadingPlainText(ast *parser.Document, blockIdx int) string {
 	return parser.PlainText(ast.Inlines(blockIdx))
 }
 
-// advanceLineCursor moves a monotonic byte cursor forward to target and returns the 0-indexed line number.
 func advanceLineCursor(src string, curOff, curLine *int, target int) int {
 	if target < 0 {
 		target = 0
@@ -57,8 +40,6 @@ func advanceLineCursor(src string, curOff, curLine *int, target int) int {
 	return *curLine
 }
 
-// syncOutlineInPlace updates heading byte/line offsets in place with zero heap allocations
-// whenever all headings keep identical levels, count, and non-zero inline AST revisions.
 func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 	if s.AST == nil {
 		s.Outline = s.Outline[:0]
@@ -115,7 +96,7 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 		}
 		title := extractHeadingPlainText(s.AST, i)
 		b = s.AST.Block(i)
-		base := SlugifyHeading(title)
+		base := markdown.Slug(title)
 		anchor := base
 		for _, taken := seen[anchor]; taken; _, taken = seen[anchor] {
 			seen[base]++
@@ -156,7 +137,6 @@ const (
 	outlineKeyBlock uint8 = 2
 )
 
-// outlineIndexAtLE returns the last heading index whose selected offset <= target via binary search, or -1.
 func outlineIndexAtLE(outline []HeadingItem, target int, kind uint8) int {
 	if len(outline) == 0 {
 		return -1
@@ -206,7 +186,6 @@ func (s *DocumentSession) OutlineIndexAtBlock(blockIdx int) int {
 	return outlineIndexAtLE(s.Outline, blockIdx, outlineKeyBlock)
 }
 
-// NextHeading returns the next outline heading after byteOffset, wrapping to index 0.
 func (s *DocumentSession) NextHeading(byteOffset int) (HeadingItem, bool) {
 	if len(s.Outline) == 0 {
 		return HeadingItem{}, false
@@ -219,7 +198,6 @@ func (s *DocumentSession) NextHeading(byteOffset int) (HeadingItem, bool) {
 	return s.Outline[next], true
 }
 
-// PrevHeading returns the previous outline heading before byteOffset, wrapping to the last heading.
 func (s *DocumentSession) PrevHeading(byteOffset int) (HeadingItem, bool) {
 	if len(s.Outline) == 0 {
 		return HeadingItem{}, false
@@ -232,7 +210,6 @@ func (s *DocumentSession) PrevHeading(byteOffset int) (HeadingItem, bool) {
 	return s.Outline[prev], true
 }
 
-// FindHeadingByAnchor looks up an outline entry by its deduplicated GFM anchor ID.
 func (s *DocumentSession) FindHeadingByAnchor(anchorID string) (HeadingItem, bool) {
 	for _, h := range s.Outline {
 		if h.AnchorID == anchorID {

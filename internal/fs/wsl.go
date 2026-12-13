@@ -13,22 +13,16 @@ import (
 
 const wslEnumTimeout = 2 * time.Second
 
-// WinUncWslFs routes Windows WSL2 UNC paths (`\\wsl.localhost\<Distro>\...`) through
-// LocalFs while enforcing WSL root-relative asset mapping and PollWatcher fallback.
 type WinUncWslFs struct {
 	*LocalFs
 }
 
-// NewWinUncWslFs constructs a WorkspaceFs configured for WSL2 UNC paths.
 func NewWinUncWslFs(pollInterval time.Duration) *WinUncWslFs {
 	return &WinUncWslFs{
 		LocalFs: &LocalFs{PollInterval: ClampPollInterval(pollInterval)},
 	}
 }
 
-// ResolveWslRootRelativeAsset maps a root-relative Markdown link (`/assets/fig.png`) inside a
-// WSL2 document (`\\wsl.localhost\<Distro>\...` or `\\wsl$\<Distro>\...`) onto the distro root
-// rather than falling back to the Windows host drive.
 func ResolveWslRootRelativeAsset(docPath, relFromRoot string) (string, bool) {
 	uncRoot, _, ok := ParseWslUncRoot(docPath)
 	if !ok {

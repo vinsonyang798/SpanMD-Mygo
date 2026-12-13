@@ -2,7 +2,6 @@ package fs
 
 import "strings"
 
-// Newline returns the primary newline sequence for e.
 func (e LineEnding) Newline() string {
 	if e == LineEndingCRLF {
 		return "\r\n"
@@ -10,8 +9,6 @@ func (e LineEnding) Newline() string {
 	return "\n"
 }
 
-// DetectLineEnding inspects text in a single pass and classifies LF, CRLF, or MIXED.
-// Documents without newlines default to LineEndingLF.
 func DetectLineEnding(text string) LineEnding {
 	var crlfCount, lfCount int
 	for i := 0; i < len(text); i++ {
@@ -33,8 +30,6 @@ func DetectLineEnding(text string) LineEnding {
 	}
 }
 
-// Apply transforms content to match expected line ending e without altering lone '\r'.
-// LineEndingMixed returns content verbatim to preserve mixed line endings per Invariant I2.
 func (e LineEnding) Apply(content string) string {
 	switch e {
 	case LineEndingMixed:

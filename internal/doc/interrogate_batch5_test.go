@@ -8,23 +8,20 @@ import (
 )
 
 func TestBatch5_PR09_2_SlugifyHeadingMatchesMyGoMarkdownSlug(t *testing.T) {
-	cases := []struct {
-		heading string
-		want    string
-	}{
-		{"editor.paste_image_b64", markdown.Slug("editor.paste_image_b64")},
-		{"Phase 1 — Setup", markdown.Slug("Phase 1 — Setup")},
-		{"A/B Testing - v2", markdown.Slug("A/B Testing - v2")},
-		{"第一章 init()", markdown.Slug("第一章 init()")},
-		{"中文_标题 — 末尾", markdown.Slug("中文_标题 — 末尾")},
+	cases := []string{
+		"editor.paste_image_b64",
+		"Phase 1 — Setup",
+		"A/B Testing - v2",
+		"第一章 init()",
+		"中文_标题 — 末尾",
 	}
-	for _, tc := range cases {
-		if got := SlugifyHeading(tc.heading); got != tc.want {
-			t.Fatalf("SlugifyHeading(%q) = %q, want %q (mygo markdown.Slug parity)", tc.heading, got, tc.want)
+	for _, heading := range cases {
+		s := NewDocumentSession("slug_case.md", "# "+heading+"\n", ModeRead)
+		if len(s.Outline) != 1 || s.Outline[0].AnchorID != markdown.Slug(heading) {
+			t.Fatalf("heading %q outline = %+v, want AnchorID=%q", heading, s.Outline, markdown.Slug(heading))
 		}
 	}
 
-	// Verify duplicate and collision-skipping anchor deduplication matches mygo/ui/markdown/view.go:1479-1499.
 	src := strings.Join([]string{
 		"# Foo",
 		"",

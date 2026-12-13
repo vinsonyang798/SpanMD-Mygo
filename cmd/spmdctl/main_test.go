@@ -123,7 +123,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = bridge.Close() }()
 
-	// 1. Missing socket endpoint exits 1 cleanly.
 	{
 		var out, errOut bytes.Buffer
 		code := runWithEnv([]string{"state"}, func(string) string { return "" }, &out, &errOut)
@@ -132,7 +131,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 2. ping via SPANMD_SOCK env fallback.
 	{
 		var out, errOut bytes.Buffer
 		code := runWithEnv([]string{"ping"}, func(k string) string {
@@ -149,7 +147,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. state (--sock before subcommand) returns 23-key JSON.
 	{
 		var out, errOut bytes.Buffer
 		code := runWithEnv([]string{"--sock", endpoint, "state"}, nil, &out, &errOut)
@@ -165,7 +162,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 4. bounds list + single bounds (--sock after subcommand and --sock= forms).
 	{
 		var out, errOut bytes.Buffer
 		code := runWithEnv([]string{"bounds", "--sock=" + endpoint}, nil, &out, &errOut)
@@ -189,7 +185,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 5. bounds missing.id returns exit 1 and names missing.id.
 	{
 		var out, errOut bytes.Buffer
 		code := runWithEnv([]string{"--sock", endpoint, "bounds", "missing.id"}, nil, &out, &errOut)
@@ -198,7 +193,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 6. action window.force_repaint + unsupported action.
 	{
 		var out, errOut bytes.Buffer
 		code := runWithEnv([]string{"--sock", endpoint, "action", "window.force_repaint"}, nil, &out, &errOut)
@@ -214,7 +208,6 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 7. capture writes valid PNG bytes on disk and emits JSON metadata.
 	{
 		outPNG := filepath.Join(tmp, "nested", "shot.png")
 		var out, errOut bytes.Buffer

@@ -9,8 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// StripWindowsExtendedPrefix removes Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`)
-// while retaining the standard UNC prefix (`\\`) for UNC paths.
 func StripWindowsExtendedPrefix(raw string) string {
 	if len(raw) >= 8 && strings.EqualFold(raw[:8], `\\?\UNC\`) {
 		return `\\` + raw[8:]
@@ -21,8 +19,6 @@ func StripWindowsExtendedPrefix(raw string) string {
 	return raw
 }
 
-// ParseWslUncRoot extracts `(uncRoot, distro, true)` from Windows WSL2 UNC paths such as
-// `\\wsl.localhost\<Distro>\...`, `//wsl.localhost/<Distro>/...`, `\\?\UNC\wsl.localhost\<Distro>\...`, or `\\wsl$\<Distro>\...`.
 func ParseWslUncRoot(raw string) (uncRoot, distro string, ok bool) {
 	cleaned := StripWindowsExtendedPrefix(raw)
 	if !strings.HasPrefix(cleaned, `\\`) && !strings.HasPrefix(cleaned, "//") {
@@ -61,14 +57,11 @@ func wslUncDir(normWslPath string) string {
 	return normWslPath[:idx]
 }
 
-// IsWslUncPath reports whether raw points inside a Windows WSL2 UNC share.
 func IsWslUncPath(raw string) bool {
 	_, _, ok := ParseWslUncRoot(raw)
 	return ok
 }
 
-// NormalizePathSync strips Windows extended prefixes, preserves WSL2 UNC roots, resolves
-// symlinks when present, and lexically cleans missing tail components above the deepest existing ancestor.
 func NormalizePathSync(raw string) string {
 	if raw == "" {
 		return ""
@@ -136,7 +129,6 @@ func normalizeLexical(raw string) string {
 	return StripWindowsExtendedPrefix(filepath.Clean(cleaned))
 }
 
-// StripMarkdownLinkWrappers removes surrounding whitespace and optional `<...>` Markdown delimiters.
 func StripMarkdownLinkWrappers(rawLink string) string {
 	trimmed := strings.TrimSpace(rawLink)
 	if strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">") && len(trimmed) >= 2 {
@@ -145,7 +137,6 @@ func StripMarkdownLinkWrappers(rawLink string) string {
 	return trimmed
 }
 
-// IsDataURI reports whether link begins with `data:` (case-insensitive).
 func IsDataURI(link string) bool {
 	trimmed := strings.TrimSpace(link)
 	return len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "data:")
@@ -163,7 +154,6 @@ var externalPrefixes = []string{
 	"javascript:",
 }
 
-// IsExternalURI reports whether link is empty, an anchor fragment, or a non-local URI scheme.
 func IsExternalURI(link string) bool {
 	trimmed := strings.TrimSpace(link)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -178,7 +168,6 @@ func IsExternalURI(link string) bool {
 	return false
 }
 
-// StripFileScheme removes a `file://` or `file://localhost` scheme prefix when present.
 func StripFileScheme(link string) (string, bool) {
 	if len(link) < 7 || !strings.EqualFold(link[:7], "file://") {
 		return "", false
@@ -201,7 +190,6 @@ func StripFileScheme(link string) (string, bool) {
 	return rest, true
 }
 
-// StripQueryAndFragment removes `#fragment` and `?query` suffixes from a link string.
 func StripQueryAndFragment(link string) string {
 	if idx := strings.IndexByte(link, '#'); idx >= 0 {
 		link = link[:idx]
@@ -212,7 +200,6 @@ func StripQueryAndFragment(link string) string {
 	return link
 }
 
-// PercentDecode decodes `%XX` UTF-8 escapes in a local link path, returning input unchanged if invalid UTF-8 results.
 func PercentDecode(input string) string {
 	if !strings.ContainsRune(input, '%') {
 		return input
@@ -250,7 +237,6 @@ func hexVal(b byte) (byte, bool) {
 	}
 }
 
-// FindRepoRoot walks upward from dir looking for a `.git` marker.
 func FindRepoRoot(dir string) (string, bool) {
 	cur := normalizeLexical(dir)
 	for {

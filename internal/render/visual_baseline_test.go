@@ -65,6 +65,9 @@ func hostShapeTextMeasure(size float32) TextMeasureFunc {
 		if len(l.Lines) > 0 && l.Lines[0].Width > adv {
 			adv = l.Lines[0].Width
 		}
+		if strings.HasSuffix(s, " ") {
+			adv += 0.28 * size
+		}
 		return float64(adv / size), adv > 0
 	}
 }
@@ -126,11 +129,10 @@ func runPhaseG1DarkMathBaseline(t *testing.T, eng RenderEngine) {
 			inlineMetrics[tex] = art.Metrics
 			return markdown.InlineObject{
 				Width:  float32(art.Metrics.WidthEm) * size,
-				Height: float32(art.Metrics.HeightEm) * size,
-				Depth:  float32(art.Metrics.DepthEm) * size,
+				Height: float32(art.Metrics.AscentEm) * size,
+				Depth:  float32(art.Metrics.DescentEm) * size,
 				Draw: func(p *ui.Painter, r ui.Rect) {
 					inlineRects[tex] = r
-					// Always use p.Image(WithExplicitColor) — NEVER p.Icon (Invariant I6).
 					p.Image(svgDoc, r, ui.Contain)
 				},
 			}, true
@@ -188,7 +190,7 @@ func runPhaseG1DarkMathBaseline(t *testing.T, eng RenderEngine) {
 				return
 			}
 			w := float32(art.Metrics.WidthEm) * blockEmPx
-			h := float32(art.Metrics.HeightEm+art.Metrics.DepthEm) * blockEmPx
+			h := float32(art.Metrics.AscentEm+art.Metrics.DescentEm) * blockEmPx
 			ui.Column().Style(
 				style.Background(cardBg),
 				style.Radius(8),
@@ -303,8 +305,8 @@ func runPhaseG1DarkMathBaseline(t *testing.T, eng RenderEngine) {
 	rSimple := inlineRects[`E = mc^2`]
 	mCJK := inlineMetrics[`\text{速度 } v = \frac{s}{t}`]
 	mSimple := inlineMetrics[`E = mc^2`]
-	base1 := rCJK.Y + rCJK.H*float32(mCJK.HeightEm/(mCJK.HeightEm+mCJK.DepthEm))
-	base2 := rSimple.Y + rSimple.H*float32(mSimple.HeightEm/(mSimple.HeightEm+mSimple.DepthEm))
+	base1 := rCJK.Y + rCJK.H*float32(mCJK.AscentEm/(mCJK.AscentEm+mCJK.DescentEm))
+	base2 := rSimple.Y + rSimple.H*float32(mSimple.AscentEm/(mSimple.AscentEm+mSimple.DescentEm))
 	slotBaseDiff := math.Abs(float64(base1 - base2))
 	t.Logf("G1_MATH_INLINE_BASELINE_DIFF=%.2f px (cjkBase=%.2f simpleBase=%.2f)", slotBaseDiff, base1, base2)
 	if slotBaseDiff > 1.0 {
@@ -459,7 +461,6 @@ func runPhaseG1DarkMermaidBaseline(t *testing.T, eng RenderEngine) {
 								el := ui.Image(item.svg).Fit(ui.Contain).Style(style.Width(item.drawW), style.Height(item.drawH))
 								el.Draw(func(p *ui.Painter, r ui.Rect) {
 									diagRects[item.name] = r
-									// Always draw via p.Image — NEVER p.Icon (Invariant I6).
 									p.Image(item.svg, r, ui.Contain)
 								})
 							})

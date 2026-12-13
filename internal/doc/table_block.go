@@ -13,10 +13,9 @@ import (
 )
 
 const (
-	// DefaultTableWidthPx is the fallback table container width when RenderHooks.TableWidthPx <= 0.
 	DefaultTableWidthPx float32 = 680
-	// MinTableColWidthPx prevents narrow columns from collapsing into single-character vertical wraps (Pitfall 4).
-	MinTableColWidthPx float32 = 72
+	MinTableColWidthPx  float32 = 72
+	tableBorderPx       float32 = 1
 )
 
 // TableColumnWidths distributes positive explicit pixel widths across table columns using
@@ -68,7 +67,6 @@ func TableColumnWidths(headers []string, rows [][]string, availablePx float32) [
 		sum += colW
 	}
 
-	// Normalize any floor-clamped excess proportionally across flexible columns above MinTableColWidthPx.
 	for sum > usable+0.5 {
 		excess := sum - usable
 		var flex float32
@@ -108,8 +106,6 @@ func cellDisplayWeight(s string) int {
 	return w
 }
 
-// TableRowSnapshot holds an immutable copy of one GFM table row's plain-text cells,
-// trimmed raw Markdown cell texts, and source line bounds (excluding trailing CR/LF).
 type TableRowSnapshot struct {
 	Header    bool
 	Cells     []string
@@ -118,17 +114,15 @@ type TableRowSnapshot struct {
 	LineEnd   int
 }
 
-// TableSnapshot holds an immutable, AST-independent copy of a GFM table's rows,
-// column alignments, precomputed fixed pixel column widths, and source bounds.
 type TableSnapshot struct {
-	Rows       []TableRowSnapshot
-	Align      []parser.Align
-	ColWidths  []float32
-	TotalW     float32
-	TableStart int
-	TableEnd   int
-	StartLine  int
-	EndLine    int
+	Rows        []TableRowSnapshot
+	Align       []parser.Align
+	ColWidths   []float32
+	TotalW      float32
+	TableStart  int
+	TableEnd    int
+	StartLine   int
+	EndLineExcl int
 }
 
 // ExtractTableSnapshot captures an immutable value copy of tableIdx from doc so
@@ -214,28 +208,18 @@ func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float
 	for _, cw := range colWidths {
 		totalW += cw
 	}
-	totalW += 2 // 1px left + 1px right container border
+	totalW += 2 * tableBorderPx
 
 	return TableSnapshot{
-		Rows:       allRows,
-		Align:      slices.Clone(tableBlock.Align),
-		ColWidths:  colWidths,
-		TotalW:     totalW,
-		TableStart: tStart,
-		TableEnd:   tEnd,
-		StartLine:  startLine,
-		EndLine:    endLine,
+		Rows:        allRows,
+		Align:       slices.Clone(tableBlock.Align),
+		ColWidths:   colWidths,
+		TotalW:      totalW,
+		TableStart:  tStart,
+		TableEnd:    tEnd,
+		StartLine:   startLine,
+		EndLineExcl: endLine + 1,
 	}, true
-}
-
-// BuildFixedWidthTableBlock renders a GFM table into e using fixed explicit pixel column widths
-// so MyGo editor.Block MeasureWithin(p.rect.W, 1e30) computes compact natural heights (~100-130 px).
-func BuildFixedWidthTableBlock(e ui.Element, doc *parser.Document, tableIdx int, tableWidthPx float32, dark bool) {
-	snap, ok := ExtractTableSnapshot(doc, tableIdx, tableWidthPx)
-	if !ok {
-		return
-	}
-	BuildFixedWidthTableSnapshot(e, snap, dark)
 }
 
 type tablePalette struct {
@@ -280,7 +264,6 @@ func tableAlignAttrs(snap TableSnapshot, cIdx int) (style.Attr, style.Attr) {
 	}
 }
 
-// BuildFixedWidthTableSnapshot renders a pre-extracted TableSnapshot into e using fixed pixel column widths.
 func BuildFixedWidthTableSnapshot(e ui.Element, snap TableSnapshot, dark bool) {
 	buildTableBlock(e, nil, snap, dark)
 }
@@ -334,7 +317,6 @@ func parseTableRowSpans(line string) (spans []tableCellSpan, hasLeadingPipe, has
 	return spans, hasLeadingPipe, hasTrailingPipe
 }
 
-// EscapeTableCellText flattens line breaks to spaces and escapes unescaped pipes for single-line GFM table cells.
 func EscapeTableCellText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -366,13 +348,10 @@ func EscapeTableCellText(s string) string {
 	return b.String()
 }
 
-// UnescapeTableCellText reverses GFM table pipe escapes for user-facing cell editing.
 func UnescapeTableCellText(s string) string {
 	return strings.ReplaceAll(s, `\|`, `|`)
 }
 
-// ComputeTableCellEdit computes a minimal surgical byte replacement on one GFM table line
-// without altering alignment delimiter rows, unrelated cells, or line endings (LF/CRLF).
 func ComputeTableCellEdit(src string, lineStart, lineEnd, colCount, colIdx int, escapedNewText string) (editStart, editEnd int, replacement string, cellTextOffsetInRepl int, ok bool) {
 	if lineStart < 0 || lineEnd < lineStart || lineEnd > len(src) || colIdx < 0 {
 		return 0, 0, "", 0, false
@@ -448,7 +427,6 @@ type TableCellRef struct {
 
 var inactiveTableCell = TableCellRef{TableLine: -1, Row: -1, Col: -1}
 
-// TableEditCallbacks wires doc-layer interactive table widgets to editor state and workspace actions.
 type TableEditCallbacks struct {
 	ApplyCellEdit            func(tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool)
 	AppendRowAt              func(tableLine int) (uint64, int, bool)
@@ -471,8 +449,6 @@ type mountedTableState struct {
 	lastSyncPreserved bool
 }
 
-// TableEditController coordinates mounted interactive table state and draft synchronization
-// across LivePreview renders without dropping focus on every cell keystroke.
 type TableEditController struct {
 	ActiveSig      *ui.Signal[TableCellRef]
 	LastOwnEditVer uint64
@@ -484,7 +460,6 @@ type TableEditController struct {
 	focusSeq          atomic.Uint64
 }
 
-// NewTableEditController allocates a TableEditController bound to cb.
 func NewTableEditController(cb TableEditCallbacks) *TableEditController {
 	return &TableEditController{
 		ActiveSig: ui.NewSignal(inactiveTableCell),
@@ -493,7 +468,6 @@ func NewTableEditController(cb TableEditCallbacks) *TableEditController {
 	}
 }
 
-// Callbacks returns a value copy of the controller's wired callbacks.
 func (c *TableEditController) Callbacks() TableEditCallbacks { return c.cb }
 
 // ActiveTableLine returns the start line of the currently active table, or -1 if none.
@@ -504,7 +478,6 @@ func (c *TableEditController) ActiveTableLine() int {
 	return c.ActiveSig.Peek().TableLine
 }
 
-// ActiveCellDraft returns the current raw text of the active cell draft signal.
 func (c *TableEditController) ActiveCellDraft() string {
 	if c == nil {
 		return ""
@@ -534,7 +507,6 @@ func (c *TableEditController) LastSyncPreservedStructure() bool {
 	return c.lastSyncPreserved
 }
 
-// ClearActiveCell deactivates any focused table cell without modifying document content.
 func (c *TableEditController) ClearActiveCell() {
 	if c == nil || c.ActiveSig == nil {
 		return
@@ -583,8 +555,6 @@ func tableCellPlain(snap TableSnapshot, rowIdx, colIdx int) string {
 	return ""
 }
 
-// SyncSnapshot updates reactive snapshot signals outside Build (in Watch apply / Project)
-// and refreshes the active cell draft when an external edit or Undo/Redo changes bufVer.
 func (c *TableEditController) SyncSnapshot(snap TableSnapshot, bufVer uint64) {
 	if c == nil {
 		return
@@ -789,8 +759,6 @@ func (c *TableEditController) handleCellTextKey(k ui.TextKey, mt *mountedTableSt
 	}
 }
 
-// BuildInteractiveTableBlock renders a GFM table with click-to-edit cells, single-line Markdown safety,
-// click-offset mapping via ShapeText, and header-delimiter double-click raw-source toggle.
 func BuildInteractiveTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot, dark bool) {
 	buildTableBlock(e, ctrl, snap, dark)
 }
@@ -815,7 +783,7 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 		ui.Column().Style(
 			style.Width(totalW),
 			style.Background(pal.surfaceBg),
-			style.BorderWidth(1),
+			style.BorderWidth(tableBorderPx),
 			style.BorderColor(pal.borderClr),
 			style.Radius(6),
 		).Children(func() {
@@ -832,7 +800,7 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 				}
 
 				ui.Row().Style(
-					style.Width(totalW-2),
+					style.Width(totalW-2*tableBorderPx),
 					style.Background(rowBg),
 					style.BorderWidth(0, 0, bottomBorder, 0),
 					style.BorderColor(pal.borderClr),
@@ -907,7 +875,7 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 							}, func() {
 								area := ui.TextAreaBase(mt.draftSig).
 									Lines(1, 16)
-								area.Key("editor.table.cell." + strconv.Itoa(rIdx) + "." + strconv.Itoa(cIdx)).
+								area.Key("editor.table.cell."+strconv.Itoa(rIdx)+"."+strconv.Itoa(cIdx)).
 									Style(
 										style.Width(innerW),
 										style.Padding(0),
@@ -1007,7 +975,7 @@ func buildTableBlock(e ui.Element, ctrl *TableEditController, snap TableSnapshot
 
 				if ctrl != nil && rIdx == 0 && len(snap.Rows) > 1 {
 					divider := ui.Box().Style(
-						style.Width(totalW-2),
+						style.Width(totalW-2*tableBorderPx),
 						style.Height(3),
 						style.Background(pal.borderClr),
 						style.Cursor(style.CursorPointer),
@@ -1047,9 +1015,7 @@ func tableEndInSource(src string, tStart, rawEnd int) int {
 	return rawEnd
 }
 
-// TableLineRangeAt returns the 0-based inclusive [startLine, endLine] of the GFM table
-// covering line, if any exists in sess.
-func TableLineRangeAt(sess *DocumentSession, line int) (startLine, endLine int, ok bool) {
+func TableLineRangeAt(sess *DocumentSession, line int) (startLine, endLineExcl int, ok bool) {
 	if sess == nil || sess.Buffer == nil {
 		return 0, 0, false
 	}
@@ -1073,13 +1039,12 @@ func TableLineRangeAt(sess *DocumentSession, line int) (startLine, endLine int, 
 		l0 := strings.Count(src[:tStart], "\n")
 		l1 := strings.Count(src[:endProbe], "\n")
 		if line >= l0 && line <= l1 {
-			return l0, l1, true
+			return l0, l1 + 1, true
 		}
 	}
 	return 0, 0, false
 }
 
-// SessionLineStartByte returns the byte offset of the start of 0-based line in sess.Buffer.
 func SessionLineStartByte(sess *DocumentSession, line int) int {
 	if sess == nil || sess.Buffer == nil {
 		return 0
@@ -1116,9 +1081,7 @@ func findTableSnapshotAtLine(sess *DocumentSession, tableLine int) (TableSnapsho
 	return TableSnapshot{}, "", false
 }
 
-// ApplyTableCellEdit performs a surgical in-place replacement of one cell in the GFM table
-// starting at tableLine inside sess, returning the new buffer version and caret byte offset.
-func ApplyTableCellEdit(sess *DocumentSession, tableLine, rowIdx, colIdx int, newRaw string) (uint64, int, bool) {
+func ApplyTableCellEdit(sess *DocumentSession, tableLine, rowIdx, colIdx int, newRaw string) (bufVer uint64, caretByte int, ok bool) {
 	snap, src, ok := findTableSnapshotAtLine(sess, tableLine)
 	if !ok || rowIdx < 0 || rowIdx >= len(snap.Rows) {
 		return 0, 0, false
@@ -1134,8 +1097,7 @@ func ApplyTableCellEdit(sess *DocumentSession, tableLine, rowIdx, colIdx int, ne
 	return sess.Buffer.Version(), es + offInRepl, true
 }
 
-// AppendTableRow appends a blank GFM body row preserving column count and buffer line endings (Invariant I2).
-func AppendTableRow(sess *DocumentSession, tableLine int) (uint64, int, bool) {
+func AppendTableRow(sess *DocumentSession, tableLine int) (bufVer uint64, newRowIdx int, ok bool) {
 	snap, _, ok := findTableSnapshotAtLine(sess, tableLine)
 	if !ok || len(snap.Rows) == 0 || len(snap.ColWidths) == 0 {
 		return 0, 0, false
@@ -1152,9 +1114,7 @@ func AppendTableRow(sess *DocumentSession, tableLine int) (uint64, int, bool) {
 	return sess.Buffer.Version(), len(snap.Rows), true
 }
 
-// DeleteTrailingEmptyTableRow removes the final non-header row if all cells are empty
-// and returns a clean byte offset right below the table for exiting edit mode.
-func DeleteTrailingEmptyTableRow(sess *DocumentSession, tableLine int) (uint64, int, bool) {
+func DeleteTrailingEmptyTableRow(sess *DocumentSession, tableLine int) (bufVer uint64, focusByte int, ok bool) {
 	snap, src, ok := findTableSnapshotAtLine(sess, tableLine)
 	if !ok || len(snap.Rows) < 2 {
 		return 0, 0, false
@@ -1184,7 +1144,7 @@ func DeleteTrailingEmptyTableRow(sess *DocumentSession, tableLine int) (uint64, 
 
 // ExitBelowTable returns the byte offset of the line immediately after the table,
 // appending a trailing line break at EOF when the table ends at EOF without one.
-func ExitBelowTable(sess *DocumentSession, tableLine int) (int, bool) {
+func ExitBelowTable(sess *DocumentSession, tableLine int) (focusByte int, ok bool) {
 	snap, src, ok := findTableSnapshotAtLine(sess, tableLine)
 	if !ok || len(snap.Rows) == 0 {
 		return 0, false

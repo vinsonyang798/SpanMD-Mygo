@@ -23,10 +23,8 @@ import (
 	"spanmd/internal/render"
 )
 
-// DefaultHandleCacheCapacity bounds parsed GPU *ui.SVG handles retained across repaints.
 const DefaultHandleCacheCapacity = 256
 
-// DefaultImageCacheCapacity bounds decoded LivePreview image sources retained across repaints.
 const DefaultImageCacheCapacity = 64
 
 const noLRUIdx int32 = -1
@@ -43,7 +41,6 @@ type imageCacheKey struct {
 	assetRev uint64
 }
 
-// HandleCacheStats exposes occupancy, hits/misses, and evictions for RenderBridge caches.
 type HandleCacheStats struct {
 	Len       int    `json:"len"`
 	Cap       int    `json:"cap"`
@@ -62,7 +59,6 @@ type lruNode[K comparable, V any] struct {
 	next int32
 }
 
-// boundedLRU is a fixed-capacity, index-backed LRU cache eliminating per-put node heap allocations.
 type boundedLRU[K comparable, V any] struct {
 	mu        sync.Mutex
 	cap       int
@@ -194,8 +190,6 @@ func (c *boundedLRU[K, V]) clear() {
 	c.tail = noLRUIdx
 }
 
-// RenderBridge is the sole gateway between internal/render SVG bytes, WorkspaceFs
-// image assets, and MyGo ui.Image / Painter.Image draw calls (Invariant I6).
 type RenderBridge struct {
 	engine render.RenderEngine
 	fs     spanfs.WorkspaceFs
@@ -210,7 +204,6 @@ type RenderBridge struct {
 	images  *boundedLRU[imageCacheKey, ui.ImageSource]
 }
 
-// NewRenderBridge constructs a RenderBridge with a bounded GPU *ui.SVG handle LRU.
 func NewRenderBridge(engine render.RenderEngine, workspaceFS spanfs.WorkspaceFs, theme SpanMDTheme, handleCap int) *RenderBridge {
 	if handleCap <= 0 {
 		handleCap = DefaultHandleCacheCapacity
@@ -225,21 +218,18 @@ func NewRenderBridge(engine render.RenderEngine, workspaceFS spanfs.WorkspaceFs,
 	}
 }
 
-// SetDocPath updates the active document path used to resolve relative Markdown assets.
 func (b *RenderBridge) SetDocPath(path string) {
 	b.mu.Lock()
 	b.docPath = path
 	b.mu.Unlock()
 }
 
-// DocPath returns the current document path for relative asset resolution.
 func (b *RenderBridge) DocPath() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.docPath
 }
 
-// SetTheme updates the active SpanMDTheme and bumps MeasureEpoch when typography changes.
 func (b *RenderBridge) SetTheme(theme SpanMDTheme) {
 	b.mu.Lock()
 	if b.theme.Typography != theme.Typography || b.theme.Dark != theme.Dark {
@@ -249,7 +239,6 @@ func (b *RenderBridge) SetTheme(theme SpanMDTheme) {
 	b.mu.Unlock()
 }
 
-// Theme returns a snapshot of the active SpanMDTheme.
 func (b *RenderBridge) Theme() SpanMDTheme {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -274,16 +263,12 @@ func (b *RenderBridge) imageEpochNow() uint64 {
 	return b.imageEpoch
 }
 
-// HandleCacheCap returns the maximum capacity of the *ui.SVG handle cache.
 func (b *RenderBridge) HandleCacheCap() int { return b.handles.cap }
 
-// HandleCacheLen returns the number of cached *ui.SVG handles currently retained.
 func (b *RenderBridge) HandleCacheLen() int { return b.handles.len() }
 
-// HandleCacheEvictions returns total LRU evictions observed.
 func (b *RenderBridge) HandleCacheEvictions() uint64 { return b.handles.evictionsCount() }
 
-// Stats returns a point-in-time snapshot of GPU handle and bitmap cache utilization.
 func (b *RenderBridge) Stats() HandleCacheStats {
 	curLen, maxCap, highWater, hits, misses, evictions := b.handles.statsSnapshot()
 	imgLen, imgCap, _, _, _, _ := b.images.statsSnapshot()
@@ -299,8 +284,7 @@ func (b *RenderBridge) Stats() HandleCacheStats {
 	}
 }
 
-// ClearHandleCache empties the cached *ui.SVG handles.
-func (b *RenderBridge) ClearHandleCache() { b.handles.clear() }
+func (b *RenderBridge) clearHandleCache() { b.handles.clear() }
 
 // ClearImageCache empties the cached LivePreview ui.ImageSource entries and bumps the image epoch
 // so stale in-flight async loads cannot re-populate invalidated entries.
@@ -316,7 +300,6 @@ func (b *RenderBridge) ClearImageCache() {
 	}
 }
 
-// MeasureTextFunc binds ctx.ShapeText into a render.TextMeasureFunc for slot measurement.
 func (b *RenderBridge) MeasureTextFunc(ctx *ui.Context, fontSizePx float32) render.TextMeasureFunc {
 	if ctx == nil || fontSizePx <= 0 {
 		return nil
@@ -340,15 +323,41 @@ func (b *RenderBridge) MeasureTextFunc(ctx *ui.Context, fontSizePx float32) rend
 		if len(layout.Lines) > 0 && layout.Lines[0].Width > adv {
 			adv = layout.Lines[0].Width
 		}
+		if strings.HasSuffix(text, " ") {
+			// mygo ShapeText trims trailing ASCII space (internal/text/layout.go hangs()).
+			adv += 0.28 * fontSizePx
+		}
 		return float64(adv / fontSizePx), adv > 0
 	}
 }
 
-// ResolveExplicitSVG rewrites currentColor -> fgHex and parses/caches a *ui.SVG handle.
-// Callers MUST draw returned handles exclusively via ui.Image or p.Image (never ui.Icon/p.Icon).
-func (b *RenderBridge) ResolveExplicitSVG(svgBytes []byte, display bool, fgHex string) (*ui.SVG, error) {
+type ExplicitSVG struct {
+	doc *ui.SVG
+}
+
+func (s ExplicitSVG) Valid() bool { return s.doc != nil }
+
+func (s ExplicitSVG) Size() (float32, float32) {
+	if s.doc == nil {
+		return 0, 0
+	}
+	return s.doc.Size()
+}
+
+func (s ExplicitSVG) Draw(p *ui.Painter, r ui.Rect, fit ui.Fit) {
+	if s.doc == nil || p == nil {
+		return
+	}
+	p.Image(s.doc, r, fit)
+}
+
+func (s ExplicitSVG) Image() *ui.ImageElement {
+	return ui.Image(s.doc)
+}
+
+func (b *RenderBridge) ResolveExplicitSVG(svgBytes []byte, display bool, fgHex string) (ExplicitSVG, error) {
 	if len(svgBytes) == 0 {
-		return nil, errors.New("empty SVG bytes")
+		return ExplicitSVG{}, errors.New("empty SVG bytes")
 	}
 	key := svgCacheKey{
 		hash:    sha256.Sum256(svgBytes),
@@ -356,18 +365,17 @@ func (b *RenderBridge) ResolveExplicitSVG(svgBytes []byte, display bool, fgHex s
 		fgHex:   fgHex,
 	}
 	if cached, ok := b.handles.get(key); ok {
-		return cached, nil
+		return ExplicitSVG{doc: cached}, nil
 	}
 	explicit := render.WithExplicitColor(svgBytes, fgHex)
 	parsed, err := ui.ParseSVG(explicit)
 	if err != nil {
-		return nil, err
+		return ExplicitSVG{}, err
 	}
 	b.handles.put(key, parsed)
-	return parsed, nil
+	return ExplicitSVG{doc: parsed}, nil
 }
 
-// RenderInlineMath converts a LaTeX fragment into a baseline-aligned markdown.InlineObject.
 func (b *RenderBridge) RenderInlineMath(ctx *ui.Context, tex string, size float32) (markdown.InlineObject, bool) {
 	if b.engine == nil {
 		return markdown.InlineObject{}, false
@@ -396,8 +404,8 @@ func (b *RenderBridge) RenderInlineMath(ctx *ui.Context, tex string, size float3
 	}
 
 	w := float32(art.Metrics.WidthEm) * size
-	h := float32(art.Metrics.HeightEm) * size
-	d := float32(art.Metrics.DepthEm) * size
+	h := float32(art.Metrics.AscentEm) * size
+	d := float32(art.Metrics.DescentEm) * size
 	if w <= 0 || h <= 0 {
 		sw, sh := svgDoc.Size()
 		w, h = sw, sh
@@ -411,13 +419,11 @@ func (b *RenderBridge) RenderInlineMath(ctx *ui.Context, tex string, size float3
 		Height: h,
 		Depth:  d,
 		Draw: func(p *ui.Painter, r ui.Rect) {
-			// Invariant I6: p.Image only, NEVER p.Icon on <text> SVGs.
-			p.Image(svgDoc, r, ui.Contain)
+			svgDoc.Draw(p, r, ui.Contain)
 		},
 	}, true
 }
 
-// BuildDisplayMathBlock emits native MyGo elements for all 4 display math degradation states.
 func (b *RenderBridge) BuildDisplayMathBlock(ctx *ui.Context, tex string) {
 	th, epoch := b.themeAndEpoch()
 	if b.engine == nil {
@@ -459,7 +465,7 @@ func (b *RenderBridge) BuildDisplayMathBlock(ctx *ui.Context, tex string) {
 	}
 
 	w := float32(art.Metrics.WidthEm) * emPx
-	h := float32(art.Metrics.HeightEm+art.Metrics.DepthEm) * emPx
+	h := float32(art.Metrics.AscentEm+art.Metrics.DescentEm) * emPx
 	if w <= 0 || h <= 0 {
 		sw, sh := svgDoc.Size()
 		w, h = sw, sh
@@ -478,7 +484,7 @@ func (b *RenderBridge) BuildDisplayMathBlock(ctx *ui.Context, tex string) {
 	).Children(func() {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Basis(0))
-			ui.Image(svgDoc).Fit(ui.Contain).Style(
+			svgDoc.Image().Fit(ui.Contain).Style(
 				style.Width(w),
 				style.Height(h),
 				style.MaxWidth(style.Percent(100)),
@@ -549,7 +555,6 @@ func (b *RenderBridge) renderMathErrorCard(th SpanMDTheme, code, detail, raw str
 	})
 }
 
-// BuildMermaidBlock renders a fenced ```mermaid code block as a vector diagram card.
 func (b *RenderBridge) BuildMermaidBlock(src string) {
 	th := b.Theme()
 	if b.engine == nil {
@@ -612,7 +617,7 @@ func (b *RenderBridge) BuildMermaidBlock(src string) {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.SpaceBetween)).Children(func() {
 			ui.Text("Mermaid Diagram").Style(style.TextColor(th.MutedText), style.FontSize(11), style.FontWeight(style.Semibold))
 		})
-		ui.Image(svgDoc).Fit(ui.Contain).Style(
+		svgDoc.Image().Fit(ui.Contain).Style(
 			style.Width(drawW),
 			style.Height(drawH),
 			style.MaxWidth(style.Percent(100)),
@@ -635,12 +640,10 @@ func (b *RenderBridge) renderMermaidFallback(th SpanMDTheme, msg, src string) {
 	})
 }
 
-// LoadMarkdownImage resolves local files and data: URIs against the current DocPath via WorkspaceFs (Invariant I3).
 func (b *RenderBridge) LoadMarkdownImage(rawLink string) (ui.ImageSource, error) {
 	return b.LoadMarkdownImageForDoc(b.DocPath(), rawLink)
 }
 
-// LoadMarkdownImageForDoc resolves local files and data: URIs against an explicit docPath via WorkspaceFs (Invariant I3).
 func (b *RenderBridge) LoadMarkdownImageForDoc(docPath, rawLink string) (ui.ImageSource, error) {
 	if b.fs == nil {
 		return nil, errors.New("workspace filesystem not configured")
@@ -714,7 +717,6 @@ func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
 	return ui.DecodeBitmap(data)
 }
 
-// BuildImageBlock emits a LivePreview image card, resolving and caching decoded assets via WorkspaceFs.
 func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoaded func()) {
 	if ctx == nil {
 		ctx = ui.Current()
@@ -915,7 +917,6 @@ func resolveSpanMDAnchorBlock(d *parser.Document, name string) int {
 	return lastBefore
 }
 
-// MarkdownOptions builds a markdown.Options backed by RenderBridge and WorkspaceFs.
 func (b *RenderBridge) MarkdownOptions(ctx *ui.Context) *markdown.Options {
 	th := b.Theme()
 	return &markdown.Options{

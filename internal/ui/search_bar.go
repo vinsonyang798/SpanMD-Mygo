@@ -64,8 +64,6 @@ func buildInlineBarButton(th SpanMDTheme, label, key, action string, dispatch fu
 		})
 }
 
-// BuildSearchBar mounts the reactive in-document find bar wrapped in ui.Show
-// so closing search prunes search.bar from the view tree.
 func BuildSearchBar(m *WorkspaceModel, dispatch func(string)) {
 	if m == nil {
 		return
@@ -106,17 +104,10 @@ func BuildSearchBar(m *WorkspaceModel, dispatch func(string)) {
 				inp.Key("search.input").
 					Label("Find in document").
 					Style(inlineBarInputStyle(th, th.Typography.ProseFont, 13, 280, 360)).
-					AutoFocus()
-
-				// Watch runs signal writes (SearchCountSig, snapshot) in apply rather than an Effect
-				// while guarding CloseSearch's query reset with Peek so searchOpen cannot bounce back.
-				ui.Watch(func() string {
-					return m.SearchQuerySig.Get()
-				}, func(q, _ string) {
-					if m.SearchOpenSig.Peek() {
-						m.UpdateSearchQuery(q)
-					}
-				})
+					AutoFocus().
+					OnChange(func() {
+						m.UpdateSearchQuery(m.SearchQuerySig.Peek())
+					})
 
 				ui.Effect(func() {
 					if m.SearchFocusTickSig.Get() > 0 && m.SearchOpenSig.Peek() {

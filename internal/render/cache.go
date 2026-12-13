@@ -28,8 +28,6 @@ type lruNode[K comparable, V any] struct {
 	next int32
 }
 
-// byteLRU is a fixed-capacity, index-backed bounded LRU cache designed to minimize
-// Go GC heap-pointer scanning and avoid per-node allocations once saturated.
 type byteLRU[K comparable, V any] struct {
 	mu    sync.Mutex
 	cap   int
@@ -166,7 +164,6 @@ func sha256String(s string) [32]byte {
 	if len(s) == 0 {
 		return sha256.Sum256(nil)
 	}
-	// Read-only view avoids allocating a []byte copy on cache lookup.
 	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
 }
 

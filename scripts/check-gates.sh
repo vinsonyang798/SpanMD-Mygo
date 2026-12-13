@@ -48,6 +48,13 @@ rules = [
         "github.com/zkrebbekx/go-mermaid",
         "os/exec",
     ]),
+    ("spanmd/internal/automation", [
+        "github.com/egoist/mygo",
+        "spanmd/internal/fs",
+        "spanmd/internal/doc",
+        "spanmd/internal/render",
+        "spanmd/internal/ui",
+    ]),
 ]
 
 def matches_pkg(pkg, prefix):
@@ -143,38 +150,43 @@ def strip_go_comments(src):
         i += 1
     return "".join(out)
 
-def iter_go_files():
+def iter_go_files(include_tests=False):
     for base in ("cmd", "internal"):
         base_dir = os.path.join(root, base)
         if not os.path.isdir(base_dir):
             continue
         for dirpath, _, filenames in os.walk(base_dir):
             for fname in sorted(filenames):
-                if not fname.endswith(".go") or fname.endswith("_test.go"):
+                if not fname.endswith(".go"):
+                    continue
+                if not include_tests and fname.endswith("_test.go"):
                     continue
                 full = os.path.join(dirpath, fname)
                 rel = os.path.relpath(full, root).replace(os.sep, "/")
                 yield rel, full
 
 i3_re = re.compile(
-    r"\b(?:os\.(?:ReadFile|WriteFile|Open|OpenFile|Create|ReadDir|Mkdir|MkdirAll|Remove|RemoveAll|Rename)"
-    r"|filepath\.(?:Walk|WalkDir)"
+    r"\b(?:os\.(?:ReadFile|WriteFile|Open|OpenFile|Create|ReadDir|Mkdir|MkdirAll|Remove|RemoveAll|Rename|Stat|Lstat|Chmod|Symlink|Link)"
+    r"|filepath\.(?:Walk|WalkDir|EvalSymlinks)"
     r"|exec\.Command(?:Context)?)\s*\("
 )
 icon_re = re.compile(r"\b(?:ui|p)\.Icon\s*\(")
 select_re = re.compile(r"\.Select\s*\(")
+insert_re = re.compile(r"\.Insert\s*\(")
+editor_scroll_re = re.compile(r"\b(?:[A-Za-z0-9_]*[Ss]tate|st)\.ScrollTo\s*\(")
 width0_re = re.compile(r"\bWidth\s*\(\s*0\s*\)")
 grow1_re = re.compile(r"\bGrow\s*\(\s*1\s*\)")
 
 errors = []
-for rel, full in iter_go_files():
+for rel, full in iter_go_files(include_tests=True):
+    is_test = rel.endswith("_test.go")
     with open(full, "r", encoding="utf-8") as f:
         orig_text = f.read()
     stripped_text = strip_go_comments(orig_text)
     orig_lines = orig_text.splitlines()
     stripped_lines = stripped_text.splitlines()
 
-    if rel.startswith(("internal/ui/", "internal/doc/", "cmd/spanmd/")):
+    if not is_test and rel.startswith(("internal/ui/", "internal/doc/", "cmd/spanmd/")):
         for lineno, line in enumerate(stripped_lines, 1):
             if m := i3_re.search(line):
                 errors.append(f"FAIL [I3]: {rel}:{lineno}: direct FS/exec call {m.group(0).strip()} forbidden outside internal/fs")
@@ -182,18 +194,22 @@ for rel, full in iter_go_files():
     for lineno, line in enumerate(stripped_lines, 1):
         orig_line = orig_lines[lineno - 1] if lineno - 1 < len(orig_lines) else ""
         if icon_re.search(line):
-            if rel.startswith("internal/render/") or rel == "internal/ui/render_bridge.go":
+            if rel.startswith("internal/render/") or rel.startswith("internal/ui/render_bridge"):
                 errors.append(f"FAIL [I6]: {rel}:{lineno}: Icon() forbidden in render/RenderBridge (deadlocks on <text> SVGs)")
             elif "spanmd:allow-non-text-icon" not in orig_line:
                 errors.append(f"FAIL [I6]: {rel}:{lineno}: Icon() requires // spanmd:allow-non-text-icon guard")
 
-    if rel.startswith("internal/ui/") and rel != "internal/ui/editor_controller.go":
+    if not is_test and rel.startswith("internal/ui/") and rel != "internal/ui/editor_controller.go":
         for lineno, line in enumerate(stripped_lines, 1):
             orig_line = orig_lines[lineno - 1] if lineno - 1 < len(orig_lines) else ""
             if select_re.search(line) and "SelectAndRefresh" not in orig_line:
                 errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct .Select() forbidden; route via EditorController.SelectAndRefresh")
+            if insert_re.search(line):
+                errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct .Insert() forbidden; route via EditorController.InsertAtSelectionAndRefresh")
+            if editor_scroll_re.search(line):
+                errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct editor.State.ScrollTo() forbidden; route via EditorController.ScrollToLine")
 
-    if rel == "internal/doc/table_block.go":
+    if not is_test and rel == "internal/doc/table_block.go":
         if width0_re.search(stripped_text) and grow1_re.search(stripped_text):
             errors.append(f"FAIL [Pitfall 4]: {rel}: Width(0) combined with Grow(1) forbidden inside table_block.go")
 

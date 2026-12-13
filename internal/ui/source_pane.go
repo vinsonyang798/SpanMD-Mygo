@@ -85,9 +85,31 @@ func (s *editorOutlineScrollSync) Observe(ctx *ui.Context, m *WorkspaceModel, st
 	}
 }
 
-// BuildSourcePane mounts the editable Source mode pane under
-// automation.SemanticEditorSourcePane, clearing any LivePreview decorations and
-// syncing editor buffer/selection changes back to WorkspaceModel.
+func watchEditorSync(st *editor.State, onSync func()) {
+	if st == nil || onSync == nil {
+		return
+	}
+	var (
+		lastSyncVer  uint64
+		lastSyncSels []editor.Selection
+		hasSyncKey   bool
+		syncRev      uint64
+	)
+	ui.Watch(func() uint64 {
+		ver := st.Version()
+		sels := st.Selections()
+		if !hasSyncKey || ver != lastSyncVer || !slices.Equal(sels, lastSyncSels) {
+			lastSyncVer = ver
+			lastSyncSels = sels
+			hasSyncKey = true
+			syncRev++
+		}
+		return syncRev
+	}, func(_, _ uint64) {
+		onSync()
+	})
+}
+
 func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 	if m == nil {
 		ui.Column().
@@ -146,26 +168,7 @@ func BuildSourcePane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) 
 				}
 				m.ClearPreviewBlockBounds()
 				m.ConfigureEditorState(sess, dispatch)
-
-				var (
-					lastSyncVer  uint64
-					lastSyncSels []editor.Selection
-					hasSyncKey   bool
-					syncRev      uint64
-				)
-				ui.Watch(func() uint64 {
-					ver := st.Version()
-					sels := st.Selections()
-					if !hasSyncKey || ver != lastSyncVer || !slices.Equal(sels, lastSyncSels) {
-						lastSyncVer = ver
-						lastSyncSels = sels
-						hasSyncKey = true
-						syncRev++
-					}
-					return syncRev
-				}, func(_, _ uint64) {
-					m.SyncFromEditor()
-				})
+				watchEditorSync(st, m.SyncFromEditor)
 
 				ui.Show(func() bool {
 					return m.IMEMarkedTextSig.Get() != ""

@@ -61,7 +61,7 @@ func TestLineEndingFidelityAndUndoRedo(t *testing.T) {
 	cases := []struct {
 		name     string
 		initial  string
-		wantEnd  string
+		wantEnd  LineEnding
 		replace  string
 		with     string
 		expected string
@@ -69,7 +69,7 @@ func TestLineEndingFidelityAndUndoRedo(t *testing.T) {
 		{
 			name:     "lf",
 			initial:  "# Title\nunchanged 1\nedit me\nunchanged 2\n",
-			wantEnd:  "LF",
+			wantEnd:  LineEndingLF,
 			replace:  "edit me",
 			with:     "edited!",
 			expected: "# Title\nunchanged 1\nedited!\nunchanged 2\n",
@@ -77,7 +77,7 @@ func TestLineEndingFidelityAndUndoRedo(t *testing.T) {
 		{
 			name:     "crlf",
 			initial:  "# Title\r\nunchanged 1\r\nedit me\r\nunchanged 2\r\n",
-			wantEnd:  "CRLF",
+			wantEnd:  LineEndingCRLF,
 			replace:  "edit me",
 			with:     "edited!\nadded line",
 			expected: "# Title\r\nunchanged 1\r\nedited!\r\nadded line\r\nunchanged 2\r\n",
@@ -85,7 +85,7 @@ func TestLineEndingFidelityAndUndoRedo(t *testing.T) {
 		{
 			name:     "mixed",
 			initial:  "# Title\r\nmiddle lf\nedit me\r\ntail crlf\r\n",
-			wantEnd:  "MIXED",
+			wantEnd:  LineEndingMixed,
 			replace:  "edit me",
 			with:     "edited!",
 			expected: "# Title\r\nmiddle lf\nedited!\r\ntail crlf\r\n",
@@ -144,13 +144,11 @@ func TestExternalReloadPreservesUndoAndEndings(t *testing.T) {
 	initial := "# Header\r\nmiddle lf\nbody line 1\r\nbody line 2\r\n"
 	sess := NewDocumentSession("mixed.md", initial, ModeSource)
 
-	// User appends a local edit at EOF.
 	eof := sess.Buffer.Len()
 	if !sess.ApplyEdit(eof, eof, "local edit\n") {
 		t.Fatal("local ApplyEdit failed")
 	}
 
-	// Disk changes an earlier line while keeping untouched middle LF and tail CRLF intact.
 	diskUpdate := "<!-- remote comment -->\r\n# Header updated\r\nmiddle lf\nbody line 1\r\nbody line 2\r\nlocal edit\r\n"
 	if !sess.ApplyExternalReload(diskUpdate, false) {
 		t.Fatal("ApplyExternalReload returned false")
@@ -174,7 +172,6 @@ func TestExternalReloadPreservesUndoAndEndings(t *testing.T) {
 		t.Fatal("remote reload polluted undo stack beyond user edit")
 	}
 
-	// Clean-buffer reload with markSaved=true marks clean.
 	cleanReload := "<!-- remote comment -->\r\n# Header updated\r\nmiddle lf\nbody line 1 refreshed\r\nbody line 2\r\n"
 	if !sess.ApplyExternalReload(cleanReload, true) {
 		t.Fatal("clean ApplyExternalReload failed")
@@ -234,7 +231,6 @@ func TestOutlineExtractionAndNavigation(t *testing.T) {
 		t.Fatalf("PrevHeading wrap failed: %+v (%v)", prev, ok)
 	}
 
-	// Editing a heading title updates Outline title cleanly.
 	insertAt := len("# 第一章")
 	sess.ApplyEdit(insertAt, insertAt, "补充")
 	if !strings.Contains(sess.Outline[0].Title, "补充") {
@@ -327,31 +323,25 @@ func TestFormattingToggleParity(t *testing.T) {
 	sess := NewDocumentSession("fmt.md", "hello 世界 end", ModeSource)
 	mid := strings.Index(sess.Buffer.String(), "世界")
 
-	// Clamp mid-rune offset and wrap "世界".
 	s, e, ok := sess.ToggleBold(mid+1, mid+len("世界"))
 	if !ok || sess.Buffer.String() != "hello **世界** end" {
 		t.Fatalf("bold wrap failed: (%d,%d,%v) buf=%q", s, e, ok, sess.Buffer.String())
 	}
-	// Outer unwrap while keeping inner selection.
 	s, e, ok = sess.ToggleBold(s, e)
 	if !ok || sess.Buffer.String() != "hello 世界 end" || sess.Buffer.Slice(s, e) != "世界" {
 		t.Fatalf("outer bold unwrap failed: (%d,%d,%v) buf=%q", s, e, ok, sess.Buffer.String())
 	}
 
-	// Wrap inside bold + italic distinction (`*` vs `**` vs `***`).
-	s, e, _ = sess.ToggleBold(s, e) // **世界**
-	// With only ** surrounding "世界", ToggleItalic wraps rather than unwrapping **.
+	s, e, _ = sess.ToggleBold(s, e)
 	s2, e2, ok := sess.ToggleItalic(s, e)
 	if !ok || sess.Buffer.String() != "hello ***世界*** end" {
 		t.Fatalf("italic inside bold failed: (%d,%d,%v) buf=%q", s2, e2, ok, sess.Buffer.String())
 	}
-	// Unwrap single * layer while leaving ** intact.
 	s3, e3, ok := sess.ToggleItalic(s2, e2)
 	if !ok || sess.Buffer.String() != "hello **世界** end" || sess.Buffer.Slice(s3, e3) != "世界" {
 		t.Fatalf("italic unwrap inside *** failed: (%d,%d,%v) buf=%q", s3, e3, ok, sess.Buffer.String())
 	}
 
-	// Inside-marker unwrap when markers are part of selection (`code`).
 	cPos := strings.Index(sess.Buffer.String(), "hello")
 	s4, e4, ok := sess.ToggleInlineCode(cPos, cPos+len("hello"))
 	if !ok || !strings.HasPrefix(sess.Buffer.String(), "`hello`") {
@@ -362,7 +352,6 @@ func TestFormattingToggleParity(t *testing.T) {
 		t.Fatalf("inner inline code unwrap failed: (%d,%d) %q", s5, e5, sess.Buffer.String())
 	}
 
-	// Empty selection inserts marker pair with centered caret.
 	end := sess.Buffer.Len()
 	c0, c1, ok := sess.ToggleStrikethrough(end, end)
 	if !ok || c0 != c1 || !strings.HasSuffix(sess.Buffer.String(), "~~~~") || c0 != end+2 {
@@ -373,8 +362,8 @@ func TestFormattingToggleParity(t *testing.T) {
 func TestLiveSession200KBWorkflow(t *testing.T) {
 	base := makeLargeMarkdownFixture(200 * 1024)
 
-	for _, endingMode := range []string{"CRLF", "MIXED"} {
-		t.Run(endingMode, func(t *testing.T) {
+	for _, endingMode := range []LineEnding{LineEndingCRLF, LineEndingMixed} {
+		t.Run(string(endingMode), func(t *testing.T) {
 			lines := strings.SplitAfter(base, "\n")
 			var rawBuilder strings.Builder
 			rawBuilder.Grow(len(base) + len(lines))
@@ -384,7 +373,7 @@ func TestLiveSession200KBWorkflow(t *testing.T) {
 				}
 				trimmed := strings.TrimSuffix(ln, "\n")
 				rawBuilder.WriteString(trimmed)
-				if endingMode == "CRLF" || (idx+1)%5 != 0 {
+				if endingMode == LineEndingCRLF || (idx+1)%5 != 0 {
 					rawBuilder.WriteString("\r\n")
 				} else {
 					rawBuilder.WriteByte('\n')
@@ -397,14 +386,12 @@ func TestLiveSession200KBWorkflow(t *testing.T) {
 				t.Fatalf("LineEnding=%q, want %q", sess.LineEnding, endingMode)
 			}
 
-			// 1. Mid-document insert.
 			midMarker := strings.Index(sess.Buffer.String(), "## 模块标题 Section")
 			mid := midMarker + strings.Index(sess.Buffer.String()[midMarker:], "正文段落")
 			if !sess.ApplyEdit(mid, mid, "关键修订 ") {
 				t.Fatal("mid-document insert failed")
 			}
 
-			// 2. Toggle bold around inserted CJK token near tail, preserving middle edits.
 			tailAnchor := strings.LastIndex(sess.Buffer.String(), "原生渲染测试")
 			if tailAnchor < 0 {
 				t.Fatal("missing tail anchor")
@@ -414,7 +401,6 @@ func TestLiveSession200KBWorkflow(t *testing.T) {
 				t.Fatalf("tail ToggleBold failed: (%d,%d,%v)", bStart, bEnd, ok)
 			}
 
-			// 3. Apply external edit to the very first line while keeping tail bold & mid edits.
 			curRaw := sess.SerializedString()
 			remoteBanner := "<!-- external-watch-sync -->\r\n"
 			if !sess.ApplyExternalReload(remoteBanner+curRaw, false) {
@@ -424,7 +410,6 @@ func TestLiveSession200KBWorkflow(t *testing.T) {
 				t.Fatal("local Undo lost after non-overlapping remote reload")
 			}
 
-			// 4. Undo removes only ToggleBold, Redo restores it; untouched endings stay verbatim.
 			if !sess.Undo() || strings.Contains(sess.Buffer.String(), "**原生渲染测试**") {
 				t.Fatalf("Undo did not revert tail bold edit cleanly")
 			}
@@ -432,7 +417,6 @@ func TestLiveSession200KBWorkflow(t *testing.T) {
 				t.Fatalf("Redo did not restore tail bold edit cleanly")
 			}
 
-			// 5. Outline & search navigation on 200 KB doc.
 			if len(sess.Outline) < 100 {
 				t.Fatalf("expected >=100 headings in 200KB fixture, got %d", len(sess.Outline))
 			}
@@ -445,14 +429,12 @@ func TestLiveSession200KBWorkflow(t *testing.T) {
 				t.Fatalf("search matches for local insert = %d, want 1", matches)
 			}
 
-			// 6. Verify untouched tail CRLF/MIXED lines remain byte-identical to initial fixture.
 			finalDisk := sess.SerializedString()
 			if !strings.HasPrefix(finalDisk, remoteBanner) {
 				t.Fatalf("remote banner missing at start of serialized 200KB output")
 			}
 			origLines := strings.SplitAfter(raw, "\n")
 			finalLines := strings.SplitAfter(finalDisk, "\n")
-			// Line count shifted by +1 for remoteBanner; check 20 untouched suffix lines match byte-for-byte.
 			tailOffset := 12
 			for i := 1; i <= 10; i++ {
 				ol := origLines[len(origLines)-tailOffset-i]
@@ -478,32 +460,32 @@ func makeLargeMarkdownFixture(targetBytes int) string {
 
 func TestApplyExternalReloadPreservesDiskLineEndingTransitions(t *testing.T) {
 	cases := []struct {
-		name           string
-		initial        string
-		disk           string
-		seedUndo       bool
-		wantEnding     string
-		wantDirty      bool
+		name       string
+		initial    string
+		disk       string
+		seedUndo   bool
+		wantEnding LineEnding
+		wantDirty  bool
 	}{
 		{
 			name:       "lf_to_crlf_with_text_edit",
 			initial:    "a\nb\nc\n",
 			disk:       "a\r\nB\r\nc\r\n",
-			wantEnding: "CRLF",
+			wantEnding: LineEndingCRLF,
 			wantDirty:  false,
 		},
 		{
 			name:       "crlf_to_lf_with_text_edit",
 			initial:    "a\r\nb\r\nc\r\n",
 			disk:       "a\nB\nc\n",
-			wantEnding: "LF",
+			wantEnding: LineEndingLF,
 			wantDirty:  false,
 		},
 		{
 			name:       "lf_appends_crlf_becomes_mixed",
 			initial:    "a\nb\n",
 			disk:       "a\nb\nc\r\n",
-			wantEnding: "MIXED",
+			wantEnding: LineEndingMixed,
 			wantDirty:  false,
 		},
 		{
@@ -511,7 +493,7 @@ func TestApplyExternalReloadPreservesDiskLineEndingTransitions(t *testing.T) {
 			initial:    "a\nb\nc\n",
 			disk:       "a\r\nb\nc\r\n",
 			seedUndo:   true,
-			wantEnding: "MIXED",
+			wantEnding: LineEndingMixed,
 			wantDirty:  false,
 		},
 		{
@@ -519,7 +501,7 @@ func TestApplyExternalReloadPreservesDiskLineEndingTransitions(t *testing.T) {
 			initial:    "a\r\nb\nc\n",
 			disk:       "a\nb\r\nc\n",
 			seedUndo:   true,
-			wantEnding: "MIXED",
+			wantEnding: LineEndingMixed,
 			wantDirty:  false,
 		},
 	}

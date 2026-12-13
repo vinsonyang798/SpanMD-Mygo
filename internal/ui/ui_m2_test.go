@@ -110,7 +110,6 @@ func TestM2ShellToolbarShortcutsAndWorkspace(t *testing.T) {
 		}
 	}
 
-	// Toggle sidebar via toolbar click and Ctrl+Shift+B.
 	if !model.SidebarOpenSig.Peek() {
 		t.Fatalf("expected SidebarOpenSig initially true")
 	}
@@ -127,7 +126,6 @@ func TestM2ShellToolbarShortcutsAndWorkspace(t *testing.T) {
 		t.Fatalf("expected SidebarOpenSig true after Ctrl+Shift+B")
 	}
 
-	// Toggle outline via toolbar click and Ctrl+Shift+O.
 	if !model.OutlineOpenSig.Peek() {
 		t.Fatalf("expected OutlineOpenSig initially true")
 	}
@@ -144,7 +142,6 @@ func TestM2ShellToolbarShortcutsAndWorkspace(t *testing.T) {
 		t.Fatalf("expected OutlineOpenSig true after Ctrl+Shift+O")
 	}
 
-	// Toggle split mode via Split toolbar button and verify mode badge updates.
 	if err := tt.Click("Split"); err != nil {
 		t.Fatalf("click Split: %v", err)
 	}
@@ -160,7 +157,6 @@ func TestM2ShellToolbarShortcutsAndWorkspace(t *testing.T) {
 		t.Fatalf("expected Read mode after toggling Split off, mode=%v", model.Mode())
 	}
 
-	// Open search via Find toolbar button and close via Escape.
 	if err := tt.Click("Find"); err != nil {
 		t.Fatalf("click Find: %v", err)
 	}
@@ -174,7 +170,6 @@ func TestM2ShellToolbarShortcutsAndWorkspace(t *testing.T) {
 		t.Fatalf("expected SearchOpen false after Escape")
 	}
 
-	// Open second file in workspace, switch tabs, and close tab.
 	if err := model.OpenPath(ctx, notesPath); err != nil {
 		t.Fatalf("OpenPath notes.md: %v", err)
 	}
@@ -261,7 +256,6 @@ func TestM2WatchExternalReloadPreservesUndoAndGuardsDirty(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Make a local edit, persist & MarkSaved so buffer is clean while CanUndo() == true.
 	model.SetMode(doc.ModeSource)
 	model.mu.Lock()
 	cleanSess := model.activeSessionLocked()
@@ -279,7 +273,6 @@ func TestM2WatchExternalReloadPreservesUndoAndGuardsDirty(t *testing.T) {
 	cleanSess.MarkSaved()
 	model.SyncSnapshot()
 
-	// Let watcher settle any event from our own save.
 	time.Sleep(150 * time.Millisecond)
 	drainMain()
 	tt.Frame()
@@ -288,7 +281,6 @@ func TestM2WatchExternalReloadPreservesUndoAndGuardsDirty(t *testing.T) {
 		t.Fatalf("expected clean buffer with CanUndo=true, dirty=%v canUndo=%v", cleanSess.Dirty, cleanSess.CanUndo())
 	}
 
-	// External non-overlapping append on disk -> Watch triggers EditRemote reload preserving CanUndo.
 	externalText := savedText + "\n## Appended Externally\n"
 	if err := os.WriteFile(cleanPath, []byte(externalText), 0o644); err != nil {
 		t.Fatalf("external write clean.md: %v", err)
@@ -324,7 +316,6 @@ func TestM2WatchExternalReloadPreservesUndoAndGuardsDirty(t *testing.T) {
 		t.Fatalf("expected Undo() to revert only local header while keeping external append, got %q", afterUndo)
 	}
 
-	// Dirty buffer external modification -> warning without clobbering local edits.
 	if err := model.OpenPath(ctx, dirtyPath); err != nil {
 		t.Fatalf("OpenPath dirty.md: %v", err)
 	}
@@ -417,6 +408,15 @@ func TestM2AssetWatcherReloadsLocalImageOnDisk(t *testing.T) {
 		t.Fatalf("OpenPath workspace: %v", err)
 	}
 
+	seededSVGBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="10" height="10" fill="currentColor"/></svg>`)
+	seededSVG, err := model.Bridge.ResolveExplicitSVG(seededSVGBytes, true, model.Theme.ForegroundHex)
+	if err != nil || !seededSVG.Valid() {
+		t.Fatalf("ResolveExplicitSVG seed: %v", err)
+	}
+	if got := model.Bridge.HandleCacheLen(); got != 1 {
+		t.Fatalf("HandleCacheLen before reload = %d, want 1", got)
+	}
+
 	shell := NewShell(model, nil)
 	tt := ui.NewTesterWith(shell.Build, 960, 720, ui.TesterOptions{Dark: true})
 	defer tt.Close()
@@ -461,6 +461,13 @@ func TestM2AssetWatcherReloadsLocalImageOnDisk(t *testing.T) {
 	if orangePx <= 200 || bluePx >= 20 {
 		t.Fatalf("expected sample.png pixels to switch from blue to orange, got blue=%d orange=%d", bluePx, orangePx)
 	}
+	if got := model.Bridge.HandleCacheLen(); got != 1 {
+		t.Fatalf("HandleCacheLen after asset reload = %d, want 1", got)
+	}
+	reloadedSVG, err := model.Bridge.ResolveExplicitSVG(seededSVGBytes, true, model.Theme.ForegroundHex)
+	if err != nil || reloadedSVG != seededSVG {
+		t.Fatalf("expected asset watcher reload to preserve SVG handle cache entry")
+	}
 	if len(tt.Untracked()) != 0 {
 		t.Fatalf("unexpected untracked reads: %v", tt.Untracked())
 	}
@@ -494,7 +501,6 @@ func BenchmarkOpenWorkspace500Files(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	// Create 499 more visible .md files across 10 directories (500 total .md files).
 	created := 1
 	for d := 0; d < 10; d++ {
 		dir := filepath.Join(root, fmt.Sprintf("section_%02d", d))
@@ -517,7 +523,6 @@ func BenchmarkOpenWorkspace500Files(b *testing.B) {
 		b.Fatalf("expected 500 visible .md files, created %d", created)
 	}
 
-	// Create 10,000 ignored files in node_modules/.
 	for i := 0; i < 100; i++ {
 		nmDir := filepath.Join(root, "node_modules", fmt.Sprintf("pkg_%03d", i))
 		if err := os.MkdirAll(nmDir, 0o755); err != nil {
@@ -540,7 +545,6 @@ func BenchmarkOpenWorkspace500Files(b *testing.B) {
 	reg := automation.NewRegistry()
 	ctx := context.Background()
 
-	// Warm check: verify 500 visible .md files and zero ignored entries.
 	warmModel := NewWorkspaceModel(fsys, svc, reg)
 	warmLoaded, err := warmModel.LoadFromPath(ctx, root)
 	if err != nil {

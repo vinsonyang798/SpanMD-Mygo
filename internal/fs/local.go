@@ -23,14 +23,11 @@ var (
 	pasteNameMu  sync.Mutex
 )
 
-// LocalFs implements WorkspaceFs over the local filesystem (ext4/NTFS/APFS) using mygo.WatchFiles
-// for local paths and PollWatcher fallback for WSL2 UNC mounts.
 type LocalFs struct {
 	PollInterval time.Duration
 	dirOpenHook  func(dirAbs string)
 }
 
-// NewLocalFs returns a LocalFs instance with DefaultPollInterval fallback.
 func NewLocalFs() *LocalFs {
 	return &LocalFs{PollInterval: DefaultPollInterval}
 }
@@ -282,6 +279,14 @@ func (l *LocalFs) ListDir(ctx context.Context, root string, opts ListDirOptions)
 	return l.walkDir(ctx, normRoot, "", 1, opts.MaxDepth, &remaining, matcher)
 }
 
+func readDirSkipUnreadable(dirAbs string) []os.DirEntry {
+	entries, err := os.ReadDir(dirAbs)
+	if err != nil {
+		return nil
+	}
+	return entries
+}
+
 func (l *LocalFs) walkDir(
 	ctx context.Context,
 	dirAbs string,
@@ -300,23 +305,16 @@ func (l *LocalFs) walkDir(
 	if l != nil && l.dirOpenHook != nil && relPrefix != "" {
 		l.dirOpenHook(dirAbs)
 	}
-	dirEntries, err := os.ReadDir(dirAbs)
-	if err != nil {
-		// Unreadable nested directories are skipped cleanly instead of aborting the walk.
-		return nil, nil
-	}
+	dirEntries := readDirSkipUnreadable(dirAbs)
 
 	type rawChild struct {
 		entry   DirEntry
 		relPath string
-		isSym   bool
 	}
 	var children []rawChild
 	for _, de := range dirEntries {
 		name := de.Name()
-		isSym := de.Type()&os.ModeSymlink != 0
-		// Do not follow symlinks as directories to prevent directory symlink cycles.
-		isDir := !isSym && de.IsDir()
+		isDir := de.IsDir()
 		relSlash := name
 		if relPrefix != "" {
 			relSlash = relPrefix + "/" + name
@@ -331,7 +329,6 @@ func (l *LocalFs) walkDir(
 				IsDir: isDir,
 			},
 			relPath: relSlash,
-			isSym:   isSym,
 		})
 	}
 

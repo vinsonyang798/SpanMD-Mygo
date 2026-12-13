@@ -78,14 +78,13 @@ func publishLivePreviewBounds(
 		if span.Index == res.ActiveBlockIndex {
 			continue
 		}
-		inRectWindow := !winEnabled || (span.EndLine >= winStart && span.StartLine <= winEnd &&
+		inRectWindow := !winEnabled || (span.EndLineExcl >= winStart && span.StartLine <= winEnd &&
 			span.StartLine >= res.ActiveBlockStartLine-28 && span.StartLine <= res.ActiveBlockEndLine+28)
 		var topLocal, botLocal float32
 		hasPos := false
 		if inRectWindow && lineCount > 0 {
 			startLine := max(0, min(span.StartLine, lineCount))
-			// EndLine is half-open exclusive [StartLine, EndLine) in doc.BlockSpan.
-			endLine := min(lineCount, max(startLine+1, span.EndLine))
+			endLine := min(lineCount, max(startLine+1, span.EndLineExcl))
 			topY := float32(st.LineTop(startLine)) - scrollY
 			botY := float32(st.LineTop(endLine)) - scrollY
 			if botY > topY {
@@ -106,7 +105,7 @@ func publishLivePreviewBounds(
 		}
 		if !hasPos {
 			topLocal = float32(span.StartLine)*lineH - scrollY
-			botLocal = topLocal + max(lineH, float32(max(1, span.EndLine-span.StartLine))*lineH)
+			botLocal = topLocal + max(lineH, float32(max(1, span.EndLineExcl-span.StartLine))*lineH)
 		}
 
 		if hasRect {
@@ -288,9 +287,6 @@ func livePreviewProjectionWindow(st *editor.State, blockCount int, vp livePrevie
 	return true, startLine, endLine, cursorLine
 }
 
-// BuildLivePreviewPane mounts the LivePreview mode editor pane under
-// automation.SemanticEditorActiveBlock, driving Obsidian-style LivePreview
-// projection and publishing non-active block bounds (editor.preview.block.<n>).
 func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(string)) {
 	if ctx == nil {
 		ctx = ui.Current()
@@ -359,11 +355,11 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			tableSourceActive = true
 			tableSourceLine = tableLine
 			tableCtrl.ClearActiveCell()
-			tStart, tEnd, ok := doc.TableLineRangeAt(sess, tableLine)
-			if curCursorLine < 0 || !ok || curCursorLine < tStart || curCursorLine > tEnd {
+			tStart, tEndExcl, ok := doc.TableLineRangeAt(sess, tableLine)
+			if curCursorLine < 0 || !ok || curCursorLine < tStart || curCursorLine >= tEndExcl {
 				off := doc.SessionLineStartByte(sess, tableLine)
-				if ok && tEnd > tStart {
-					off = doc.SessionLineStartByte(sess, min(tStart+1, tEnd))
+				if ok && tEndExcl > tStart+1 {
+					off = doc.SessionLineStartByte(sess, tStart+1)
 				}
 				m.Controller.SelectAndRefresh(off, off)
 			}
@@ -403,8 +399,6 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			Redo: m.Redo,
 		})
 
-		// Watch tracks reactive key transitions via uint64 revisions while keeping
-		// equalLivePreviewWatchKey comparisons and apply-phase writes identical.
 		var (
 			curWatchKey  livePreviewWatchKey
 			prevWatchKey livePreviewWatchKey
@@ -462,8 +456,8 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				}
 			}
 			if tableSourceActive && tableSourceLine >= 0 {
-				tStart, tEnd, ok := doc.TableLineRangeAt(sess, tableSourceLine)
-				if !ok || v.cursorLine < tStart || v.cursorLine > tEnd {
+				tStart, tEndExcl, ok := doc.TableLineRangeAt(sess, tableSourceLine)
+				if !ok || v.cursorLine < tStart || v.cursorLine >= tEndExcl {
 					tableSourceActive = false
 					tableSourceLine = -1
 				}

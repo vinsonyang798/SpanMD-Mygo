@@ -18,7 +18,6 @@ const (
 	PlanBStatusTriggered = "triggered"
 )
 
-// ClassifyPlanBStatus maps a TierSourcePill ratio against SPEC-MYGO.md §8 thresholds (> 5%–8%).
 func ClassifyPlanBStatus(rate float64) string {
 	switch {
 	case rate > PlanBTierSourcePillThresholdHigh:
@@ -30,8 +29,6 @@ func ClassifyPlanBStatus(rate float64) string {
 	}
 }
 
-// MetricsSnapshot captures immutable lock-free counters for 4-tier math degradation
-// and SPEC-MYGO.md §8 Plan B (sobek + MathJax) threshold evaluation.
 type MetricsSnapshot struct {
 	TierDirectCalls        uint64 `json:"tier_direct_calls"`
 	TierDegradeRenderCalls uint64 `json:"tier_degrade_render_calls"`
@@ -61,17 +58,14 @@ type MetricsSnapshot struct {
 	PlanBStatus        string  `json:"plan_b_status"`
 }
 
-// SumCalls returns the sum of all per-tier call counters.
 func (s MetricsSnapshot) SumCalls() uint64 {
 	return s.TierDirectCalls + s.TierDegradeRenderCalls + s.TierSourcePillCalls + s.TierErrorCardCalls
 }
 
-// SumUncached returns the sum of all per-tier cache-miss compilation counters.
 func (s MetricsSnapshot) SumUncached() uint64 {
 	return s.TierDirectUncached + s.TierDegradeRenderUncached + s.TierSourcePillUncached + s.TierErrorCardUncached
 }
 
-// PlanBTriggered reports whether the effective valid-formula TierSourcePill ratio exceeds threshold.
 func (s MetricsSnapshot) PlanBTriggered(threshold float64) bool {
 	return s.effectiveValidRate() > threshold
 }
@@ -86,7 +80,6 @@ func (s MetricsSnapshot) effectiveValidRate() float64 {
 	return s.TierSourcePillRateValidCalls
 }
 
-// MetricsProvider is an optional interface exposed by EngineService for live telemetry queries.
 type MetricsProvider interface {
 	Metrics() MetricsSnapshot
 	Stats() EngineStats
@@ -195,7 +188,6 @@ func (m *tierMetrics) snapshot() MetricsSnapshot {
 	}
 }
 
-// EvaluateFormulaCorpus executes reqs against eng and summarizes exact per-corpus Tier 0/1/2/3 metrics.
 func EvaluateFormulaCorpus(ctx context.Context, eng RenderEngine, reqs []MathRequest) (MetricsSnapshot, error) {
 	if eng == nil {
 		return MetricsSnapshot{}, fmt.Errorf("render engine is nil")
@@ -211,7 +203,6 @@ func EvaluateFormulaCorpus(ctx context.Context, eng RenderEngine, reqs []MathReq
 	return m.snapshot(), nil
 }
 
-// SoakDocConfig parameterizes deterministic 200 KB+ dense document generation.
 type SoakDocConfig struct {
 	TargetBytes     int `json:"target_bytes"`
 	Sections        int `json:"sections"`
@@ -220,8 +211,6 @@ type SoakDocConfig struct {
 	ErrorCardCount  int `json:"error_card_count"`
 }
 
-// DefaultSoakDocConfig returns PR-15's default 200 KB+ dense soak configuration
-// (~225 KB, 18 chapters / 55 headings, 18 tables, 144 formulas, 16 Mermaid diagrams).
 func DefaultSoakDocConfig() SoakDocConfig {
 	return SoakDocConfig{
 		TargetBytes:     225 * 1024,
@@ -252,7 +241,6 @@ func (c SoakDocConfig) normalize() SoakDocConfig {
 	return c
 }
 
-// SoakDocument contains a generated 200 KB+ LF Markdown corpus alongside its ground-truth manifest.
 type SoakDocument struct {
 	Markdown           string        `json:"-"`
 	ByteSize           int           `json:"byte_size"`
@@ -263,8 +251,6 @@ type SoakDocument struct {
 	ExpectedTierCounts [4]int        `json:"expected_tier_counts"`
 }
 
-// GenerateDenseSoakMarkdown produces a deterministic LF-only 200 KB+ dense Markdown corpus
-// combining headings, GFM tables, mixed Tier 0/1/2/3 math formulas, and 8-family Mermaid diagrams.
 func GenerateDenseSoakMarkdown(cfg SoakDocConfig) SoakDocument {
 	cfg = cfg.normalize()
 
@@ -300,7 +286,7 @@ func GenerateDenseSoakMarkdown(cfg SoakDocConfig) SoakDocument {
 	}
 
 	sectionBlocks := make([]string, cfg.Sections)
-	headings := 1 // H1 title
+	headings := 1
 
 	t0InIdx, t0DispIdx, t1Idx, t2Idx, t3Idx, mIdx := 0, 0, 0, 0, 0, 0
 	for s := 0; s < cfg.Sections; s++ {
@@ -308,7 +294,6 @@ func GenerateDenseSoakMarkdown(cfg SoakDocConfig) SoakDocument {
 		fmt.Fprintf(&sb, "## %d. 第 %d 章 渲染管线与内存稳态评估 (Chapter %d)\n\n", s+1, s+1, s+1)
 		headings++
 
-		// Prose with distinct Tier 0 inline formulas (no dollar-sign bleed in surrounding text).
 		fmt.Fprintf(&sb, "本节验证 **纯 Go 渲染内核** 在 *200 KB+ 密集混排文档* 中的增量重排与缓存收敛表现，")
 		inlineAdded := 0
 		for t0InIdx < len(tier0Inline) && (s == cfg.Sections-1 || inlineAdded < (len(tier0Inline)-t0InIdx+(cfg.Sections-s-1))/(cfg.Sections-s)) {

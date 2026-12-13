@@ -48,7 +48,6 @@ func TestFix_P1_CtrlOPortalErrorActivatesFallbackAndOpensPath(t *testing.T) {
 		t.Fatalf("OpenPath alpha: %v", err)
 	}
 
-	// Simulate missing xdg-desktop-portal in isolated Wayland/D-Bus sessions.
 	model.SetOpenFileDialogFunc(func(_ context.Context, _ string) (string, error) {
 		return "", fmt.Errorf("native file dialog unavailable: xdg-desktop-portal is not running on this session bus")
 	})
@@ -58,7 +57,6 @@ func TestFix_P1_CtrlOPortalErrorActivatesFallbackAndOpensPath(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// 1. Ctrl+O with unavailable portal must not block, must report visible error, and must open fallback bar.
 	tt.Key(ui.Cmd, ui.KeyO)
 	tt.Frame()
 
@@ -74,7 +72,6 @@ func TestFix_P1_CtrlOPortalErrorActivatesFallbackAndOpensPath(t *testing.T) {
 		t.Fatalf("expected fallback Open File Path Bar in accessibility tree")
 	}
 
-	// 2. Submitting empty/directory-only path keeps fallback open with validation error.
 	model.UpdateOpenPathValue(tmp + string(filepath.Separator))
 	tt.Frame()
 	if _, err := model.Dispatch(ctx, ActionFileOpenPathSubmit); err == nil {
@@ -85,7 +82,6 @@ func TestFix_P1_CtrlOPortalErrorActivatesFallbackAndOpensPath(t *testing.T) {
 		t.Fatalf("expected fallback bar to remain open with error after invalid path")
 	}
 
-	// 3. Relative path inside workspace root resolves cleanly, opens beta.md, closes fallback, and clears error.
 	model.UpdateOpenPathValue("beta.md")
 	tt.Frame()
 	if _, err := model.Dispatch(ctx, ActionFileOpenPathSubmit); err != nil {
@@ -103,7 +99,6 @@ func TestFix_P1_CtrlOPortalErrorActivatesFallbackAndOpensPath(t *testing.T) {
 		t.Fatalf("expected error cleared after successful open, errSig=%q snap=%v", model.ErrorSig.Peek(), reg.Snapshot().LastError)
 	}
 
-	// 4. Escape dismisses fallback bar without altering active doc.
 	tt.Key(ui.Cmd, ui.KeyO)
 	tt.Frame()
 	if !model.OpenPathOpenSig.Peek() {
@@ -115,7 +110,6 @@ func TestFix_P1_CtrlOPortalErrorActivatesFallbackAndOpensPath(t *testing.T) {
 		t.Fatalf("expected Escape to dismiss OpenPathBar")
 	}
 
-	// 5. Normal dialog cancel (no error) must keep fallback bar closed and ErrorSig empty.
 	model.SetOpenFileDialogFunc(func(_ context.Context, _ string) (string, error) {
 		return "", nil
 	})
@@ -186,7 +180,6 @@ func TestFix_P3_OutlineSyncOnSearchAndCursorJump(t *testing.T) {
 
 	tmp := t.TempDir()
 	docPath := filepath.Join(tmp, "sections.md")
-	// 30 sections -> 120 top-level blocks (> splitPerBlockThreshold=64) so Read/Split exercise virtualized ui.List too.
 	content := buildMultiSectionTestDoc(30)
 	if err := os.WriteFile(docPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write sections.md: %v", err)
@@ -204,33 +197,29 @@ func TestFix_P3_OutlineSyncOnSearchAndCursorJump(t *testing.T) {
 	for _, mode := range modes {
 		model.SetMode(mode)
 
-		// Search jump near end -> active heading must sync to index 29 ("Section 30").
 		model.UpdateSearchQuery("ANCHOR_SEC_30")
 		if got := model.ActiveHeadingIdxSig.Peek(); got != 29 {
 			t.Fatalf("mode=%s after search ANCHOR_SEC_30: ActiveHeadingIdxSig=%d, want 29", mode, got)
 		}
 
-		// Search jump back near top -> active heading must sync to index 1 ("Section 02").
 		model.UpdateSearchQuery("ANCHOR_SEC_02")
 		if got := model.ActiveHeadingIdxSig.Peek(); got != 1 {
 			t.Fatalf("mode=%s after search ANCHOR_SEC_02: ActiveHeadingIdxSig=%d, want 1", mode, got)
 		}
 
-		// SearchNext across prefix "ANCHOR_SEC_" steps section-by-section and keeps outline synced.
-		model.UpdateSearchQuery("ANCHOR_SEC_1") // matches 10..19 (first = Section 10 -> idx 9)
+		model.UpdateSearchQuery("ANCHOR_SEC_1")
 		if got := model.ActiveHeadingIdxSig.Peek(); got != 9 {
 			t.Fatalf("mode=%s first ANCHOR_SEC_1: ActiveHeadingIdxSig=%d, want 9", mode, got)
 		}
-		model.SearchNext() // Section 11 -> idx 10
+		model.SearchNext()
 		if got := model.ActiveHeadingIdxSig.Peek(); got != 10 {
 			t.Fatalf("mode=%s SearchNext ANCHOR_SEC_1: ActiveHeadingIdxSig=%d, want 10", mode, got)
 		}
-		model.SearchPrev() // back to Section 10 -> idx 9
+		model.SearchPrev()
 		if got := model.ActiveHeadingIdxSig.Peek(); got != 9 {
 			t.Fatalf("mode=%s SearchPrev ANCHOR_SEC_1: ActiveHeadingIdxSig=%d, want 9", mode, got)
 		}
 
-		// Direct cursor jumps (simulating Ctrl+End and Ctrl+Home) sync ActiveHeadingIdxSig.
 		model.Controller.MoveCaretAndRefresh(len(content))
 		model.SyncFromEditor()
 		if got := model.ActiveHeadingIdxSig.Peek(); got != 29 {
@@ -258,7 +247,6 @@ func TestFix_P3_OutlineSyncOnViewportScrollAndAutoScroll(t *testing.T) {
 
 	tmp := t.TempDir()
 	docPath := filepath.Join(tmp, "long_sections.md")
-	// 56 headings (224 blocks) exceeds 20-inch viewport height in both main view and Outline panel.
 	if err := os.WriteFile(docPath, []byte(buildMultiSectionTestDoc(56)), 0o644); err != nil {
 		t.Fatalf("write long_sections.md: %v", err)
 	}
@@ -281,7 +269,6 @@ func TestFix_P3_OutlineSyncOnViewportScrollAndAutoScroll(t *testing.T) {
 			tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects())
 	}
 
-	// 1. Read mode (virtualized >64 blocks): scroll down via ReadScroll without moving cursor -> outline updates + Outline list auto-scrolls.
 	if got := model.ActiveHeadingIdxSig.Peek(); got != 0 {
 		t.Fatalf("initial Read ActiveHeadingIdxSig=%d, want 0", got)
 	}
@@ -293,7 +280,6 @@ func TestFix_P3_OutlineSyncOnViewportScrollAndAutoScroll(t *testing.T) {
 		t.Fatalf("after ReadScroll down: ActiveHeadingIdxSig=%d, want mid-document section (2 < idx < 55)", midIdx)
 	}
 
-	// Scroll to bottom -> final heading (idx 55, "Section 56") highlighted & scrolled into Outline view.
 	model.ReadScroll.ScrollTo(0, 1e6)
 	tt.Frame()
 	tt.Frame()
@@ -304,7 +290,6 @@ func TestFix_P3_OutlineSyncOnViewportScrollAndAutoScroll(t *testing.T) {
 		t.Fatalf("expected Outline panel to auto-scroll 'Section 56' into view, texts=%v", tt.Texts())
 	}
 
-	// Scroll back to top -> heading 0 highlighted & visible in Outline.
 	model.ReadScroll.ScrollTo(0, 0)
 	tt.Frame()
 	tt.Frame()
@@ -312,7 +297,6 @@ func TestFix_P3_OutlineSyncOnViewportScrollAndAutoScroll(t *testing.T) {
 		t.Fatalf("after ReadScroll top: ActiveHeadingIdxSig=%d, want 0", got)
 	}
 
-	// 2. Programmatic OutlineJump(54) must keep ActiveHeadingIdxSig pinned at 54 despite centered ScrollTo.
 	if err := model.OutlineJump(54); err != nil {
 		t.Fatalf("OutlineJump(54): %v", err)
 	}
@@ -322,7 +306,6 @@ func TestFix_P3_OutlineSyncOnViewportScrollAndAutoScroll(t *testing.T) {
 		t.Fatalf("after OutlineJump(54): ActiveHeadingIdxSig=%d, want 54 (not snapped back)", got)
 	}
 
-	// 3. LivePreview & Source viewport scrolling without moving caret syncs outline heading.
 	for _, mode := range []doc.EditorMode{doc.ModeLivePreview, doc.ModeSource} {
 		model.SetMode(mode)
 		tt.Frame()

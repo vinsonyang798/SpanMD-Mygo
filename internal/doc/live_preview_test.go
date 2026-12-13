@@ -88,7 +88,6 @@ func TestLivePreviewCJKSpanAccuracyAndTaskOffsets(t *testing.T) {
 		}
 	}
 
-	// Simulate clicking the unchecked "[ ]" replacement and verify exact UTF-8 buffer edit.
 	var taskRepl editor.Replacement
 	foundTask := false
 	for _, r := range res.Replacements {
@@ -123,13 +122,11 @@ func TestLivePreviewActiveBlockAndEnterBlankLine(t *testing.T) {
 	proj := NewLivePreviewProjector()
 	hooks := RenderHooks{BaseFontSize: 14, Dark: true}
 
-	// Caret on heading block 0.
 	res0 := proj.Project(sess, []editor.Selection{{Anchor: 2, Head: 2}}, hooks)
 	if res0.ActiveBlockIndex != 0 || res0.ActiveLine != 0 {
 		t.Fatalf("expected block 0 line 0, got %+v", res0)
 	}
 
-	// Insert newline after heading (Enter creates inter-block blank line on line 1).
 	endLine0 := len("# 标题块")
 	sess.ApplyEdit(endLine0, endLine0, "\n")
 	caretBlank := endLine0 + 1
@@ -142,7 +139,6 @@ func TestLivePreviewActiveBlockAndEnterBlankLine(t *testing.T) {
 			resBlank.ActiveBlockStartLine, resBlank.ActiveBlockEndLine, resBlank.ActiveLine)
 	}
 
-	// Block stepping helpers.
 	target1, ok := sess.StepNextBlock(0)
 	if !ok || !strings.HasPrefix(sess.Buffer.String()[target1:], "第二块段落") {
 		t.Fatalf("StepNextBlock(0) = (%d,%v)", target1, ok)
@@ -295,7 +291,6 @@ func TestLivePreviewDarkVisualAndTableHeight(t *testing.T) {
 	}, canvasW, canvasH, ui.TesterOptions{Dark: true})
 	defer tt.Close()
 
-	// 1. Place caret on trailing line via Pitfall 3 Refresh() -> all upper blocks fold!
 	tailOff := strings.Index(sess.Buffer.String(), "结尾交互验证行")
 	st.Select(tailOff, tailOff)
 	st.Refresh()
@@ -309,12 +304,11 @@ func TestLivePreviewDarkVisualAndTableHeight(t *testing.T) {
 		t.Fatalf("expected heading + code line styles, got %d", len(lastProj.LineStyles))
 	}
 
-	// Verify GFM fixed-width table block height is compact (80..160 px, never Pitfall 4 ~760 px).
 	var tableStartLine, tableEndLine int
 	foundTable := false
 	for _, bs := range sess.BlockSpans() {
 		if bs.Kind == parser.Table {
-			tableStartLine, tableEndLine = bs.StartLine, bs.EndLine
+			tableStartLine, tableEndLine = bs.StartLine, bs.EndLineExcl
 			foundTable = true
 			break
 		}
@@ -328,7 +322,6 @@ func TestLivePreviewDarkVisualAndTableHeight(t *testing.T) {
 		t.Fatalf("Pitfall 4 check failed: table height %.2f px outside natural range [80, 160]", tableH)
 	}
 
-	// 2. Drive keyboard moves onto heading line (expand '# ') and back down (re-fold '# ').
 	st.Select(strings.Index(sess.Buffer.String(), "正文含"), strings.Index(sess.Buffer.String(), "正文含"))
 	st.Refresh()
 	tt.Frame()
@@ -343,7 +336,6 @@ func TestLivePreviewDarkVisualAndTableHeight(t *testing.T) {
 		t.Fatal("heading prefix '# ' did not re-fold when KeyDown left line 0")
 	}
 
-	// 3. Test KeyEnd + KeyReturn creates a blank line while keeping ActiveBlockIndex stable, then Undo.
 	st.Select(2, 2)
 	st.Refresh()
 	tt.Frame()
@@ -357,10 +349,8 @@ func TestLivePreviewDarkVisualAndTableHeight(t *testing.T) {
 	}
 	sess.SyncASTIfNeeded()
 
-	// 4. Verify atomic cursor stepping over inline math replacement via KeyRight / KeyLeft.
 	verifyAtomicInlineMathStep(t)
 
-	// 5. Park caret on trailing line, click checkbox via UI interaction, capture & validate dark PNG.
 	tailOff = strings.Index(sess.Buffer.String(), "结尾交互验证行")
 	st.Select(tailOff, tailOff)
 	st.Refresh()
@@ -391,7 +381,6 @@ func TestLivePreviewDarkVisualAndTableHeight(t *testing.T) {
 	}
 	f.Close()
 
-	// Verify rendered dark-mode pixels are visibly populated.
 	brightPx := 0
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -491,7 +480,6 @@ func BenchmarkLivePreviewProject200KB(b *testing.B) {
 	}
 	editPos := len(src)/2 + midAnchor
 
-	// Warm initial inline AST caches.
 	_ = proj.Project(sess, []editor.Selection{{Anchor: editPos, Head: editPos}}, hooks)
 
 	toggle := true

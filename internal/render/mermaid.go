@@ -15,14 +15,12 @@ import (
 	mermaid "github.com/zkrebbekx/go-mermaid"
 )
 
-// MermaidRenderer compiles Mermaid diagram sources into SVG artifacts using pure-Go go-mermaid.
 type MermaidRenderer struct {
 	padding  float64
 	fontFace string
 	fontSize float64
 }
 
-// NewMermaidRenderer constructs a MermaidRenderer with SpanMD's default diagram typography and padding.
 func NewMermaidRenderer() *MermaidRenderer {
 	return &MermaidRenderer{
 		padding:  16,
@@ -74,15 +72,14 @@ func (m *MermaidRenderer) RenderUncached(ctx context.Context, src string, dark b
 		}, nil
 	}
 
-	if verr := validateMermaidSVG(svgBytes); verr != nil {
+	w, h, verr := validateAndMeasureMermaidSVG(svgBytes)
+	if verr != nil {
 		return &DiagramArtifact{
 			IsFallback: true,
 			ErrorMsg:   verr.Error(),
 			Duration:   time.Since(start),
 		}, nil
 	}
-
-	w, h := parseSVGDimensions(svgBytes)
 	if w <= 0 || h <= 0 {
 		return &DiagramArtifact{
 			IsFallback: true,
@@ -138,26 +135,38 @@ func validatePieSource(src string) error {
 	return nil
 }
 
-func validateMermaidSVG(svgBytes []byte) error {
+func validateAndMeasureMermaidSVG(svgBytes []byte) (float32, float32, error) {
 	if bytes.IndexByte(svgBytes, 0) >= 0 {
-		return errors.New("invalid mermaid SVG: contains NUL byte")
+		return 0, 0, errors.New("invalid mermaid SVG: contains NUL byte")
 	}
 	dec := xml.NewDecoder(bytes.NewReader(svgBytes))
 	sawSVG := false
+	var w, h float32
+	var viewBox string
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("invalid mermaid SVG XML: %w", err)
+			return 0, 0, fmt.Errorf("invalid mermaid SVG XML: %w", err)
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
 			continue
 		}
-		if se.Name.Local == "svg" {
+		if !sawSVG && se.Name.Local == "svg" {
 			sawSVG = true
+			for _, a := range se.Attr {
+				switch a.Name.Local {
+				case "width":
+					w = parseSVGLengthPx(a.Value)
+				case "height":
+					h = parseSVGLengthPx(a.Value)
+				case "viewBox":
+					viewBox = a.Value
+				}
+			}
 		}
 		for _, a := range se.Attr {
 			if !isSVGGeometryAttr(a.Name.Local) {
@@ -165,14 +174,29 @@ func validateMermaidSVG(svgBytes []byte) error {
 			}
 			lower := strings.ToLower(a.Value)
 			if containsNonFiniteToken(lower) {
-				return fmt.Errorf("invalid mermaid SVG attribute %s=%q", a.Name.Local, a.Value)
+				return 0, 0, fmt.Errorf("invalid mermaid SVG attribute %s=%q", a.Name.Local, a.Value)
 			}
 		}
 	}
 	if !sawSVG {
-		return errors.New("invalid mermaid SVG: missing <svg> root")
+		return 0, 0, errors.New("invalid mermaid SVG: missing <svg> root")
 	}
-	return nil
+	if (w <= 0 || h <= 0) && viewBox != "" {
+		fields := strings.Fields(viewBox)
+		if len(fields) == 4 {
+			if w <= 0 {
+				if vw, err := strconv.ParseFloat(fields[2], 32); err == nil && !math.IsNaN(vw) && !math.IsInf(vw, 0) && vw > 0 {
+					w = float32(vw)
+				}
+			}
+			if h <= 0 {
+				if vh, err := strconv.ParseFloat(fields[3], 32); err == nil && !math.IsNaN(vh) && !math.IsInf(vh, 0) && vh > 0 {
+					h = float32(vh)
+				}
+			}
+		}
+	}
+	return w, h, nil
 }
 
 func isSVGGeometryAttr(name string) bool {
@@ -192,44 +216,6 @@ func containsNonFiniteToken(lower string) bool {
 	return strings.Contains(lower, "nan") || strings.Contains(lower, "inf")
 }
 
-// parseSVGDimensions extracts width and height from the root <svg ...> tag,
-// falling back to viewBox="minX minY vbW vbH" when attributes are absent or percentage-based.
-func parseSVGDimensions(svgBytes []byte) (float32, float32) {
-	start := bytes.Index(svgBytes, []byte("<svg"))
-	if start < 0 {
-		return 0, 0
-	}
-	rest := svgBytes[start:]
-	end := bytes.IndexByte(rest, '>')
-	if end < 0 {
-		return 0, 0
-	}
-	tag := string(rest[:end+1])
-
-	w := parseSVGLengthPx(extractXMLAttr(tag, "width"))
-	h := parseSVGLengthPx(extractXMLAttr(tag, "height"))
-	if w > 0 && h > 0 {
-		return w, h
-	}
-
-	if vb := extractXMLAttr(tag, "viewBox"); vb != "" {
-		fields := strings.Fields(vb)
-		if len(fields) == 4 {
-			if w <= 0 {
-				if vw, err := strconv.ParseFloat(fields[2], 32); err == nil && !math.IsNaN(vw) && !math.IsInf(vw, 0) && vw > 0 {
-					w = float32(vw)
-				}
-			}
-			if h <= 0 {
-				if vh, err := strconv.ParseFloat(fields[3], 32); err == nil && !math.IsNaN(vh) && !math.IsInf(vh, 0) && vh > 0 {
-					h = float32(vh)
-				}
-			}
-		}
-	}
-	return w, h
-}
-
 func parseSVGLengthPx(raw string) float32 {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.HasSuffix(s, "%") {
@@ -242,59 +228,4 @@ func parseSVGLengthPx(raw string) float32 {
 		return 0
 	}
 	return float32(v)
-}
-
-func extractXMLAttr(tag, attr string) string {
-	// Match whitespace before attr= so "width" never matches "stroke-width".
-	i := 0
-	n := len(tag)
-	for i < n {
-		for i < n && !isXMLSpace(tag[i]) {
-			i++
-		}
-		for i < n && isXMLSpace(tag[i]) {
-			i++
-		}
-		if i+len(attr) >= n {
-			return ""
-		}
-		if strings.HasPrefix(tag[i:], attr) {
-			j := i + len(attr)
-			for j < n && isXMLSpace(tag[j]) {
-				j++
-			}
-			if j < n && tag[j] == '=' {
-				j++
-				for j < n && isXMLSpace(tag[j]) {
-					j++
-				}
-				if j < n && (tag[j] == '"' || tag[j] == '\'') {
-					quote := tag[j]
-					j++
-					k := j
-					for k < n && tag[k] != quote {
-						k++
-					}
-					if k < n {
-						return tag[j:k]
-					}
-				}
-			}
-		}
-		for i < n && !isXMLSpace(tag[i]) {
-			if tag[i] == '"' || tag[i] == '\'' {
-				q := tag[i]
-				i++
-				for i < n && tag[i] != q {
-					i++
-				}
-			}
-			i++
-		}
-	}
-	return ""
-}
-
-func isXMLSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }

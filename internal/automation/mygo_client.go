@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-// MyGoError represents an error payload returned by MyGo plugins/automation.
 type MyGoError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -32,7 +31,6 @@ func (e *MyGoError) Error() string {
 	return e.Code + ": " + e.Message
 }
 
-// MyGoNodeID decodes either a quoted decimal string ("123") or a JSON integer (123).
 type MyGoNodeID string
 
 func (id *MyGoNodeID) UnmarshalJSON(b []byte) error {
@@ -53,7 +51,6 @@ func (id *MyGoNodeID) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// MyGoRect matches MyGo automation bounds geometry in logical coordinates.
 type MyGoRect struct {
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
@@ -61,7 +58,6 @@ type MyGoRect struct {
 	Height float64 `json:"height"`
 }
 
-// MyGoNode matches a single element emitted by MyGo plugins/automation `tree`.
 type MyGoNode struct {
 	ID              MyGoNodeID `json:"id"`
 	Parent          MyGoNodeID `json:"parent,omitempty"`
@@ -75,7 +71,6 @@ type MyGoNode struct {
 	RoleDescription string     `json:"roleDescription,omitempty"`
 }
 
-// MyGoTreeResult is the payload returned by MyGo plugins/automation `tree`.
 type MyGoTreeResult struct {
 	Window        int        `json:"window"`
 	Focus         MyGoNodeID `json:"focus,omitempty"`
@@ -83,7 +78,6 @@ type MyGoTreeResult struct {
 	Announcements []string   `json:"announcements,omitempty"`
 }
 
-// MyGoWindowInfo describes one open MyGo window returned by `windows`.
 type MyGoWindowInfo struct {
 	ID            int      `json:"id"`
 	Title         string   `json:"title"`
@@ -95,7 +89,6 @@ type MyGoWindowInfo struct {
 	Visible       bool     `json:"visible"`
 }
 
-// MyGoBackend abstracts queries against MyGo plugins/automation (live client or mock in tests).
 type MyGoBackend interface {
 	Tree(ctx context.Context, window int) (*MyGoTreeResult, error)
 	Idle(ctx context.Context, window int, timeout time.Duration) error
@@ -114,7 +107,6 @@ type mygoRPCResponse struct {
 	Error  *MyGoError      `json:"error,omitempty"`
 }
 
-// MyGoClient speaks NDJSON to a running MyGo plugins/automation server socket.
 type MyGoClient struct {
 	endpoint string
 	timeout  time.Duration
@@ -125,7 +117,6 @@ type MyGoClient struct {
 	reader *bufio.Reader
 }
 
-// NewMyGoClient constructs a client targeting the given MYGO_AUTOMATION endpoint.
 func NewMyGoClient(endpoint string) *MyGoClient {
 	return &MyGoClient{
 		endpoint: strings.TrimSpace(endpoint),
@@ -133,7 +124,6 @@ func NewMyGoClient(endpoint string) *MyGoClient {
 	}
 }
 
-// Close closes any cached persistent socket connection held by the client.
 func (c *MyGoClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -228,7 +218,6 @@ func (c *MyGoClient) call(ctx context.Context, method string, params, out any) e
 	return fmt.Errorf("MyGo %s failed after reconnect retry", method)
 }
 
-// Windows queries open windows reported by MyGo plugins/automation.
 func (c *MyGoClient) Windows(ctx context.Context) ([]MyGoWindowInfo, error) {
 	var res struct {
 		Windows []MyGoWindowInfo `json:"windows"`
@@ -253,7 +242,6 @@ func (c *MyGoClient) Tree(ctx context.Context, window int) (*MyGoTreeResult, err
 	return &res, nil
 }
 
-// Idle waits until MyGo reports the window has no pending frames.
 func (c *MyGoClient) Idle(ctx context.Context, window int, timeout time.Duration) error {
 	timeoutMs := int(timeout.Milliseconds())
 	if timeout > 0 && timeoutMs == 0 {
@@ -268,7 +256,6 @@ func (c *MyGoClient) Idle(ctx context.Context, window int, timeout time.Duration
 	}, nil)
 }
 
-// Capture grabs a lossless window PNG via MyGo plugins/automation `capture`.
 func (c *MyGoClient) Capture(ctx context.Context, window int) (*CapturePayload, error) {
 	var res CapturePayload
 	if err := c.call(ctx, "capture", struct {
@@ -305,8 +292,6 @@ func isSemanticKey(s string) bool {
 	return true
 }
 
-// ExtractSemanticBounds converts all MyGo tree nodes carrying a valid semantic Key
-// into sorted ElementRecords suitable for `bounds` queries.
 func ExtractSemanticBounds(tree *MyGoTreeResult) []ElementRecord {
 	if tree == nil || len(tree.Nodes) == 0 {
 		return []ElementRecord{}

@@ -30,6 +30,12 @@ type fakeDBusMsg struct {
 	body    []byte
 }
 
+const (
+	dbusLittleEndian        byte = 'l'
+	dbusFlagNoReplyExpected byte = 0x01
+	dbusProtoV1             byte = 1
+)
+
 func appendTestAlign(buf []byte, align int) []byte {
 	for len(buf)%align != 0 {
 		buf = append(buf, 0)
@@ -65,7 +71,7 @@ func encodeTestDBusReply(msgType uint8, replySerial, serial uint32, errName, sig
 	}
 
 	var out []byte
-	out = append(out, 'l', msgType, 0x01, 1) // little-endian, type, NO_REPLY_EXPECTED, v1
+	out = append(out, dbusLittleEndian, msgType, dbusFlagNoReplyExpected, dbusProtoV1)
 	var lenSer [8]byte
 	binary.LittleEndian.PutUint32(lenSer[0:4], uint32(len(body)))
 	binary.LittleEndian.PutUint32(lenSer[4:8], serial)

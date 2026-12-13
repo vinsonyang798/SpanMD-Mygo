@@ -183,7 +183,6 @@ func TestBatch7_PR13_1_VerifyIMEPopupCatchesUpwardMisalignment(t *testing.T) {
 		before := newDarkCanvas(1440, 900)
 		fillRectNRGBA(before, 400, 350, 402, 370, caretColor)
 		during := newDarkCanvas(1440, 900)
-		// Caret at y=350..370 (ry+rh = 370); popup shifted upward by -15 DIP -> y=355..392.
 		fillRectNRGBA(during, 400, 355, 760, 393, popupBorder)
 		fillRectNRGBA(during, 401, 356, 759, 392, popupBg)
 
@@ -202,12 +201,10 @@ func TestBatch7_PR13_1_VerifyIMEPopupCatchesUpwardMisalignment(t *testing.T) {
 		before := newDarkCanvas(1440, 900)
 		fillRectNRGBA(before, 400, 350, 402, 370, caretColor)
 		during := newDarkCanvas(1440, 900)
-		// Sparse inline preedit glyph strokes at y=356..364 + 1px underline at y=368.
 		for gx := 402; gx < 560; gx += 12 {
 			fillRectNRGBA(during, gx, 356, gx+5, 364, preeditGlyph)
 		}
 		fillRectNRGBA(during, 400, 368, 560, 369, preeditGlyph)
-		// Aligned popup directly at ry+rh = 370..407.
 		fillRectNRGBA(during, 400, 370, 780, 408, popupBorder)
 		fillRectNRGBA(during, 401, 371, 779, 407, popupBg)
 
@@ -226,7 +223,6 @@ func TestBatch7_PR13_1_VerifyIMEPopupCatchesUpwardMisalignment(t *testing.T) {
 		before := newDarkCanvas(1800, 1080)
 		fillRectNRGBA(before, 600, 525, 603, 555, caretColor)
 		during := newDarkCanvas(1800, 1080)
-		// Under 1.5x, preedit underline sits at y=553..554 touching popup top at y=555 (370*1.5).
 		fillRectNRGBA(during, 600, 553, 750, 555, preeditGlyph)
 		fillRectNRGBA(during, 600, 555, 1240, 612, popupBorder)
 		fillRectNRGBA(during, 602, 557, 1238, 610, popupBg)
@@ -267,7 +263,6 @@ func TestBatch7_PR13_2_LivePreviewCommitGateRejectsStaleSourceBytes(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Case 1: zero LivePreview commit (identical stale Step 5 bytes) MUST fail.
 	if err := os.WriteFile(afterPath, []byte(beforeDoc), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +270,6 @@ func TestBatch7_PR13_2_LivePreviewCommitGateRejectsStaleSourceBytes(t *testing.T
 		t.Fatalf("expected stale unchanged bytes to FAIL LivePreview commit gate, output:\n%s", string(out))
 	}
 
-	// Case 2: CRLF regression MUST fail even with new CJK text.
 	crlfDoc := "# Title\r\n\r\nTarget line: 你好中文\r\n"
 	if err := os.WriteFile(afterPath, []byte(crlfDoc), 0o644); err != nil {
 		t.Fatal(err)
@@ -284,7 +278,6 @@ func TestBatch7_PR13_2_LivePreviewCommitGateRejectsStaleSourceBytes(t *testing.T
 		t.Fatalf("expected CRLF document to FAIL LivePreview commit gate, output:\n%s", string(out))
 	}
 
-	// Case 3: real LivePreview CJK commit appending new ideographs with LF MUST pass.
 	committedDoc := "# Title\n\nTarget line: 你好中文测试\n"
 	if err := os.WriteFile(afterPath, []byte(committedDoc), 0o644); err != nil {
 		t.Fatal(err)

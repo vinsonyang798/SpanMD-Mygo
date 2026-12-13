@@ -124,6 +124,24 @@ func TestMermaidFallbackOnInvalidOrEmptyInput(t *testing.T) {
 	}
 }
 
+func TestValidateAndMeasureMermaidSVG_StrokeWidthDoesNotShadowWidth(t *testing.T) {
+	w, h, err := validateAndMeasureMermaidSVG([]byte(`<svg stroke-width="2" width="120" height="60"></svg>`))
+	if err != nil {
+		t.Fatalf("validateAndMeasureMermaidSVG error: %v", err)
+	}
+	if w != 120 || h != 60 {
+		t.Fatalf("got (%.1f, %.1f), want (120.0, 60.0)", w, h)
+	}
+
+	vw, vh, err := validateAndMeasureMermaidSVG([]byte(`<svg width="100%" viewBox="0 0 240 80"></svg>`))
+	if err != nil {
+		t.Fatalf("validateAndMeasureMermaidSVG viewBox fallback error: %v", err)
+	}
+	if vw != 240 || vh != 80 {
+		t.Fatalf("viewBox fallback got (%.1f, %.1f), want (240.0, 80.0)", vw, vh)
+	}
+}
+
 func BenchmarkMermaid_FlowchartCJK(b *testing.B) {
 	mr := NewMermaidRenderer()
 	ctx := context.Background()

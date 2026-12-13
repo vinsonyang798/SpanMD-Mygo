@@ -63,7 +63,6 @@ func TestSourcePaneEmptyPlaceholderAndClearedDecorations(t *testing.T) {
 	})
 	defer timer.Stop()
 
-	// Nil model / nil session placeholder renders Source Pane region cleanly.
 	ttNil := ui.NewTesterWith(func() {
 		ctx := ui.Current()
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -82,7 +81,6 @@ func TestSourcePaneEmptyPlaceholderAndClearedDecorations(t *testing.T) {
 	assertNoReactiveWarnings(t, ttNil)
 	ttNil.Close()
 
-	// Pre-existing LivePreview decorations and block bounds are cleared upon mounting BuildSourcePane.
 	svc, err := render.NewEngineService()
 	if err != nil {
 		t.Fatalf("NewEngineService: %v", err)
@@ -171,7 +169,6 @@ func TestSourcePaneTypingFormattingUndoRedoSaveLF(t *testing.T) {
 	tt := mountSourcePaneTester(t, model)
 	defer tt.Close()
 
-	// Real typing via tt.Type at caret 0 (editor auto-focused on mount).
 	tt.Type("Prefix ")
 	tt.Frame()
 
@@ -183,7 +180,6 @@ func TestSourcePaneTypingFormattingUndoRedoSaveLF(t *testing.T) {
 		t.Fatalf("expected Dirty=true, CanUndo=true, Cursor=(0,%d), dirty title after tt.Type, got %+v", len("Prefix "), snap)
 	}
 
-	// Undo via Ctrl+Z and Redo via Ctrl+Shift+Z through editor key handling.
 	tt.Key(ui.Cmd, ui.KeyZ)
 	tt.Frame()
 	if got := sess.SerializedString(); got != initial {
@@ -202,7 +198,6 @@ func TestSourcePaneTypingFormattingUndoRedoSaveLF(t *testing.T) {
 		t.Fatalf("expected Dirty=true and CanUndo=true after Redo, got %+v", snap)
 	}
 
-	// Undo back to clean baseline before testing Ctrl+B / Ctrl+I / Ctrl+E formatting.
 	tt.Key(ui.Cmd, ui.KeyZ)
 	tt.Frame()
 
@@ -211,21 +206,18 @@ func TestSourcePaneTypingFormattingUndoRedoSaveLF(t *testing.T) {
 	model.Controller.SelectAndRefresh(wordStart, wordEnd)
 	tt.Frame()
 
-	// Ctrl+B -> bold (**word**).
 	tt.Key(ui.Cmd, ui.KeyB)
 	tt.Frame()
 	if !strings.Contains(sess.SerializedString(), "target **word** here") {
 		t.Fatalf("expected Ctrl+B bold wrap, got %q", sess.SerializedString())
 	}
 
-	// Ctrl+I on selected "word" inside **word** -> ***word***.
 	tt.Key(ui.Cmd, ui.KeyI)
 	tt.Frame()
 	if !strings.Contains(sess.SerializedString(), "target ***word*** here") {
 		t.Fatalf("expected Ctrl+I italic wrap, got %q", sess.SerializedString())
 	}
 
-	// Ctrl+E on selected "word" -> ***`word`***, then Undo restores ***word***.
 	tt.Key(ui.Cmd, ui.KeyE)
 	tt.Frame()
 	if !strings.Contains(sess.SerializedString(), "target ***`word`*** here") {
@@ -238,7 +230,6 @@ func TestSourcePaneTypingFormattingUndoRedoSaveLF(t *testing.T) {
 		t.Fatalf("expected Ctrl+Z to undo inline code wrap, got %q", sess.SerializedString())
 	}
 
-	// IME preedit banner appears and clears cleanly.
 	if _, err := model.Dispatch(context.Background(), ActionEditorIMEPreeditPrefix+"拼音"); err != nil {
 		t.Fatalf("Dispatch IME preedit: %v", err)
 	}
@@ -254,7 +245,6 @@ func TestSourcePaneTypingFormattingUndoRedoSaveLF(t *testing.T) {
 		t.Fatalf("expected IME preedit banner hidden after commit, texts=%v", tt.Texts())
 	}
 
-	// Ctrl+S saves byte-clean LF without introducing \r\n.
 	tt.Key(ui.Cmd, ui.KeyS)
 	tt.Frame()
 	savedBytes, err := os.ReadFile(docPath)
@@ -305,7 +295,6 @@ func TestSourcePaneTypingFormattingSaveCRLF(t *testing.T) {
 	tt := mountSourcePaneTester(t, model)
 	defer tt.Close()
 
-	// Move caret to end of "untouched alpha" and insert a newline + text via typing.
 	sess := model.ActiveSession()
 	bufStr := sess.Buffer.String()
 	alphaEnd := strings.Index(bufStr, "untouched alpha") + len("untouched alpha")
@@ -315,7 +304,6 @@ func TestSourcePaneTypingFormattingSaveCRLF(t *testing.T) {
 	tt.Type("inserted line")
 	tt.Frame()
 
-	// Select "beta" in buffer coordinates and apply Ctrl+B bold.
 	bufStr = sess.Buffer.String()
 	betaStart := strings.Index(bufStr, "beta")
 	betaEnd := betaStart + len("beta")
@@ -324,7 +312,6 @@ func TestSourcePaneTypingFormattingSaveCRLF(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyB)
 	tt.Frame()
 
-	// Save via Ctrl+S and verify every line uses \r\n and untouched lines remain verbatim.
 	tt.Key(ui.Cmd, ui.KeyS)
 	tt.Frame()
 
@@ -336,7 +323,6 @@ func TestSourcePaneTypingFormattingSaveCRLF(t *testing.T) {
 	if string(savedBytes) != wantSaved {
 		t.Fatalf("saved CRLF bytes mismatch:\ngot:  %q\nwant: %q", string(savedBytes), wantSaved)
 	}
-	// Ensure no bare LF exists anywhere in the CRLF file.
 	withoutCRLF := bytes.ReplaceAll(savedBytes, []byte("\r\n"), nil)
 	if bytes.Contains(withoutCRLF, []byte("\n")) {
 		t.Fatalf("found bare LF in CRLF saved file: %q", string(savedBytes))
