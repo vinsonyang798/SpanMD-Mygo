@@ -176,6 +176,7 @@ insert_re = re.compile(r"\.Insert\s*\(")
 editor_scroll_re = re.compile(r"\b(?:[A-Za-z0-9_]*[Ss]tate|st)\.ScrollTo\s*\(")
 dialog_re = re.compile(r"\bmygo\.Dialog\.")
 buf_string_re = re.compile(r"\.Buffer\.String\s*\(")
+sortfunc_re = re.compile(r"\bslices\.SortFunc\s*\(")
 width0_re = re.compile(r"\bWidth\s*\(\s*0\s*\)")
 grow1_re = re.compile(r"\bGrow\s*\(\s*1\s*\)")
 
@@ -221,9 +222,26 @@ for rel, full in iter_go_files(include_tests=True):
             if buf_string_re.search(line):
                 errors.append(f"FAIL [I2]: {rel}:{lineno}: direct Buffer.String() strips CRLF/MIXED; use sess.SerializedString() for disk bytes or sess.NormalizedSource() for LF text")
 
+    if not is_test:
+        for lineno, line in enumerate(stripped_lines, 1):
+            if sortfunc_re.search(line):
+                errors.append(f"FAIL [Pitfall 23]: {rel}:{lineno}: slices.SortFunc causes generic monomorphization bloat; use sort.Slice instead")
+
     if not is_test and rel == "internal/doc/table_block.go":
         if width0_re.search(stripped_text) and grow1_re.search(stripped_text):
             errors.append(f"FAIL [Pitfall 4]: {rel}: Width(0) combined with Grow(1) forbidden inside table_block.go")
+
+scripts_dir = os.path.join(root, "scripts")
+if os.path.isdir(scripts_dir):
+    for fname in sorted(os.listdir(scripts_dir)):
+        if not fname.endswith(".sh") or fname == "check-gates.sh":
+            continue
+        rel = f"scripts/{fname}"
+        with open(os.path.join(scripts_dir, fname), "r", encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                code_part = line.split("#", 1)[0]
+                if "mygo_noinspector" in code_part:
+                    errors.append(f"FAIL [Pitfall 23]: {rel}:{lineno}: -tags mygo_noinspector disables MYGO_AUTOMATION required by L3 verification")
 
 if errors:
     for err in errors:

@@ -145,3 +145,131 @@ func goodDeferred(ctx *ui.Context, st *editor.State) {
 		}
 	}
 }
+
+func exprTypeString(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.ArrayType:
+		if t.Len == nil {
+			return "[]" + exprTypeString(t.Elt)
+		}
+		return "[N]" + exprTypeString(t.Elt)
+	case *ast.StructType:
+		return "struct{...}"
+	case *ast.SelectorExpr:
+		return exprTypeString(t.X) + "." + t.Sel.Name
+	default:
+		return fmt.Sprintf("%T", expr)
+	}
+}
+
+func firstFuncLitReturnType(arg ast.Expr) (string, bool) {
+	lit, ok := arg.(*ast.FuncLit)
+	if !ok || lit.Type == nil || lit.Type.Results == nil || len(lit.Type.Results.List) == 0 {
+		return "", false
+	}
+	return exprTypeString(lit.Type.Results.List[0].Type), true
+}
+
+func findMonomorphizationViolations(fset *token.FileSet, file *ast.File) []string {
+	var out []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		chain := exprDotChain(sel.X)
+		if len(chain) != 1 || chain[0] != "ui" {
+			return true
+		}
+		pos := fset.Position(call.Pos())
+		switch sel.Sel.Name {
+		case "WatchFunc":
+			out = append(out, fmt.Sprintf(
+				"%s:%d: ui.WatchFunc causes per-struct generic monomorphization bloat (Pitfall 23); pack state into uint64 with ui.Watch(func() uint64 { ... })",
+				pos.Filename, pos.Line,
+			))
+		case "List":
+			if len(call.Args) > 0 {
+				if rt, ok := firstFuncLitReturnType(call.Args[0]); ok && rt != "[]previewBlockItem" {
+					out = append(out, fmt.Sprintf(
+						"%s:%d: ui.List must return []previewBlockItem (got %s) to avoid Pitfall 23 generic monomorphization bloat",
+						pos.Filename, pos.Line, rt,
+					))
+				}
+			}
+		case "DynamicOn":
+			if len(call.Args) > 0 {
+				if rt, ok := firstFuncLitReturnType(call.Args[0]); ok && rt != "string" {
+					out = append(out, fmt.Sprintf(
+						"%s:%d: ui.DynamicOn must key on string (got %s) to avoid Pitfall 23 generic monomorphization bloat",
+						pos.Filename, pos.Line, rt,
+					))
+				}
+			}
+		case "Watch":
+			if len(call.Args) > 0 {
+				if rt, ok := firstFuncLitReturnType(call.Args[0]); ok && rt != "uint64" {
+					out = append(out, fmt.Sprintf(
+						"%s:%d: ui.Watch must track uint64 (got %s) to avoid Pitfall 23 generic monomorphization bloat",
+						pos.Filename, pos.Line, rt,
+					))
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+func TestUIListAndWatchMonomorphizationBudget(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+	fset := token.NewFileSet()
+	var violations []string
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, perr := parser.ParseFile(fset, path, nil, 0)
+		if perr != nil {
+			t.Fatalf("ParseFile(%s): %v", path, perr)
+		}
+		violations = append(violations, findMonomorphizationViolations(fset, file)...)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Pitfall 23 generic monomorphization violation(s):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestMonomorphizationGuardrailDetectsD17717aMistakes(t *testing.T) {
+	src := `package ui
+func badOutline() {
+	_ = ui.List(func() []outlineRowItem { return nil }, nil, nil)
+	ui.WatchFunc(func() struct{ a int } { return struct{ a int }{} }, nil, nil)
+	ui.DynamicOn(func() struct{ k string } { return struct{ k string }{} }, nil)
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "synthetic_mono_test.go", src, 0)
+	if err != nil {
+		t.Fatalf("ParseFile(synthetic): %v", err)
+	}
+	violations := findMonomorphizationViolations(fset, file)
+	if len(violations) != 3 {
+		t.Fatalf("expected 3 Pitfall 23 violations, got %d:\n%s", len(violations), strings.Join(violations, "\n"))
+	}
+	joined := strings.Join(violations, "\n")
+	for _, want := range []string{"[]previewBlockItem", "ui.WatchFunc", "key on string"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected error substring %q in:\n%s", want, joined)
+		}
+	}
+}
