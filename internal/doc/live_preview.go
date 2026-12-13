@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 
+	"spanmd/internal/wiki"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -23,6 +25,7 @@ type RenderHooks struct {
 	TableSourceLine   int
 	TableEditor       *TableEditController
 	OnToggleTask      func(start, end int, nextText string)
+	OnOpenWikiLink    func(target, heading string)
 	RenderTable       func(doc *parser.Document, tableIdx int) ui.Element
 	RenderMath        func(tex string)
 	RenderMermaid     func(src string)
@@ -625,6 +628,7 @@ func emitWrapperFold(in []parser.Inline, k int, walk func(from, to int), res *Pr
 }
 
 func projectInlines(doc *parser.Document, blockIdx int, src string, size float32, res *ProjectionResult, hooks RenderHooks) {
+	beforeLen := len(res.Replacements)
 	in := doc.Inlines(blockIdx)
 	var walk func(from, to int)
 	walk = func(from, to int) {
@@ -669,4 +673,115 @@ func projectInlines(doc *parser.Document, blockIdx int, src string, size float32
 		}
 	}
 	walk(0, len(in))
+	projectWikiLinksInBlock(doc, blockIdx, src, res, hooks, beforeLen)
+}
+
+func projectWikiLinksInBlock(doc *parser.Document, blockIdx int, src string, res *ProjectionResult, hooks RenderHooks, beforeLen int) {
+	b := doc.Block(blockIdx)
+	if b.Start < 0 || b.End <= b.Start || b.End > len(src) {
+		return
+	}
+	blockSrc := src[b.Start:b.End]
+	if !strings.Contains(blockSrc, "[[") {
+		return
+	}
+	links := wiki.ScanLinks(blockSrc)
+	if len(links) == 0 {
+		return
+	}
+
+	linkColor := style.RGB(29, 78, 216)
+	if hooks.Dark {
+		linkColor = style.RGB(96, 165, 250)
+	}
+	added := false
+	for _, l := range links {
+		if l.Kind != wiki.LinkWiki && l.Kind != wiki.LinkEmbed {
+			continue
+		}
+		gStart := b.Start + l.Start
+		gEnd := b.Start + l.End
+		if gEnd-gStart < 4 || replacementsOverlap(res.Replacements[beforeLen:], gStart, gEnd) {
+			continue
+		}
+		openLen := 2
+		if l.Kind == wiki.LinkEmbed {
+			openLen = 3
+		}
+		openEnd := gStart + openLen
+		closeStart := gEnd - 2
+		if openEnd >= closeStart {
+			continue
+		}
+
+		openText := ""
+		var openColor style.Color
+		if l.Kind == wiki.LinkEmbed {
+			openText = "⊞ "
+			openColor = linkColor
+		}
+		if l.Alias != "" {
+			if pipeRel := strings.IndexByte(blockSrc[l.Start+openLen:l.End-2], '|'); pipeRel >= 0 {
+				aliasOff := l.Start + openLen + pipeRel + 1
+				for aliasOff < l.End-2 && (blockSrc[aliasOff] == ' ' || blockSrc[aliasOff] == '\t') {
+					aliasOff++
+				}
+				if b.Start+aliasOff < closeStart {
+					openEnd = b.Start + aliasOff
+				}
+			}
+		}
+
+		res.Replacements = append(res.Replacements, editor.Replacement{
+			Start: gStart,
+			End:   openEnd,
+			Text:  openText,
+			Color: openColor,
+		})
+
+		closeRep := editor.Replacement{
+			Start: closeStart,
+			End:   gEnd,
+		}
+		if hooks.OnOpenWikiLink != nil {
+			target := l.RawTarget
+			heading := l.Heading
+			label := "Open " + target
+			if target == "" && heading != "" {
+				label = "Jump #" + heading
+			}
+			closeRep.Interactive = true
+			closeRep.Label = label
+			closeRep.Content = func(e ui.Element, _ editor.Replacement) {
+				e.Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+					OnClick(func() {
+						hooks.OnOpenWikiLink(target, heading)
+					}).
+					Children(func() {
+						ui.Text("↗").Style(style.TextColor(linkColor))
+					})
+			}
+		}
+		res.Replacements = append(res.Replacements, closeRep)
+		added = true
+	}
+
+	if added && len(res.Replacements)-beforeLen > 1 {
+		slice := res.Replacements[beforeLen:]
+		sort.Slice(slice, func(i, j int) bool {
+			if slice[i].Start != slice[j].Start {
+				return slice[i].Start < slice[j].Start
+			}
+			return slice[i].End < slice[j].End
+		})
+	}
+}
+
+func replacementsOverlap(existing []editor.Replacement, start, end int) bool {
+	for _, r := range existing {
+		if r.Start < end && r.End > start {
+			return true
+		}
+	}
+	return false
 }

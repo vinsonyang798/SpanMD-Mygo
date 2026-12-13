@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"spanmd/internal/automation"
+	"spanmd/internal/wiki"
 )
 
 func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
@@ -191,6 +192,115 @@ func BuildOutlinePanel(m *WorkspaceModel, dispatch func(string)) {
 						if (idx <= first && first > 0) || idx >= max(first+1, last-1) {
 							listEl.ScrollTo(idx, style.Center)
 						}
+					})
+				})
+			})
+
+			ui.Column().
+				Style(
+					style.Width(style.Fill),
+					style.Shrink(0),
+					style.BorderWidth(1, 0, 0, 0),
+					style.BorderColor(th.CardBorder),
+				).Children(func() {
+				ui.Row().
+					Style(
+						style.Width(style.Fill),
+						style.Height(28),
+						style.Padding(0, 10, 0, 10),
+						style.Align(style.Center),
+						style.Justify(style.SpaceBetween),
+					).Children(func() {
+					ui.Text("Backlinks").
+						Style(
+							style.Font(th.Typography.ProseFont),
+							style.FontSize(12),
+							style.FontWeight(style.Semibold),
+							style.TextColor(th.TextColor),
+						)
+					ui.Text(func() string {
+						if m.BacklinksRevSig != nil {
+							_ = m.BacklinksRevSig.Get()
+						}
+						return fmt.Sprintf("%d", len(m.ActiveBacklinks()))
+					}).
+						Style(
+							style.Font(th.Typography.MonoFont),
+							style.FontSize(11),
+							style.TextColor(th.MutedText),
+						)
+				})
+				ui.Show(func() bool {
+					if m.BacklinksRevSig != nil {
+						_ = m.BacklinksRevSig.Get()
+					}
+					return len(m.ActiveBacklinks()) > 0
+				}, func() {
+					ui.Column().
+						Key("outline.backlinks").
+						Role(ui.RoleList).
+						Label("Backlinks").
+						Style(
+							style.Width(style.Fill),
+							style.Height(124),
+							style.Overflow(style.Clip),
+							style.Padding(0, 0, 6, 0),
+						).Children(func() {
+						ui.List(func() []previewBlockItem {
+							if m.BacklinksRevSig != nil {
+								_ = m.BacklinksRevSig.Get()
+							}
+							return m.BacklinkListItems()
+						}, func(it previewBlockItem) int {
+							return it.Index
+						}, func(it previewBlockItem, _ ui.ListRow) {
+							label := it.Text
+							if it.IsDir {
+								label = "⊞ " + label
+							}
+							ui.Row().
+								Key(fmt.Sprintf("outline.backlink.%d", it.Index)).
+								Role(ui.RoleButton).
+								Label(label).
+								TabStop(false).
+								FocusRing(false).
+								Style(
+									style.Width(style.Fill),
+									style.Height(26),
+									style.Padding(0, 10, 0, 10),
+									style.Align(style.Center),
+									style.Radius(4),
+									style.Cursor(style.CursorPointer),
+									inactiveRowAttr,
+								).
+								OnClick(func() {
+									if dispatch != nil {
+										uri := wiki.EncodeWikiURIWithLine(m.activeDocPath(), it.Path, "", it.Level)
+										dispatch(ActionOpenLinkPrefix + uri)
+									}
+								}).
+								Children(func() {
+									ui.Text(label).
+										Style(
+											style.Grow(1),
+											style.MinWidth(0),
+											style.NoWrap(true),
+											style.MaxLines(1),
+											style.Font(th.Typography.ProseFont),
+											style.FontSize(11),
+											inactiveTextAttr,
+										)
+								})
+						}).
+							RowHeight(26).
+							Overscan(4).
+							RowStyle(style.Of(style.Padding(0), style.Background(style.Transparent))).
+							Style(
+								style.Grow(1),
+								style.MinHeight(0),
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+							)
 					})
 				})
 			})

@@ -200,6 +200,7 @@ type RenderBridge struct {
 	docPath    string
 	epoch      uint64
 	imageEpoch uint64
+	onLink     func(ctx *ui.Context, dest string)
 
 	handles *boundedLRU[svgCacheKey, *ui.SVG]
 	images  *boundedLRU[imageCacheKey, ui.ImageSource]
@@ -223,6 +224,25 @@ func (b *RenderBridge) SetDocPath(path string) {
 	b.mu.Lock()
 	b.docPath = path
 	b.mu.Unlock()
+}
+
+func (b *RenderBridge) SetOnLink(fn func(ctx *ui.Context, dest string)) {
+	b.mu.Lock()
+	b.onLink = fn
+	b.mu.Unlock()
+}
+
+func (b *RenderBridge) handleLink(ctx *ui.Context, dest string) {
+	b.mu.RLock()
+	fn := b.onLink
+	b.mu.RUnlock()
+	if fn != nil {
+		fn(ctx, dest)
+		return
+	}
+	if ctx != nil && ui.SafeToOpen(dest) {
+		ctx.OpenURL(dest)
+	}
 }
 
 func (b *RenderBridge) DocPath() string {
@@ -1006,6 +1026,7 @@ func (b *RenderBridge) MarkdownOptions(ctx *ui.Context) *markdown.Options {
 		Extensions:  doc.DefaultMarkdownExtensions,
 		AnchorBlock: resolveSpanMDAnchorBlock,
 		LoadImage:   b.LoadMarkdownImage,
+		OnLink:      func(url string) { b.handleLink(ctx, url) },
 		InlineMath: func(tex string, size float32) (markdown.InlineObject, bool) {
 			return b.RenderInlineMath(ctx, tex, size)
 		},
