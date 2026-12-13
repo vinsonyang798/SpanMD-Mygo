@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,17 @@ var forbiddenLockedHelpers = map[string]bool{
 	"insertEditorTextAndRefresh":  true,
 	"insertTextIntoState":         true,
 	"readActiveCursorOutsideLock": true,
+}
+
+var forbiddenLockedCallbacks = map[string]bool{
+	"applySignals":  true,
+	"titleFn":       true,
+	"repaintFn":     true,
+	"focusEditorFn": true,
+	"focusRootFn":   true,
+	"quitFn":        true,
+	"titleCb":       true,
+	"repaintCb":     true,
 }
 
 func exprDotChain(expr ast.Expr) []string {
@@ -149,15 +161,45 @@ func (a *lockOrderAnalyzer) checkCallUnderLock(call *ast.CallExpr) {
 	pos := a.fset.Position(call.Pos())
 	switch fn := call.Fun.(type) {
 	case *ast.SelectorExpr:
+		if fn.Sel.Name == "Set" || fn.Sel.Name == "Update" {
+			chain := exprDotChain(fn.X)
+			if len(chain) > 0 && strings.HasSuffix(chain[len(chain)-1], "Sig") {
+				a.violations = append(a.violations, fmt.Sprintf(
+					"%s:%d: %s.%s() called while mu held; collect signalSnapshot under m.mu, call m.mu.Unlock(), then m.applySignals(sigSnap)",
+					pos.Filename, pos.Line, chain[len(chain)-1], fn.Sel.Name,
+				))
+				return
+			}
+		}
+		if forbiddenLockedCallbacks[fn.Sel.Name] {
+			a.violations = append(a.violations, fmt.Sprintf(
+				"%s:%d: callback %s() called while mu held; capture callback under m.mu and invoke after m.mu.Unlock()",
+				pos.Filename, pos.Line, fn.Sel.Name,
+			))
+			return
+		}
 		if !forbiddenLockedStateMethods[fn.Sel.Name] {
 			return
 		}
 		if a.isStateReceiver(fn.X) {
-			a.violations = append(a.violations, fmt.Sprintf("%s:%d: %s() called while mu held", pos.Filename, pos.Line, fn.Sel.Name))
+			a.violations = append(a.violations, fmt.Sprintf(
+				"%s:%d: %s() called while mu held; read via readActiveCursorOutsideLock() and call EditorController after m.mu.Unlock()",
+				pos.Filename, pos.Line, fn.Sel.Name,
+			))
 		}
 	case *ast.Ident:
+		if forbiddenLockedCallbacks[fn.Name] {
+			a.violations = append(a.violations, fmt.Sprintf(
+				"%s:%d: callback %s() called while mu held; capture callback under m.mu and invoke after m.mu.Unlock()",
+				pos.Filename, pos.Line, fn.Name,
+			))
+			return
+		}
 		if forbiddenLockedHelpers[fn.Name] {
-			a.violations = append(a.violations, fmt.Sprintf("%s:%d: %s() called while mu held", pos.Filename, pos.Line, fn.Name))
+			a.violations = append(a.violations, fmt.Sprintf(
+				"%s:%d: %s() called while mu held; read via readActiveCursorOutsideLock() and call EditorController after m.mu.Unlock()",
+				pos.Filename, pos.Line, fn.Name,
+			))
 		}
 	}
 }
@@ -374,15 +416,30 @@ func findEditorStateCallsUnderMutex(fset *token.FileSet, file *ast.File) []strin
 	return all
 }
 
-func TestWorkspaceModelNoEditorStateCallsUnderMutex(t *testing.T) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "workspace_model.go", nil, 0)
+func TestInternalUINoReentrantCallsUnderMutex(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
 	if err != nil {
-		t.Fatalf("ParseFile(workspace_model.go): %v", err)
+		t.Fatalf("Glob: %v", err)
 	}
-	violations := findEditorStateCallsUnderMutex(fset, file)
+	fset := token.NewFileSet()
+	var violations []string
+	scanned := 0
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		scanned++
+		file, perr := parser.ParseFile(fset, path, nil, 0)
+		if perr != nil {
+			t.Fatalf("ParseFile(%s): %v", path, perr)
+		}
+		violations = append(violations, findEditorStateCallsUnderMutex(fset, file)...)
+	}
+	if scanned == 0 {
+		t.Fatalf("expected non-test *.go files in internal/ui")
+	}
 	if len(violations) > 0 {
-		t.Fatalf("Pitfall 10 violation(s) in workspace_model.go:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("lock-order violation(s) in internal/ui:\n%s", strings.Join(violations, "\n"))
 	}
 }
 
@@ -406,6 +463,16 @@ func (m *WorkspaceModel) badController() {
 	m.Controller.Refresh()
 	m.mu.Unlock()
 }
+func (m *WorkspaceModel) badSignalUnderLock() {
+	m.mu.Lock()
+	m.ContentSig.Set("x")
+	m.mu.Unlock()
+}
+func (m *WorkspaceModel) badCallbackUnderLock() {
+	m.mu.Lock()
+	m.titleFn("t")
+	m.mu.Unlock()
+}
 func (m *WorkspaceModel) goodEarlyReturnAndCallback() {
 	m.mu.Lock()
 	if m.fs == nil {
@@ -426,11 +493,16 @@ func (m *WorkspaceModel) goodEarlyReturnAndCallback() {
 		t.Fatalf("ParseFile(synthetic): %v", err)
 	}
 	violations := findEditorStateCallsUnderMutex(fset, file)
-	if len(violations) != 3 {
-		t.Fatalf("expected 3 detected violations, got %d:\n%s", len(violations), strings.Join(violations, "\n"))
+	if len(violations) != 5 {
+		t.Fatalf("expected 5 detected violations, got %d:\n%s", len(violations), strings.Join(violations, "\n"))
 	}
 	joined := strings.Join(violations, "\n")
-	for _, want := range []string{"Selection() called while mu held", "Refresh() called while mu held"} {
+	for _, want := range []string{
+		"Selection() called while mu held",
+		"Refresh() called while mu held",
+		"ContentSig.Set() called while mu held",
+		"callback titleFn() called while mu held",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing expected violation %q in:\n%s", want, joined)
 		}
