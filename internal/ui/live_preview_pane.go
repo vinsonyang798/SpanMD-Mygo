@@ -337,6 +337,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			tableSourceLine       = -1
 			tableSourceTickSig    = ui.NewSignal[uint64](0)
 			lastModelToggleSeq    uint64
+			handledUndoVer        uint64
 		)
 		if m.TableSourceToggleSig != nil {
 			lastModelToggleSeq = m.TableSourceToggleSig.Peek()
@@ -375,6 +376,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			AppendRowAt:              m.AppendTableRowAt,
 			DeleteTrailingEmptyRowAt: m.DeleteTrailingEmptyTableRowAt,
 			ExitBelowTable:           m.ExitBelowTableAt,
+			MoveRowAt:                m.MoveTableRowAt,
 			SyncCaretByte: func(off int) {
 				off = sess.ClampByte(off)
 				m.Controller.SelectAndRefresh(off, off)
@@ -443,8 +445,10 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if proj == nil {
 				return
 			}
+			toggledThisPass := false
 			if v.modelToggleSeq != lastModelToggleSeq {
 				lastModelToggleSeq = v.modelToggleSeq
+				toggledThisPass = true
 				targetLine := tableCtrl.ActiveTableLine()
 				if targetLine < 0 {
 					if tStart, _, ok := doc.TableLineRangeAt(sess, v.cursorLine); ok {
@@ -473,7 +477,18 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			hooks.TableEditor = tableCtrl
 			hooks.TableSourceActive = tableSourceActive
 			hooks.TableSourceLine = tableSourceLine
+			wasTableActive := tableCtrl.ActiveTableLine() >= 0
 			res := proj.Project(sess, st.Selections(), hooks)
+			if sess.LastUndoVer == 0 {
+				handledUndoVer = 0
+			} else if v.ver == sess.LastUndoVer && v.ver != handledUndoVer {
+				handledUndoVer = v.ver
+				if !wasTableActive && tableCtrl.ActiveTableLine() < 0 && !tableSourceActive && !toggledThisPass {
+					if tStart, _, ok := doc.TableLineRangeAt(sess, v.cursorLine); ok {
+						tableCtrl.ActivateRowAtLine(tStart, v.cursorLine)
+					}
+				}
+			}
 			st.LineBackgrounds = res.LineBackgrounds
 			if !hasPrevDecor || !sameLineStyles(prevStyles, res.LineStyles) {
 				st.SetLineStyles(res.LineStyles)
@@ -483,7 +498,8 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				st.SetReplacements(res.Replacements)
 				prevRepls = res.Replacements
 			}
-			keepMountedTable := tableCtrl.ActiveTableLine() >= 0 &&
+			keepMountedTable := wasTableActive &&
+				tableCtrl.ActiveTableLine() >= 0 &&
 				!tableSourceActive &&
 				hasPrevDecor &&
 				v.assetRev == prev.assetRev &&
@@ -492,6 +508,13 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if !keepMountedTable && (!hasPrevDecor || v.ver != prev.ver || v.assetRev != prev.assetRev || !sameEditorBlocks(prevBlocks, res.Blocks)) {
 				st.SetBlocks(res.Blocks)
 				prevBlocks = res.Blocks
+			}
+			if wasTableActive && tableCtrl.ActiveTableLine() < 0 {
+				ctx.Post(func() {
+					if alive.Load() && edEl.Valid() {
+						edEl.Focus()
+					}
+				})
 			}
 			hasPrevDecor = true
 			lastRes = res

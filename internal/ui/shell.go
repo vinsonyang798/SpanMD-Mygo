@@ -130,6 +130,7 @@ func (s *Shell) Build() {
 	ui.OnCleanup(func() {
 		shellAlive.Store(false)
 		m.ClearFallbackMainThreadRunner(mainRunTok)
+		m.SetNativeIMEComposing(false)
 	})
 
 	var canvasEl ui.Element
@@ -239,7 +240,15 @@ func (s *Shell) Build() {
 			canvasEl = ui.Column().
 				Key(automation.SemanticEditorCanvas).
 				Role(ui.RoleRegion).
-				Label("Editor Canvas")
+				Label("Editor Canvas").
+				ObserveInput(func(ev ui.InputEvent) {
+					switch ev.Kind {
+					case ui.InputCompose:
+						m.SetNativeIMEComposing(ev.Text != "")
+					case ui.InputText, ui.InputPointerDown:
+						m.SetNativeIMEComposing(false)
+					}
+				})
 			canvasEl.Style(
 				style.Grow(1),
 				style.MinWidth(0),
@@ -262,8 +271,6 @@ func (s *Shell) Build() {
 					default:
 						m.ClearPreviewBlockBounds()
 						BuildReadPane(ctx, m)
-						// Pitfall 5: restore root focus when unmounting editable panes back to Read.
-						root.Focus()
 					}
 				})
 			})
@@ -304,6 +311,13 @@ func (s *Shell) Build() {
 		})
 	})
 
-	m.SetFocusRootCallback(func() { root.Focus() })
-	root.Focus()
+	m.SetFocusRootCallback(func() {
+		if m.Mode() == doc.ModeRead && m.FocusReadPane() {
+			return
+		}
+		root.Focus()
+	})
+	if m.Mode() != doc.ModeRead || !m.FocusReadPane() {
+		root.Focus()
+	}
 }

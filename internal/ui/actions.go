@@ -50,6 +50,8 @@ const (
 	ActionEditorCode                = "editor.inline_code"
 	ActionEditorCut                 = "editor.cut"
 	ActionEditorPaste               = "editor.paste"
+	ActionEditorMoveLinesUp         = "editor.move_lines_up"
+	ActionEditorMoveLinesDown       = "editor.move_lines_down"
 	ActionEditorInsertPrefix        = "editor.insert:"
 	ActionEditorSetCursorPrefix     = "editor.set_cursor:"
 	ActionEditorSelectRangePrefix   = "editor.select_range:"
@@ -70,7 +72,9 @@ func RequiresEditableMode(action string) bool {
 		ActionEditorItalic,
 		ActionEditorCode,
 		ActionEditorCut,
-		ActionEditorPaste:
+		ActionEditorPaste,
+		ActionEditorMoveLinesUp,
+		ActionEditorMoveLinesDown:
 		return true
 	}
 	for _, prefix := range []string{
@@ -115,8 +119,8 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 		mygo.Separator(),
 		{ID: ActionTabsNext, Label: "Next Tab", Accelerator: "Ctrl+Tab", Click: trigger(ActionTabsNext)},
 		{ID: ActionTabsPrev, Label: "Previous Tab", Accelerator: "Ctrl+Shift+Tab", Click: trigger(ActionTabsPrev)},
-		{ID: ActionOutlineJumpNext, Label: "Next Heading", Accelerator: "Alt+Down", Click: trigger(ActionOutlineJumpNext)},
-		{ID: ActionOutlineJumpPrev, Label: "Previous Heading", Accelerator: "Alt+Up", Click: trigger(ActionOutlineJumpPrev)},
+		{ID: ActionOutlineJumpNext, Label: "Next Heading", Accelerator: "Alt+PageDown", Click: trigger(ActionOutlineJumpNext)},
+		{ID: ActionOutlineJumpPrev, Label: "Previous Heading", Accelerator: "Alt+PageUp", Click: trigger(ActionOutlineJumpPrev)},
 		mygo.Separator(),
 		{ID: ActionForceRepaint, Label: "Force Repaint", Accelerator: "CmdOrCtrl+Shift+R", Click: trigger(ActionForceRepaint)},
 	}
@@ -197,8 +201,10 @@ func RegisterRootShortcuts(dispatch func(action string), isEditable func() bool,
 	ui.Shortcut(0, ui.KeyF3, fire(ActionSearchNext))
 	ui.Shortcut(ui.Shift, ui.KeyF3, fire(ActionSearchPrev))
 	ui.Shortcut(0, ui.KeyEscape, fire(ActionDismissOverlay))
-	ui.Shortcut(ui.Alt, ui.KeyDown, fire(ActionOutlineJumpNext))
-	ui.Shortcut(ui.Alt, ui.KeyUp, fire(ActionOutlineJumpPrev))
+	ui.Shortcut(ui.Alt, ui.KeyPageDown, fire(ActionOutlineJumpNext))
+	ui.Shortcut(ui.Alt, ui.KeyPageUp, fire(ActionOutlineJumpPrev))
+	ui.Shortcut(ui.Alt, ui.KeyUp, fireEditable(ActionEditorMoveLinesUp))
+	ui.Shortcut(ui.Alt, ui.KeyDown, fireEditable(ActionEditorMoveLinesDown))
 	ui.Shortcut(ui.Ctrl, ui.KeyTab, fire(ActionTabsNext))
 	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, fire(ActionTabsPrev))
 	ui.Shortcut(ui.Cmd, ui.KeyW, fire(ActionTabsClose))

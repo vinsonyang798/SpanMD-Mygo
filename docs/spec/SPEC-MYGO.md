@@ -411,7 +411,8 @@ flowchart LR
 | `search.find` / `search.next` / `search.prev` / `search.close` | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` / `Esc` | 全局/搜索栏 | 驱动文档查找条并跳转选区 |
 | `workspace.toggle_sidebar` / `workspace.toggle_outline` | `Ctrl+Shift+B` (`Ctrl+B` 非编辑态) / `Ctrl+Shift+O` | `Cmd+Shift+B` / `Cmd+Shift+O` | 全局 | 开关侧栏文件树 / 大纲树 |
 | `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏与多标签切换 |
-| `outline.jump_next` / `outline.jump_prev` | `Alt+Down` / `Alt+Up` | `Alt+Down` / `Alt+Up` | 全局 | 标题大纲上下节跳转 |
+| `outline.jump_next` / `outline.jump_prev` | `Alt+PageDown` / `Alt+PageUp` | `Alt+PageDown` / `Alt+PageUp` | 全局 | 标题大纲上下节跳转 |
+| `editor.move_lines_up` / `editor.move_lines_down` | `Alt+Up` / `Alt+Down` | `Alt+Up` / `Alt+Down` | `EditorCanvas` | 行/块上下移动（含 IME 预编辑守卫及 LivePreview 表头/原子块保护） |
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除后台隐藏工作区帧节流（调用窗口重绘 / `Settle()`） |
 | `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 `transfer.PNG` 时调 `WorkspaceFs.SavePastedImage` 落盘插链 |
 

@@ -446,6 +446,7 @@ type TableEditCallbacks struct {
 	AppendRowAt              func(tableLine int) (uint64, int, bool)
 	DeleteTrailingEmptyRowAt func(tableLine int) (uint64, int, bool)
 	ExitBelowTable           func(tableLine int) (int, bool)
+	MoveRowAt                func(tableLine, rowIdx, dir int) (uint64, int, bool)
 	SyncCaretByte            func(off int)
 	FocusEditorAt            func(off int)
 	ToggleSourceAt           func(tableLine int)
@@ -629,6 +630,30 @@ func (c *TableEditController) activateCell(mt *mountedTableState, tableLine, row
 	}
 }
 
+// ActivateRowAtLine mounts/focuses cell (rowIdx, 0) for bufferLine inside tableLine without
+// synchronously triggering WorkspaceModel callbacks during ui.Watch layout evaluation.
+func (c *TableEditController) ActivateRowAtLine(tableLine, bufferLine int) bool {
+	if c == nil {
+		return false
+	}
+	mt, ok := c.mounted[tableLine]
+	if !ok || len(mt.snap.Rows) == 0 || len(mt.snap.ColWidths) == 0 {
+		return false
+	}
+	rowIdx := 0
+	if bufferLine >= tableLine+2 {
+		rowIdx = min(len(mt.snap.Rows)-1, bufferLine-tableLine-1)
+	}
+	draft := tableCellRawOrPlain(mt.snap, rowIdx, 0)
+	mt.pendingCaret = 0
+	mt.pendingFocusSeq = c.focusSeq.Add(1)
+	c.suppressOnChange = true
+	mt.draftSig.Set(draft)
+	c.suppressOnChange = false
+	c.ActiveSig.Set(TableCellRef{TableLine: tableLine, Row: rowIdx, Col: 0})
+	return true
+}
+
 func (c *TableEditController) moveCell(mt *mountedTableState, tableLine, rowIdx, colIdx, dRow, dCol int, wrapCols bool) {
 	snap := mt.snap
 	numRows := len(snap.Rows)
@@ -741,6 +766,33 @@ func (c *TableEditController) handleCellTextKey(k ui.TextKey, mt *mountedTableSt
 			return false
 		}
 		c.moveCell(mt, tableLine, rowIdx, colIdx, -1, 0, false)
+		return true
+	case k.Mods == ui.Alt && (k.Key == ui.KeyUp || k.Key == ui.KeyDown):
+		if mt.activeArea != nil && mt.activeArea.Valid() && mt.activeArea.Composing() {
+			return true
+		}
+		dir := 1
+		if k.Key == ui.KeyUp {
+			dir = -1
+		}
+		// Protect header row (0) and separator boundary (rowIdx 1 cannot move up).
+		if rowIdx == 0 || (rowIdx == 1 && dir < 0) || (rowIdx >= len(mt.snap.Rows)-1 && dir > 0) {
+			return true
+		}
+		if c.cb.MoveRowAt != nil {
+			if ver, newRow, ok := c.cb.MoveRowAt(tableLine, rowIdx, dir); ok {
+				c.LastOwnEditVer = ver
+				nextDraft := tableCellRawOrPlain(mt.snap, rowIdx, colIdx)
+				if newRow >= 0 && newRow < len(mt.snap.Rows) {
+					c.suppressOnChange = true
+					mt.draftSig.Set(nextDraft)
+					c.suppressOnChange = false
+				}
+				mt.pendingCaret = -1
+				mt.pendingFocusSeq = c.focusSeq.Add(1)
+				c.ActiveSig.Set(TableCellRef{TableLine: tableLine, Row: newRow, Col: colIdx})
+			}
+		}
 		return true
 	case k.Key == ui.KeyEscape && k.Mods == 0:
 		snap := mt.snap
@@ -1079,6 +1131,11 @@ func SessionLineStartByte(sess *DocumentSession, line int) int {
 }
 
 func findTableSnapshotAtLine(sess *DocumentSession, tableLine int) (TableSnapshot, string, bool) {
+	return FindTableSnapshotAtLine(sess, tableLine)
+}
+
+// FindTableSnapshotAtLine locates and returns a snapshot of the GFM table starting at tableLine.
+func FindTableSnapshotAtLine(sess *DocumentSession, tableLine int) (TableSnapshot, string, bool) {
 	if sess == nil || sess.Buffer == nil {
 		return TableSnapshot{}, "", false
 	}

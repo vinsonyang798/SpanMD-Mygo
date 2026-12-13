@@ -35,6 +35,7 @@ type DocumentSession struct {
 	topBlocks   []BlockSpan
 	outlinePrev []HeadingItem
 	endingRev   uint64
+	LastUndoVer uint64
 }
 
 // EndingRev increments whenever ApplyExternalReload alters buffer line endings
@@ -337,6 +338,7 @@ func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {
 		s.AST.Edit(start, end, astText)
 	}
 	s.LastVer = afterVer
+	s.LastUndoVer = 0
 	s.Dirty = s.isDirty()
 	s.LineEnding = BufferLineEnding(s.Buffer)
 	s.refreshDerived(false)
@@ -348,6 +350,7 @@ func (s *DocumentSession) Undo() bool {
 		return false
 	}
 	s.SyncASTIfNeeded()
+	s.LastUndoVer = s.Buffer.Version()
 	return true
 }
 
@@ -356,6 +359,7 @@ func (s *DocumentSession) Redo() bool {
 		return false
 	}
 	s.SyncASTIfNeeded()
+	s.LastUndoVer = s.Buffer.Version()
 	return true
 }
 
