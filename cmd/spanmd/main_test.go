@@ -130,3 +130,27 @@ func TestResolveSpacesStorePath(t *testing.T) {
 		t.Fatalf("default store path = %q, want suffix spanmd/spaces.json", def)
 	}
 }
+
+func TestResolveBookmarksStorePath(t *testing.T) {
+	if got := resolveBookmarksStorePath("/tmp/a.sock", nil); got != "" {
+		t.Fatalf("automated launch should disable bookmarks persistence by default, got %q", got)
+	}
+	if got := resolveBookmarksStorePath("", func(string) string { return "off" }); got != "" {
+		t.Fatalf("SPANMD_BOOKMARKS_FILE=off should return empty, got %q", got)
+	}
+	if got := resolveBookmarksStorePath("", func(string) string { return "NONE" }); got != "" {
+		t.Fatalf("SPANMD_BOOKMARKS_FILE=NONE should return empty, got %q", got)
+	}
+	if got := resolveBookmarksStorePath("/tmp/a.sock", func(k string) string {
+		if k == "SPANMD_BOOKMARKS_FILE" {
+			return "/tmp/custom-bookmarks.json"
+		}
+		return ""
+	}); got != "/tmp/custom-bookmarks.json" {
+		t.Fatalf("explicit SPANMD_BOOKMARKS_FILE should override, got %q", got)
+	}
+	def := resolveBookmarksStorePath("", nil)
+	if !strings.HasSuffix(def, filepath.Join("spanmd", "bookmarks.json")) {
+		t.Fatalf("default bookmarks path = %q, want suffix spanmd/bookmarks.json", def)
+	}
+}

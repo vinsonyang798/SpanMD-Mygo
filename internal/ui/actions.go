@@ -28,9 +28,12 @@ const (
 	ActionSearchFind             = "search.find"
 	ActionSearchNext             = "search.next"
 	ActionSearchPrev             = "search.prev"
-	ActionSearchClose            = "search.close"
-	ActionDismissOverlay         = "ui.dismiss_overlay"
-	ActionSearchQueryPrefix      = "search.query:"
+	ActionSearchClose               = "search.close"
+	ActionDismissOverlay            = "ui.dismiss_overlay"
+	ActionSearchQueryPrefix         = "search.query:"
+	ActionSearchReplaceTextPrefix   = "search.replace_text:"
+	ActionSearchReplace             = "search.replace"
+	ActionSearchReplaceAll          = "search.replace_all"
 	ActionToggleSplitPane        = "pane.toggle_split"
 	ActionTabsNext               = "tabs.next"
 	ActionTabsPrev               = "tabs.prev"
@@ -76,6 +79,10 @@ const (
 	ActionSpaceSwitchPrefix         = "space.switch:"
 	ActionSpaceRemovePrefix         = "space.remove:"
 	ActionSpaceList                 = "space.list"
+	ActionBookmarkToggle            = "bookmark.toggle"
+	ActionBookmarkJumpPrefix        = "bookmark.jump:"
+	ActionBookmarkRemovePrefix      = "bookmark.remove:"
+	ActionBookmarkList              = "bookmark.list"
 	ActionRenderMetrics             = "render.metrics"
 	ActionQuit                      = "app.quit"
 )
@@ -95,7 +102,9 @@ func RequiresEditableMode(action string) bool {
 		ActionEditorCut,
 		ActionEditorPaste,
 		ActionEditorMoveLinesUp,
-		ActionEditorMoveLinesDown:
+		ActionEditorMoveLinesDown,
+		ActionSearchReplace,
+		ActionSearchReplaceAll:
 		return true
 	}
 	for _, prefix := range []string{
@@ -143,6 +152,7 @@ func BuildAppMenu(dispatch func(action string)) *mygo.Menu {
 		{ID: ActionTabsPrev, Label: "Previous Tab", Accelerator: "Ctrl+Shift+Tab", Click: trigger(ActionTabsPrev)},
 		{ID: ActionOutlineJumpNext, Label: "Next Heading", Accelerator: "Alt+PageDown", Click: trigger(ActionOutlineJumpNext)},
 		{ID: ActionOutlineJumpPrev, Label: "Previous Heading", Accelerator: "Alt+PageUp", Click: trigger(ActionOutlineJumpPrev)},
+		{ID: ActionBookmarkToggle, Label: "Toggle Bookmark", Accelerator: "CmdOrCtrl+Alt+B", Click: trigger(ActionBookmarkToggle)},
 		mygo.Separator(),
 		{ID: ActionForceRepaint, Label: "Force Repaint", Accelerator: "CmdOrCtrl+Shift+R", Click: trigger(ActionForceRepaint)},
 	}
@@ -225,6 +235,7 @@ func RegisterRootShortcuts(dispatch func(action string), isEditable func() bool,
 	ui.Shortcut(0, ui.KeyEscape, fire(ActionDismissOverlay))
 	ui.Shortcut(ui.Alt, ui.KeyPageDown, fire(ActionOutlineJumpNext))
 	ui.Shortcut(ui.Alt, ui.KeyPageUp, fire(ActionOutlineJumpPrev))
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyB, fire(ActionBookmarkToggle))
 	ui.Shortcut(ui.Alt, ui.KeyUp, fireEditable(ActionEditorMoveLinesUp))
 	ui.Shortcut(ui.Alt, ui.KeyDown, fireEditable(ActionEditorMoveLinesDown))
 	ui.Shortcut(ui.Ctrl, ui.KeyTab, fire(ActionTabsNext))
