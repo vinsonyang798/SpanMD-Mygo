@@ -704,3 +704,107 @@ func BenchmarkPaste2MiBPNGEndToEnd(b *testing.B) {
 	}
 	b.ReportMetric(float64(len(pngBytes))/(1024*1024), "png_MiB/op")
 }
+
+func TestCompletePasteImagePreservesAssetRevWhileExternalOverwriteBumpsIt(t *testing.T) {
+	timer := time.AfterFunc(15*time.Second, func() {
+		panic("DEADLOCK DETECTED: TestCompletePasteImagePreservesAssetRevWhileExternalOverwriteBumpsIt exceeded 15s")
+	})
+	defer timer.Stop()
+
+	svc, err := render.NewEngineService()
+	if err != nil {
+		t.Fatalf("NewEngineService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	tmp := t.TempDir()
+	assetsDir := filepath.Join(tmp, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingPath := filepath.Join(assetsDir, "existing.png")
+	bluePNG := makeClipboardTestPNG(64, 48, color.NRGBA{R: 25, G: 90, B: 235, A: 255})
+	if err := os.WriteFile(existingPath, bluePNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	docPath := filepath.Join(tmp, "doc.md")
+	initMD := "# Asset Watch & Paste\n\n![Existing](./assets/existing.png)\n\n"
+	if err := os.WriteFile(docPath, []byte(initMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := automation.NewRegistry()
+	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	drainMain := attachTesterMainQueue(model)
+
+	ctx := context.Background()
+	if err := model.OpenPath(ctx, tmp); err != nil {
+		model.StopWatching()
+		t.Fatalf("OpenPath workspace: %v", err)
+	}
+	model.SetMode(doc.ModeSplit)
+	model.SetCursorByte(len(initMD))
+
+	shell := NewShell(model, nil)
+	tt := ui.NewTesterWith(shell.Build, 960, 720, ui.TesterOptions{Dark: true})
+	defer func() {
+		model.StopWatching()
+		drainMain()
+		tt.Close()
+	}()
+
+	var blueBefore int
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainMain()
+		tt.Advance(25 * time.Millisecond)
+		tt.Frame()
+		blueBefore, _ = countBlueOrangePixels(tt)
+		if blueBefore > 2000 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if blueBefore <= 2000 {
+		t.Fatalf("expected initial blue existing.png pixels > 2000, got %d", blueBefore)
+	}
+
+	revBeforePaste := model.AssetRevSig.Peek()
+	greenPNG := makeClipboardTestPNG(96, 48, color.NRGBA{R: 35, G: 210, B: 45, A: 255})
+	res, err := model.PasteImageBytes(ctx, greenPNG)
+	if err != nil || !res.Changed || res.RelMarkdownLink == "" {
+		t.Fatalf("PasteImageBytes failed: res=%+v err=%v", res, err)
+	}
+	if got := model.AssetRevSig.Peek(); got != revBeforePaste {
+		t.Fatalf("CompletePasteImage must not bump AssetRevSig (got %d, want %d)", got, revBeforePaste)
+	}
+	tt.Frame()
+	if got := model.AssetRevSig.Peek(); got != revBeforePaste {
+		t.Fatalf("AssetRevSig bumped unexpectedly on paste frame (got %d, want %d)", got, revBeforePaste)
+	}
+
+	revBeforeOverwrite := model.AssetRevSig.Peek()
+	orangePNG := makeClipboardTestPNG(64, 48, color.NRGBA{R: 235, G: 120, B: 25, A: 255})
+	if err := os.WriteFile(existingPath, orangePNG, 0o644); err != nil {
+		t.Fatalf("overwrite existing.png: %v", err)
+	}
+
+	var blueAfter, orangeAfter int
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drainMain()
+		tt.Advance(25 * time.Millisecond)
+		tt.Frame()
+		blueAfter, orangeAfter = countBlueOrangePixels(tt)
+		if model.AssetRevSig.Peek() > revBeforeOverwrite && orangeAfter > 2000 && blueAfter < blueBefore-2000 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if model.AssetRevSig.Peek() <= revBeforeOverwrite {
+		t.Fatalf("expected external asset overwrite to bump AssetRevSig (%d -> %d)", revBeforeOverwrite, model.AssetRevSig.Peek())
+	}
+	if orangeAfter <= 2000 || blueAfter >= blueBefore-2000 {
+		t.Fatalf("expected rendered existing.png pixels to switch blue->orange, got blue=%d->%d orange=%d", blueBefore, blueAfter, orangeAfter)
+	}
+}

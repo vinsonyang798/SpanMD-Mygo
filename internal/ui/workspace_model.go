@@ -2610,6 +2610,8 @@ func (m *WorkspaceModel) CompletePasteImage(target PasteImageTarget, absPath, re
 	repaintCb := m.repaintFn
 	m.mu.Unlock()
 
+	// SavePastedImage writes a unique path, so skip bumping AssetRevSig (which would tear down
+	// SplitPane's ui.DynamicOn subtree and flicker); only external overwrites bump AssetRevSig.
 	m.FrameTickSig.Update(func(n uint64) uint64 { return n + 1 })
 	m.SyncFromEditor()
 	if repaintCb != nil {
