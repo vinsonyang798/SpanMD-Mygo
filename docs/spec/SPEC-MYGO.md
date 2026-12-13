@@ -92,6 +92,7 @@ SpanMD-Mygo/
 │   ├── render/                           # [Zero UI / Zero FS] RenderEngine 接口, Precheck, DegradeMathEngine, MermaidEngine, ByteLRU
 │   │   └── math_sobek_planb.go           # //go:build math_sobek_planb（v1 默认不编译）
 │   ├── automation/                       # SemanticID 常量, AppStateSnapshot, MyGo automation <-> SPANMD_SOCK 协议桥
+│   ├── ctl/                              # [Zero UI / Zero render] 无头 Space 检索/编辑、统一工具注册表、MCP Server 与 Ask AI
 │   └── ui/                               # AppShell, Action/Keymap, ThemeTypography, EditorController, RenderBridge, 各视图面板
 ├── docs/                                 # 现行 Go 架构规格与实证调研报告
 └── archive/rust-gpui/                    # 只读归档：原 Rust + GPUI M1-M3 源码、脚本、SPEC.md 与研究文档
@@ -103,11 +104,14 @@ SpanMD-Mygo/
 flowchart TD
     CMD_GUI["cmd/spanmd (Main GUI Shell)"] --> UI["internal/ui (MyGo Views, Actions, RenderBridge)"]
     CMD_GUI --> AUTO["internal/automation (SPANMD_SOCK & StateSnapshot)"]
-    CMD_CTL["cmd/spmdctl (Headless Automation CLI)"] --> AUTO
+    CMD_CTL["cmd/spmdctl (CLI / MCP / Ask AI)"] --> CTL["internal/ctl (Space, ToolRegistry, MCP, Ask)"]
+    CMD_CTL --> AUTO
+    CTL --> AUTO
+    CTL --> FS["internal/fs (WorkspaceFs, LocalFs, WinUncWslFs)"]
 
     UI --> DOC["internal/doc (Buffer Session, LivePreview, Outline, Search)"]
     UI --> RENDER["internal/render (RenderEngine, Precheck, Degrade & Mermaid)"]
-    UI --> FS["internal/fs (WorkspaceFs, LocalFs, WinUncWslFs)"]
+    UI --> FS
     UI --> AUTO
 
     DOC --> PRE["MyGo ui/editor & ui/markdown/parser"]
@@ -414,6 +418,7 @@ flowchart LR
 | `outline.jump_next` / `outline.jump_prev` | `Alt+PageDown` / `Alt+PageUp` | `Alt+PageDown` / `Alt+PageUp` | 全局 | 标题大纲上下节跳转 |
 | `editor.move_lines_up` / `editor.move_lines_down` | `Alt+Up` / `Alt+Down` | `Alt+Up` / `Alt+Down` | `EditorCanvas` | 行/块上下移动（含 IME 预编辑守卫及 LivePreview 表头/原子块保护） |
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除后台隐藏工作区帧节流（调用窗口重绘 / `Settle()`） |
+| `doc.{read,outline,apply_edit}` / `workspace.info` | （仅 `SPANMD_SOCK` IPC / `spmdctl`） | 同左 | IPC / `EditorCanvas` | 供 `spmdctl mcp` / `ask` 读取活动/打开缓冲（含 `sha256`/行号大纲）、查询工作区打开页签，并在可编辑模式下以单步撤销原子应用改写（保 `I2` 行尾） |
 | `editor.{undo,redo,bold,italic,inline_code,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+V` 检出 `transfer.PNG` 时调 `WorkspaceFs.SavePastedImage` 落盘插链 |
 
 ---
@@ -423,8 +428,9 @@ flowchart LR
 - **标准 `SemanticId`（沿用 `SPEC.md` + `crates/spanmd-automation` 全集）**：
   - `workspace.sidebar`、`workspace.outline`、`tabs.bar`、`editor.canvas`、`editor.mode_badge`、`statusbar.root`、`editor.source_pane`、`editor.preview_pane`、`editor.active_block`。
   - 以上关键组件在 MyGo 构建阶段必须绑定 `.Key(<SemanticID>)` 与语义 `.Role(...)`。
-- **`spmdctl` 协议兼容契约**：
-  - `spmdctl` 对外保留 `ping`、`state`、`bounds [semantic_id]`、`action <name>` 及可选 `capture <out.png>` 子命令；
+- **`spmdctl` & `internal/ctl` 协议/工具契约（`PR-A3`）**：
+  - `spmdctl` 对外保留 `ping`、`state`、`bounds [semantic_id]`、`action <name>` 及可选 `capture <out.png>` 子命令；并统一承载 `mcp`（stdio 双帧 JSON-RPC：同时自动探测 `NDJSON` 与 `Content-Length`）、`ask`（OpenAI/Anthropic 兼容 + `--dry-run` 本地检索）、`tools`、`search` 与 `read`（共享单一真源 `ToolRegistry` 16 工具，严格禁用 `mygo/ui`/`gomathgo`/`go-mermaid`）；
+  - `automation.SendRequest` 经 `DialError`/`IsDialError` 区分未连接与已建连断线：仅在 `IsDialError` 时安全降级至 `internal/fs.WorkspaceFs`（守恒 `I3`/`I2`），已建连则绝不静默降级写盘防脑裂；
   - `automation.Bridge` 将 MyGo `plugins/automation` 运行时暴露的元素边界、文本值与焦点树实时聚合为与 Rust 版兼容的 `AppStateSnapshot` JSON（含 `window_title`, `active_file`, `line_ending`, `editor_mode`, `cursor_line`, `cursor_col`, `block_count`, `dirty`, `frame_seq`, `open_tabs`, `outline_count`, `scroll_offset_y`, `search_*`, `can_undo/can_redo`, `active_block_index`, `last_error`）；
   - 当接收 `spmdctl action window.force_repaint` 时，触发 `automation` 树级同步 `Settle()` 与画布重画标记，保证隐藏工作区下的 `hypruse screenshot` / `capture` 拿到最新帧（规避 Spike 3 坑 3）。
 

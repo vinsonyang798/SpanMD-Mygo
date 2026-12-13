@@ -87,8 +87,11 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/spmdctl ./cmd/spmdctl
 | `spmdctl ping` | 健康探测 | 返回进程与服务存活态 |
 | `spmdctl state` | 读取完整 `AppStateSnapshot` JSON | 含 `window_title`, `active_file`, `line_ending`, `editor_mode`, `cursor_line/col`, `block_count`, `dirty`, `frame_seq` 等 |
 | `spmdctl bounds [semantic_id]` | 查询全部或指定 `SemanticId` 的逻辑坐标框 | 基于 MyGo `plugins/automation` 唯一真源 |
-| `spmdctl action <name>` | 触发任意 `Action`（如 `editor.cycle_mode`、`window.force_repaint`） | 同步可观测状态迁移 |
+| `spmdctl action <name>` | 触发任意 `Action`（如 `editor.cycle_mode`、`window.force_repaint`、`doc.read`、`workspace.info`） | 同步可观测状态迁移 |
 | `spmdctl capture <out.png>` | 捕获窗口渲染图像 | 自动内部调用 `Settle()` 防止后台工作区滞后 |
+| `spmdctl mcp [--root <dir>] [--read-only]` | 启动 stdio MCP Server（同时自动兼容 `NDJSON` 与 `Content-Length` 帧） | 优先叠加活体 GUI 缓冲，未运行仅在 `DialError` 走 `WorkspaceFs`（防脑裂） |
+| `spmdctl ask [--root <dir>] [--dry-run] [--provider openai\|anthropic] <问题\|->` | 空间文档 AI 问答代理（默认只读，可选 `--allow-write`、`--json`） | 与 `mcp` 共享单一 `ToolRegistry` 16 工具 Schema |
+| `spmdctl tools [--read-only]` / `search` / `read` | 列出工具 Schema JSON / BM25+CJK 空间检索 / 行片段+大纲读取 | 严守 `I3`/`I2`，零 GUI/渲染依赖 |
 
 ### `hypruse` / Hyprland 0.57.2 & `cua-driver` 后台实机验证规范（不抢占用户桌面焦点）
 
@@ -131,6 +134,7 @@ hyprctl eval "hl.dispatch(hl.dsp.send_shortcut({ mods = 'CTRL', key = '2', windo
 | `pane.toggle_split` / `tabs.{next,prev,close}` | `Ctrl+\` / `Ctrl+(Shift)+Tab` / `Ctrl+W` | `Cmd+\` / `Ctrl+(Shift)+Tab` / `Cmd+W` | 全局 | 分屏开关与多标签导航 |
 | `outline.jump_next` / `jump_prev` | `Alt+PageDown` / `Alt+PageUp` | `Alt+PageDown` / `Alt+PageUp` | 全局 | 标题大纲上下节跳转（PR-A2 方案 B 改绑，将 `Alt+Up/Down` 归还行/块移动） |
 | `window.force_repaint` | `Ctrl+Shift+R` | `Cmd+Shift+R` | 全局 | 破除 Hyprland 隐藏工作区 VSync `idle` 节流 |
+| `doc.{read,outline,apply_edit}` / `workspace.info` | （仅 `spmdctl` / `SPANMD_SOCK`） | 同左 | IPC / `EditorCanvas` | 读取活动/已开标签缓冲、大纲与工作区态，或校验 `expected_sha256` 后以单步撤销写入开放编辑器 |
 | `render.metrics` | （仅 `spmdctl action` / `Dispatch`） | 同左 | 全局（只读） | 返回 JSON：`bridge_stats`（LRU 水位/命中/淘汰）、`render_metrics`（Tier 0–3 统计与 Plan B 比率）、`engine_stats` 与 Go `runtime` 内存读数 |
 | `editor.{undo,redo,bold,italic,inline_code,cut,paste}` | `Ctrl+Z`, `Ctrl+Shift+Z`/`Y`, `Ctrl+B/I/E`, `Ctrl+X`, `Ctrl+V` | `Cmd+...` | `EditorCanvas` | `Ctrl+B` 编辑聚焦时覆盖为加粗；`Ctrl+X` 经 `ClipboardWriter` 剪切；`Ctrl+V` 检出 PNG 优先落盘 `./assets/` 并渲染（`SearchBar` 保留原生文本剪切/粘贴）；`Shift+Tab` 在非缩进行消费事件保持编辑器焦点 |
 | `editor.move_lines_up` / `move_lines_down` | `Alt+Up` / `Alt+Down` | `Alt+Up` / `Alt+Down` | `EditorCanvas` / 表格单元格 | `Source`/`Split` 逐行移动；`LivePreview` 保护表格表头/分隔线并支持围栏原子跨块（单步撤销）；就地表格内交换相邻体行；`ModeRead` 与 IME（`imeMarkedText` / 原生 `InputCompose`）期拦截 |

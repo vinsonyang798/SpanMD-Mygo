@@ -423,6 +423,11 @@ func TestRequiresEditableModeCoversAllActions(t *testing.T) {
 		"ActionEditorIMEPreeditPrefix":    {ActionEditorIMEPreeditPrefix + "ni", true},
 		"ActionEditorIMECommitPrefix":     {ActionEditorIMECommitPrefix + "你", true},
 		"ActionEditorPasteImageB64Prefix": {ActionEditorPasteImageB64Prefix + "AA==", true},
+		"ActionDocRead":                   {ActionDocRead, false},
+		"ActionDocReadPrefix":             {ActionDocReadPrefix + "/tmp/note.md", false},
+		"ActionDocOutline":                {ActionDocOutline, false},
+		"ActionWorkspaceInfo":             {ActionWorkspaceInfo, false},
+		"ActionDocApplyEditPrefix":        {ActionDocApplyEditPrefix + `{"old_text":"a","new_text":"b"}`, true},
 		"ActionRenderMetrics":             {ActionRenderMetrics, false},
 		"ActionQuit":                      {ActionQuit, false},
 	}
