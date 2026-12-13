@@ -632,13 +632,11 @@ func (b *RenderBridge) BuildMermaidBlock(src string) {
 	if w <= 0 || h <= 0 {
 		w, h = 420, 180
 	}
-	const maxW, maxH float32 = 820, 440
+	const maxW, maxViewportH float32 = 820, 480
+	const minReadableScale float32 = 0.55
 	scale := float32(1.0)
 	if scale*w > maxW {
-		scale = maxW / w
-	}
-	if scale*h > maxH {
-		scale = maxH / h
+		scale = max(minReadableScale, maxW/w)
 	}
 	drawW := w * scale
 	drawH := h * scale
@@ -646,6 +644,11 @@ func (b *RenderBridge) BuildMermaidBlock(src string) {
 		boost := min(80/drawH, maxW/max(drawW, 1))
 		drawW *= boost
 		drawH *= boost
+	}
+	needsScroll := drawH > maxViewportH || drawW > maxW+0.5
+	headerLabel := "Mermaid Diagram"
+	if needsScroll {
+		headerLabel = "Mermaid Diagram (scroll)"
 	}
 
 	ui.Column().Style(
@@ -659,13 +662,31 @@ func (b *RenderBridge) BuildMermaidBlock(src string) {
 		style.Align(style.Center),
 	).Children(func() {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.SpaceBetween)).Children(func() {
-			ui.Text("Mermaid Diagram").Style(style.TextColor(th.MutedText), style.FontSize(11), style.FontWeight(style.Semibold))
+			ui.Text(headerLabel).Style(style.TextColor(th.MutedText), style.FontSize(11), style.FontWeight(style.Semibold))
 		})
-		svgDoc.Element(ui.Contain,
-			style.Width(drawW),
-			style.Height(drawH),
-			style.MaxWidth(style.Percent(100)),
-		)
+		if needsScroll {
+			scrollStyle := []style.Attr{
+				style.Width(style.Percent(100)),
+				style.MaxHeight(maxViewportH),
+				style.Overflow(style.Scroll),
+			}
+			if drawW <= maxW+0.5 {
+				scrollStyle = append(scrollStyle, style.Align(style.Center))
+			}
+			ui.Column().Style(scrollStyle...).Children(func() {
+				svgDoc.Element(ui.Contain,
+					style.Width(drawW),
+					style.Height(drawH),
+					style.Shrink(0),
+				)
+			})
+		} else {
+			svgDoc.Element(ui.Contain,
+				style.Width(drawW),
+				style.Height(drawH),
+				style.MaxWidth(style.Percent(100)),
+			)
+		}
 	})
 }
 

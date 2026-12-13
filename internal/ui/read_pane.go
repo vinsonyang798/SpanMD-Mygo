@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -48,6 +49,20 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 			m.SetScrollOffsetY(m.ReadScroll.Y())
 		})
 	}
+	var alive atomic.Bool
+	alive.Store(true)
+	var focusScrollEl ui.Element
+	focusTok := m.SetFocusReadCallback(func() bool {
+		if !alive.Load() || !focusScrollEl.Valid() {
+			return false
+		}
+		focusScrollEl.Focus(ui.FocusOptions{PreventScroll: true})
+		return true
+	})
+	ui.OnCleanup(func() {
+		alive.Store(false)
+		m.ClearFocusReadCallback(focusTok)
+	})
 
 	ui.Column().
 		Key(automation.SemanticEditorPreviewPane).
@@ -72,6 +87,8 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 			return formatPreviewPaneKey(m.DocPathSig.Get(), m.AssetRevSig.Get(), large)
 		}, func(k string) {
 			mdOpts := m.Bridge.MarkdownOptions(ctx)
+			overlayOpen := (m.SearchOpenSig != nil && m.SearchOpenSig.Peek()) ||
+				(m.OpenPathOpenSig != nil && m.OpenPathOpenSig.Peek())
 			if strings.HasPrefix(k, "1|") {
 				m.SetMarkdownView(nil)
 				blockOpts := mdOpts
@@ -116,6 +133,11 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 				if m.ReadScroll != nil {
 					listEl.TrackScroll(m.ReadScroll)
 				}
+				listEl.Element.TabStop(false).FocusRing(false)
+				if !overlayOpen {
+					listEl.Element.AutoFocus(ui.FocusOptions{PreventScroll: true})
+				}
+				focusScrollEl = listEl.Element
 				ui.Effect(func() {
 					if m.ReadScrollTargetSig == nil {
 						return
@@ -149,6 +171,11 @@ func BuildReadPane(ctx *ui.Context, m *WorkspaceModel) {
 				col = col.TrackScroll(m.ReadScroll)
 				watchReadScrollOutline(m, m.SyncActiveHeadingForScrollRatio)
 			}
+			col = col.TabStop(false).FocusRing(false)
+			if !overlayOpen {
+				col = col.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			}
+			focusScrollEl = col
 			col.Children(func() {
 				ui.Column().Style(
 					style.Width(style.Percent(100)),

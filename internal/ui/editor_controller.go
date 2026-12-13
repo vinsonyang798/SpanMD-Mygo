@@ -149,6 +149,22 @@ func (c *EditorController) Refresh() {
 	c.state.Refresh()
 }
 
+func (c *EditorController) RunCommand(cmd editor.Command) bool {
+	if c == nil || c.state == nil {
+		return false
+	}
+	return c.state.Run(cmd)
+}
+
+func (c *EditorController) RunCommandAndRefresh(cmd editor.Command) bool {
+	if c == nil || c.state == nil {
+		return false
+	}
+	did := c.state.Run(cmd)
+	c.state.Refresh()
+	return did
+}
+
 func clampInt(v, lo, hi int) int {
 	if v < lo {
 		return lo

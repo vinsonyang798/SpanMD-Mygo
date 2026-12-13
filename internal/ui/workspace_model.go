@@ -204,13 +204,19 @@ type WorkspaceModel struct {
 	titleFn          func(string)
 	repaintFn        func()
 	quitFn           func()
-	focusRootFn      func()
-	focusEditorFn    func() bool
+	focusRootFn            func()
+	focusReadFn            func() bool
+	focusReadToken         uint64
+	focusEditorFn          func() bool
 	focusEditorToken       uint64
+	nativeIMEComposing     atomic.Bool
 	runOnMainFn            func(func())
 	fallbackRunOnMainFn    func(func())
 	fallbackRunOnMainToken uint64
 	markdownView           atomic.Pointer[markdown.ViewElement]
+	searchSyncedSess       *doc.DocumentSession
+	searchSyncedVer        uint64
+	backtickPair           backtickPairTracker
 
 	rootWatch watchSlot
 	fileWatch watchSlot
@@ -235,6 +241,17 @@ type WorkspaceModel struct {
 	cachedTreeRows []SidebarRow
 	treeRev        uint64
 	appliedTreeRev atomic.Uint64
+}
+
+type backtickPairTracker struct {
+	sess          *doc.DocumentSession
+	armed         bool
+	openAt        int
+	beforeVer     uint64
+	beforeLen     int
+	pairConfirmed bool
+	closeAt       int
+	pairVer       uint64
 }
 
 func outlineStructureEqual(a, b []doc.HeadingItem) bool {
@@ -272,6 +289,13 @@ func (m *WorkspaceModel) clearSessionCachesLocked(sess *doc.DocumentSession) {
 		m.cachedContentEnding = ""
 		m.cachedContentEndingRev = 0
 		m.cachedContentStr = ""
+	}
+	if m.searchSyncedSess == sess {
+		m.searchSyncedSess = nil
+		m.searchSyncedVer = 0
+	}
+	if m.backtickPair.sess == sess {
+		m.backtickPair = backtickPairTracker{}
 	}
 }
 
@@ -425,6 +449,41 @@ func (m *WorkspaceModel) ClearFocusEditorCallback(token uint64) {
 		m.focusEditorFn = nil
 	}
 	m.mu.Unlock()
+}
+
+func (m *WorkspaceModel) SetFocusReadCallback(fn func() bool) uint64 {
+	m.mu.Lock()
+	m.focusReadToken++
+	tok := m.focusReadToken
+	m.focusReadFn = fn
+	m.mu.Unlock()
+	return tok
+}
+
+func (m *WorkspaceModel) ClearFocusReadCallback(token uint64) {
+	m.mu.Lock()
+	if m.focusReadToken == token {
+		m.focusReadFn = nil
+	}
+	m.mu.Unlock()
+}
+
+func (m *WorkspaceModel) FocusReadPane() bool {
+	m.mu.Lock()
+	fn := m.focusReadFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return false
+}
+
+func (m *WorkspaceModel) SetNativeIMEComposing(composing bool) {
+	m.nativeIMEComposing.Store(composing)
+}
+
+func (m *WorkspaceModel) IsNativeIMEComposing() bool {
+	return m.nativeIMEComposing.Load()
 }
 
 func (m *WorkspaceModel) SetOpenFileDialogFunc(fn OpenFileDialogFunc) {
@@ -800,6 +859,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 			m.lastError = ""
 		}
 		m.imeMarkedText = nil
+		m.nativeIMEComposing.Store(false)
 		m.chrome.openPathOpen = false
 		m.jumpPinnedBlock = -1
 		_, sel := m.activeCursorLocked(existing)
@@ -854,6 +914,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	m.Bridge.SetDocPath(path)
 	m.lastError = ""
 	m.imeMarkedText = nil
+	m.nativeIMEComposing.Store(false)
 	m.chrome.openPathOpen = false
 	m.jumpPinnedBlock = -1
 	m.chrome.activeHeadingIdx = sess.OutlineIndexAtByte(0)
@@ -923,6 +984,7 @@ func (m *WorkspaceModel) activateExistingTabLocked(path string, sess *doc.Docume
 		m.lastError = ""
 	}
 	m.imeMarkedText = nil
+	m.nativeIMEComposing.Store(false)
 	m.chrome.openPathOpen = false
 	m.jumpPinnedBlock = -1
 	_, sel := m.activeCursorLocked(sess)
@@ -1412,6 +1474,8 @@ func (m *WorkspaceModel) CloseSearch() {
 	}
 	m.chrome.searchOpen = false
 	m.chrome.search.Clear()
+	m.searchSyncedSess = nil
+	m.searchSyncedVer = 0
 	sess := m.activeSessionLocked()
 	editable := sess != nil && sess.Mode.IsEditable()
 	focusEditor := m.focusEditorFn
@@ -1465,6 +1529,8 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	hasMatch := false
 	if sess != nil && sess.Buffer != nil {
 		m.chrome.search.Update(sess.Buffer.Snapshot(), query, false)
+		m.searchSyncedSess = sess
+		m.searchSyncedVer = sess.Buffer.Version()
 		if cur, ok := m.chrome.search.Current(); ok {
 			match = cur
 			hasMatch = true
@@ -1472,6 +1538,8 @@ func (m *WorkspaceModel) UpdateSearchQuery(query string) {
 	} else {
 		m.chrome.search.Clear()
 		m.chrome.search.Query = query
+		m.searchSyncedSess = nil
+		m.searchSyncedVer = 0
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -1547,9 +1615,13 @@ func (m *WorkspaceModel) recomputeSearchLocked(sess *doc.DocumentSession) {
 	if sess == nil || sess.Buffer == nil {
 		m.chrome.search.Matches = nil
 		m.chrome.search.Active = -1
+		m.searchSyncedSess = nil
+		m.searchSyncedVer = 0
 		return
 	}
 	m.chrome.search.Update(sess.Buffer.Snapshot(), m.chrome.search.Query, m.chrome.search.CaseSensitive)
+	m.searchSyncedSess = sess
+	m.searchSyncedVer = sess.Buffer.Version()
 }
 
 func (m *WorkspaceModel) OutlineJump(idx int) error {
@@ -2133,6 +2205,54 @@ func (m *WorkspaceModel) ConfigureEditorState(sess *doc.DocumentSession, dispatc
 			dispatch(action)
 			return true
 		}
+		if ev.Kind == editor.InputKeyDown && ev.Key == ui.KeyTab && ev.Mods == ui.Shift && !sess.State.ReadOnly {
+			if m.Controller != nil && m.Controller.State() == sess.State {
+				if m.Controller.RunCommandAndRefresh(editor.Backtab) {
+					m.SyncFromEditor()
+				}
+			} else if sess.State.Run(editor.Backtab) {
+				sess.State.Refresh()
+				m.SyncFromEditor()
+			}
+			return true
+		}
+		if ev.Kind == editor.InputText && ev.Text == "`" && !sess.State.ReadOnly {
+			sel := sess.State.Selection()
+			if sel.Start() == sel.End() {
+				m.mu.Lock()
+				if m.activeSessionLocked() == sess && sess.Buffer != nil && sess.Mode.IsEditable() {
+					pos := sess.ClampByte(sel.Head)
+					sp, found := doc.InlineCodeSpanAt(sess, pos)
+					if found && pos >= sp.End-sp.Ticks && pos < sp.End {
+						src := sess.NormalizedSource()
+						if pos < len(src) && src[pos] == '`' {
+							m.backtickPair = backtickPairTracker{}
+							m.mu.Unlock()
+							m.Controller.MoveCaretAndRefresh(pos + 1)
+							m.SyncFromEditor()
+							return true
+						}
+					}
+					if found && sess.Mode == doc.ModeLivePreview && sp.Ticks == 1 && pos >= sp.Start+1 && pos < sp.End-1 {
+						if newCaret, upgraded := doc.InsertLiteralBacktickInInlineCode(sess, pos); upgraded {
+							m.backtickPair = backtickPairTracker{}
+							m.mu.Unlock()
+							m.Controller.MoveCaretAndRefresh(newCaret)
+							m.SyncFromEditor()
+							return true
+						}
+					}
+					m.backtickPair = backtickPairTracker{
+						sess:      sess,
+						armed:     true,
+						openAt:    pos,
+						beforeVer: sess.Buffer.Version(),
+						beforeLen: sess.Buffer.Snapshot().Len(),
+					}
+				}
+				m.mu.Unlock()
+			}
+		}
 		return false
 	}
 }
@@ -2165,6 +2285,10 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 			return ActionEditorCut, true
 		case ui.KeyV:
 			return ActionEditorPaste, true
+		case ui.KeyZ:
+			return ActionEditorUndo, true
+		case ui.KeyY:
+			return ActionEditorRedo, true
 		case ui.KeyS:
 			return ActionEditorSave, true
 		case ui.KeyF:
@@ -2192,6 +2316,8 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 			return ActionToggleSidebar, true
 		case ui.KeyO:
 			return ActionToggleOutline, true
+		case ui.KeyZ:
+			return ActionEditorRedo, true
 		case ui.KeyR:
 			return ActionForceRepaint, true
 		}
@@ -2206,8 +2332,12 @@ func matchEditorShortcut(ev editor.InputEvent) (string, bool) {
 	case ui.Alt:
 		switch ev.Key {
 		case ui.KeyDown:
-			return ActionOutlineJumpNext, true
+			return ActionEditorMoveLinesDown, true
 		case ui.KeyUp:
+			return ActionEditorMoveLinesUp, true
+		case ui.KeyPageDown:
+			return ActionOutlineJumpNext, true
+		case ui.KeyPageUp:
 			return ActionOutlineJumpPrev, true
 		}
 	case ui.Ctrl:
@@ -2286,6 +2416,116 @@ func (m *WorkspaceModel) ExitBelowTableAt(tableLine int) (int, bool) {
 		m.SyncFromEditor()
 	}
 	return focusByte, ok
+}
+
+func (m *WorkspaceModel) MoveTableRowAt(tableLine, rowIdx, dir int) (uint64, int, bool) {
+	if dir == 0 {
+		return 0, rowIdx, false
+	}
+	if dir < 0 {
+		dir = -1
+	} else {
+		dir = 1
+	}
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() || sess.Buffer == nil ||
+		m.nativeIMEComposing.Load() || (m.imeMarkedText != nil && *m.imeMarkedText != "") {
+		m.mu.Unlock()
+		return 0, rowIdx, false
+	}
+	snap, src, ok := doc.FindTableSnapshotAtLine(sess, tableLine)
+	if !ok || len(snap.Rows) == 0 {
+		m.mu.Unlock()
+		return 0, rowIdx, false
+	}
+	minBody := 0
+	if snap.Rows[0].Header {
+		minBody = 1
+	}
+	targetIdx := rowIdx + dir
+	if rowIdx < minBody || rowIdx >= len(snap.Rows) || targetIdx < minBody || targetIdx >= len(snap.Rows) {
+		m.mu.Unlock()
+		return 0, rowIdx, false
+	}
+	lo, hi := min(rowIdx, targetIdx), max(rowIdx, targetIdx)
+	rLo, rHi := snap.Rows[lo], snap.Rows[hi]
+	if rLo.LineEnd < rLo.LineStart || rHi.LineStart < rLo.LineEnd || rHi.LineEnd > len(src) {
+		m.mu.Unlock()
+		return 0, rowIdx, false
+	}
+	sep := src[rLo.LineEnd:rHi.LineStart]
+	repl := src[rHi.LineStart:rHi.LineEnd] + sep + src[rLo.LineStart:rLo.LineEnd]
+	applied := sess.ApplyEdit(rLo.LineStart, rHi.LineEnd, repl)
+	ver := sess.Buffer.Version()
+	m.mu.Unlock()
+	if applied {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	}
+	return ver, targetIdx, applied
+}
+
+func (m *WorkspaceModel) MoveLines(dir int) bool {
+	if dir == 0 {
+		return false
+	}
+	if dir < 0 {
+		dir = -1
+	} else {
+		dir = 1
+	}
+	st, _, sel, _ := m.readActiveCursorOutsideLock()
+
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() || sess.Buffer == nil ||
+		m.nativeIMEComposing.Load() || (m.imeMarkedText != nil && *m.imeMarkedText != "") {
+		m.mu.Unlock()
+		return false
+	}
+	plan := doc.PlanMoveLines(sess, sel, sess.Mode == doc.ModeLivePreview, dir)
+	if !plan.Allowed || plan.Steps <= 0 {
+		m.mu.Unlock()
+		return false
+	}
+	buf := sess.Buffer
+	sessState := sess.State
+	m.mu.Unlock()
+
+	if st == nil || st != sessState || st.ReadOnly || m.Controller == nil || m.Controller.State() != st {
+		return false
+	}
+	cmd := editor.MoveLinesUp
+	if dir > 0 {
+		cmd = editor.MoveLinesDown
+	}
+	collapsed := sel.Start() == sel.End()
+	if plan.ExpandSelection {
+		m.Controller.SelectAndRefresh(plan.BlockSelStart, plan.BlockSelEnd)
+	}
+	moved := false
+	buf.Transact(func() {
+		for i := 0; i < plan.Steps; i++ {
+			if !m.Controller.RunCommand(cmd) {
+				break
+			}
+			moved = true
+		}
+	})
+	if moved {
+		if plan.ExpandSelection && collapsed {
+			newSel := m.Controller.Selection()
+			target := min(newSel.Start()+plan.CaretRelOffset, newSel.End())
+			m.Controller.MoveCaretAndRefresh(target)
+		} else {
+			m.Controller.Refresh()
+		}
+		m.SyncFromEditor()
+	} else if plan.ExpandSelection {
+		m.Controller.SelectAndRefresh(sel.Anchor, sel.Head)
+	}
+	return moved
 }
 
 func (m *WorkspaceModel) LivePreviewRenderHooks(ctx *ui.Context, tableWidthPx float32) doc.RenderHooks {
@@ -2406,23 +2646,109 @@ func (m *WorkspaceModel) activeCursorLocked(sess *doc.DocumentSession) (editor.P
 	return m.cursorPos, m.cursorSel
 }
 
+func (m *WorkspaceModel) processBacktickPairSyncLocked(sess *doc.DocumentSession, sel editor.Selection, hasCursor bool) (int, bool) {
+	snap := sess.Buffer.Snapshot()
+	curVer := sess.Buffer.Version()
+	openAt := m.backtickPair.openAt
+
+	canDedup := hasCursor &&
+		sel.Start() == sel.End() &&
+		openAt >= 0 &&
+		sel.Head > openAt+2 &&
+		sel.Head < snap.Len() &&
+		snap.Slice(openAt, openAt+1) == "`" &&
+		snap.Slice(sel.Head-1, sel.Head+1) == "``" &&
+		strings.IndexByte(snap.Slice(openAt+1, sel.Head-1), '`') < 0 &&
+		strings.IndexByte(snap.Slice(openAt+1, sel.Head-1), '\n') < 0
+
+	if m.backtickPair.armed {
+		if curVer == m.backtickPair.beforeVer {
+			return 0, false
+		}
+		if snap.Len() == m.backtickPair.beforeLen+2 &&
+			openAt >= 0 && openAt+2 <= snap.Len() &&
+			snap.Slice(openAt, openAt+2) == "``" &&
+			hasCursor && sel.Start() == sel.End() && sel.Head == openAt+1 {
+			m.backtickPair = backtickPairTracker{
+				sess:          sess,
+				openAt:        openAt,
+				pairConfirmed: true,
+				closeAt:       openAt + 1,
+				pairVer:       curVer,
+			}
+			return 0, false
+		}
+		if snap.Len() > m.backtickPair.beforeLen+2 && canDedup {
+			m.backtickPair = backtickPairTracker{}
+			if sess.ApplyEdit(sel.Head, sel.Head+1, "") {
+				return sel.Head, true
+			}
+			return 0, false
+		}
+		m.backtickPair = backtickPairTracker{}
+		return 0, false
+	}
+
+	if curVer != m.backtickPair.pairVer {
+		if canDedup {
+			m.backtickPair = backtickPairTracker{}
+			if sess.ApplyEdit(sel.Head, sel.Head+1, "") {
+				return sel.Head, true
+			}
+			return 0, false
+		}
+		if hasCursor && sel.Start() == sel.End() &&
+			openAt >= 0 && sel.Head >= openAt+1 && sel.Head < snap.Len() &&
+			snap.Slice(openAt, openAt+1) == "`" &&
+			snap.Slice(sel.Head, sel.Head+1) == "`" &&
+			strings.IndexByte(snap.Slice(openAt+1, sel.Head), '`') < 0 &&
+			strings.IndexByte(snap.Slice(openAt+1, sel.Head), '\n') < 0 {
+			m.backtickPair.closeAt = sel.Head
+			m.backtickPair.pairVer = curVer
+			return 0, false
+		}
+		m.backtickPair = backtickPairTracker{}
+		return 0, false
+	}
+	if hasCursor && (sel.Start() != sel.End() || sel.Head != m.backtickPair.closeAt) {
+		m.backtickPair = backtickPairTracker{}
+	}
+	return 0, false
+}
+
 func (m *WorkspaceModel) syncEditorState(allowRecomputeSearch bool) {
 	st, pos, sel, hasCursor := m.readActiveCursorOutsideLock()
+
+	dedupDone := false
+	dedupCaret := 0
 
 	m.mu.Lock()
 	if sess := m.activeSessionLocked(); sess != nil {
 		m.storeCursorCacheLocked(sess, st, pos, sel, hasCursor)
-		astChanged := sess.SyncASTIfNeeded()
-		if allowRecomputeSearch && astChanged {
-			m.recomputeSearchLocked(sess)
+		if sess.Buffer != nil && m.backtickPair.sess == sess && (m.backtickPair.armed || m.backtickPair.pairConfirmed) {
+			dedupCaret, dedupDone = m.processBacktickPairSyncLocked(sess, sel, hasCursor)
 		}
-		m.syncBlocksFromCursorLocked(sess)
+		if !dedupDone {
+			astChanged := sess.SyncASTIfNeeded()
+			searchOutOfDate := m.chrome.searchOpen && m.chrome.search.Query != "" && sess.Buffer != nil &&
+				(m.searchSyncedSess != sess || m.searchSyncedVer != sess.Buffer.Version())
+			if allowRecomputeSearch && (astChanged || searchOutOfDate) {
+				m.recomputeSearchLocked(sess)
+			}
+			m.syncBlocksFromCursorLocked(sess)
+		}
 	} else {
 		m.cursorState = nil
 		m.cursorPos = editor.Pos{}
 		m.cursorSel = editor.Selection{}
 		m.activeBlockIdx = nil
 		m.previewSyncBlock = nil
+	}
+	if dedupDone {
+		m.mu.Unlock()
+		m.Controller.MoveCaretAndRefresh(dedupCaret)
+		m.syncEditorState(allowRecomputeSearch)
+		return
 	}
 	sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
 	m.mu.Unlock()
@@ -2638,14 +2964,50 @@ func (m *WorkspaceModel) FormatInlineCode() bool {
 	return m.formatInline((*doc.DocumentSession).ToggleInlineCode)
 }
 
-func (m *WorkspaceModel) Undo() bool {
+func (m *WorkspaceModel) undoRedo(redo bool) bool {
 	m.mu.Lock()
 	sess := m.activeSessionLocked()
+	if sess == nil || !sess.Mode.IsEditable() || sess.Buffer == nil {
+		m.mu.Unlock()
+		return false
+	}
+	st := sess.State
+	prevVer := sess.Buffer.Version()
+	m.mu.Unlock()
+
+	if st != nil && !st.ReadOnly && m.Controller != nil && m.Controller.State() == st {
+		cmd := editor.Undo
+		if redo {
+			cmd = editor.Redo
+		}
+		did := m.Controller.RunCommand(cmd)
+		changed := false
+		m.mu.Lock()
+		if active := m.activeSessionLocked(); active == sess && sess.Buffer != nil && sess.Buffer.Version() != prevVer {
+			sess.SyncASTIfNeeded()
+			sess.LastUndoVer = sess.Buffer.Version()
+			changed = true
+		}
+		m.mu.Unlock()
+		if did || changed {
+			m.Controller.Refresh()
+			m.SyncFromEditor()
+		}
+		return did || changed
+	}
+
+	m.mu.Lock()
+	sess = m.activeSessionLocked()
 	if sess == nil || !sess.Mode.IsEditable() {
 		m.mu.Unlock()
 		return false
 	}
-	ok := sess.Undo()
+	var ok bool
+	if redo {
+		ok = sess.Redo()
+	} else {
+		ok = sess.Undo()
+	}
 	m.mu.Unlock()
 	if ok {
 		m.Controller.Refresh()
@@ -2654,21 +3016,9 @@ func (m *WorkspaceModel) Undo() bool {
 	return ok
 }
 
-func (m *WorkspaceModel) Redo() bool {
-	m.mu.Lock()
-	sess := m.activeSessionLocked()
-	if sess == nil || !sess.Mode.IsEditable() {
-		m.mu.Unlock()
-		return false
-	}
-	ok := sess.Redo()
-	m.mu.Unlock()
-	if ok {
-		m.Controller.Refresh()
-		m.SyncFromEditor()
-	}
-	return ok
-}
+func (m *WorkspaceModel) Undo() bool { return m.undoRedo(false) }
+
+func (m *WorkspaceModel) Redo() bool { return m.undoRedo(true) }
 
 func (m *WorkspaceModel) insertTextIntoState(st *editor.State, text string) bool {
 	if m.Controller != nil && m.Controller.State() == st {
@@ -3045,6 +3395,7 @@ func intPtr(v int) *int {
 }
 
 func (m *WorkspaceModel) syncModeBlocksOnSwitchLocked(sess *doc.DocumentSession, prevMode doc.EditorMode) {
+	m.nativeIMEComposing.Store(false)
 	m.jumpPinnedBlock = -1
 	if sess == nil {
 		m.activeBlockIdx = nil
@@ -3796,6 +4147,24 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			"changed":    changed,
 			"dirty":      snap.Dirty,
 			"can_undo":   snap.CanUndo,
+		}, nil
+
+	case cmd == ActionEditorMoveLinesUp:
+		moved := m.MoveLines(-1)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": cmd,
+			"moved":      moved,
+			"dirty":      snap.Dirty,
+		}, nil
+
+	case cmd == ActionEditorMoveLinesDown:
+		moved := m.MoveLines(1)
+		snap := m.SyncSnapshot()
+		return map[string]any{
+			"dispatched": cmd,
+			"moved":      moved,
+			"dirty":      snap.Dirty,
 		}, nil
 
 	case cmd == ActionEditorPaste:

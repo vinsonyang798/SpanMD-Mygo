@@ -128,24 +128,24 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 	}
 
 	for _, wantIdx := range []int{1, 2, 3, 0} {
-		tt.Key(ui.Alt, ui.KeyDown)
+		tt.Key(ui.Alt, ui.KeyPageDown)
 		tt.Frame()
 		if got := model.ActiveHeadingIdxSig.Peek(); got != wantIdx {
-			t.Fatalf("Alt+Down: ActiveHeadingIdxSig=%d, want %d", got, wantIdx)
+			t.Fatalf("Alt+PageDown: ActiveHeadingIdxSig=%d, want %d", got, wantIdx)
 		}
 		if snap := reg.Snapshot(); snap.CursorLine != headings[wantIdx].Line {
-			t.Fatalf("Alt+Down idx=%d: CursorLine=%d, want %d", wantIdx, snap.CursorLine, headings[wantIdx].Line)
+			t.Fatalf("Alt+PageDown idx=%d: CursorLine=%d, want %d", wantIdx, snap.CursorLine, headings[wantIdx].Line)
 		}
 	}
 
 	for _, wantIdx := range []int{3, 2} {
-		tt.Key(ui.Alt, ui.KeyUp)
+		tt.Key(ui.Alt, ui.KeyPageUp)
 		tt.Frame()
 		if got := model.ActiveHeadingIdxSig.Peek(); got != wantIdx {
-			t.Fatalf("Alt+Up: ActiveHeadingIdxSig=%d, want %d", got, wantIdx)
+			t.Fatalf("Alt+PageUp: ActiveHeadingIdxSig=%d, want %d", got, wantIdx)
 		}
 		if snap := reg.Snapshot(); snap.CursorLine != headings[wantIdx].Line {
-			t.Fatalf("Alt+Up idx=%d: CursorLine=%d, want %d", wantIdx, snap.CursorLine, headings[wantIdx].Line)
+			t.Fatalf("Alt+PageUp idx=%d: CursorLine=%d, want %d", wantIdx, snap.CursorLine, headings[wantIdx].Line)
 		}
 	}
 

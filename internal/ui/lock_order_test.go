@@ -26,6 +26,9 @@ var forbiddenLockedStateMethods = map[string]bool{
 	"ScrollToLine":                true,
 	"CaretRect":                   true,
 	"SelectionLen":                true,
+	"RunCommand":                  true,
+	"RunCommandAndRefresh":        true,
+	"Run":                         true,
 }
 
 var forbiddenLockedHelpers = map[string]bool{
@@ -39,6 +42,7 @@ var forbiddenLockedCallbacks = map[string]bool{
 	"titleFn":       true,
 	"repaintFn":     true,
 	"focusEditorFn": true,
+	"focusReadFn":   true,
 	"focusRootFn":   true,
 	"quitFn":        true,
 	"titleCb":       true,

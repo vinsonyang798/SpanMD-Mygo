@@ -414,6 +414,8 @@ func TestRequiresEditableModeCoversAllActions(t *testing.T) {
 		"ActionEditorCode":                {ActionEditorCode, true},
 		"ActionEditorCut":                 {ActionEditorCut, true},
 		"ActionEditorPaste":               {ActionEditorPaste, true},
+		"ActionEditorMoveLinesUp":         {ActionEditorMoveLinesUp, true},
+		"ActionEditorMoveLinesDown":       {ActionEditorMoveLinesDown, true},
 		"ActionEditorInsertPrefix":        {ActionEditorInsertPrefix + "abc", true},
 		"ActionEditorSetCursorPrefix":     {ActionEditorSetCursorPrefix + "5", false},
 		"ActionEditorSelectRangePrefix":   {ActionEditorSelectRangePrefix + "1:3", false},
