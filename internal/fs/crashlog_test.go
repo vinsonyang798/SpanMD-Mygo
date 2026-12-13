@@ -67,3 +67,16 @@ func TestP0_05_OpenCrashLogCreatesPrunesAndCleansEmpty(t *testing.T) {
 		t.Fatalf("non-empty crash log must be preserved, statErr=%v", statErr)
 	}
 }
+
+func TestConfigDir_ReturnsAppSubdir(t *testing.T) {
+	dir := ConfigDir("spanmd")
+	if dir == "" {
+		t.Fatalf("ConfigDir returned empty string")
+	}
+	if filepath.Base(dir) != "spanmd" {
+		t.Fatalf("ConfigDir(spanmd) = %q, want base spanmd", dir)
+	}
+	if def := ConfigDir("  "); filepath.Base(def) != "spanmd" {
+		t.Fatalf("ConfigDir(blank) = %q, want base spanmd", def)
+	}
+}

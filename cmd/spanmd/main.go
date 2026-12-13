@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -200,6 +201,22 @@ func installCrashLog() (*spanfs.CrashLogHandle, error) {
 	return h, nil
 }
 
+func resolveSpacesStorePath(automationSock string, getenv func(string) string) string {
+	if getenv != nil {
+		raw := strings.TrimSpace(getenv("SPANMD_SPACES_FILE"))
+		if raw != "" {
+			if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "none") {
+				return ""
+			}
+			return raw
+		}
+	}
+	if strings.TrimSpace(automationSock) != "" {
+		return ""
+	}
+	return filepath.Join(spanfs.ConfigDir("spanmd"), "spaces.json")
+}
+
 func launchGUI(opts cliOptions) error {
 	if crashLog, crashErr := installCrashLog(); crashErr == nil && crashLog != nil {
 		defer func() { _ = crashLog.Close() }()
@@ -225,6 +242,10 @@ func launchGUI(opts cliOptions) error {
 	model.SetMainThreadRunner(mygo.RunOnMain)
 	model.SetClipboardProvider(uiapp.NewMyGoClipboardProvider())
 	defer model.StopWatching()
+	if storePath := resolveSpacesStorePath(opts.automationSock, os.Getenv); storePath != "" {
+		model.SetSpaceStorePath(storePath)
+		_ = model.LoadSpacesConfig(context.Background())
+	}
 
 	var mygoClient *automation.MyGoClient
 	if mygoSock != "" {

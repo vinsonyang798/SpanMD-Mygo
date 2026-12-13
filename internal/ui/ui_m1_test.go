@@ -436,6 +436,10 @@ func TestRequiresEditableModeCoversAllActions(t *testing.T) {
 		"ActionOpenLinkPrefix":            {ActionOpenLinkPrefix + "#intro", false},
 		"ActionWikiBacklinks":             {ActionWikiBacklinks, false},
 		"ActionWikiRenamePrefix":          {ActionWikiRenamePrefix + `{"new_path":"renamed.md"}`, false},
+		"ActionSpaceAddPrefix":            {ActionSpaceAddPrefix + "/tmp/space", false},
+		"ActionSpaceSwitchPrefix":         {ActionSpaceSwitchPrefix + "space-1", false},
+		"ActionSpaceRemovePrefix":         {ActionSpaceRemovePrefix + "space-1", false},
+		"ActionSpaceList":                 {ActionSpaceList, false},
 		"ActionRenderMetrics":             {ActionRenderMetrics, false},
 		"ActionQuit":                      {ActionQuit, false},
 	}

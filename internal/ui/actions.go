@@ -72,6 +72,10 @@ const (
 	ActionOpenLinkPrefix            = "wiki.open_link:"
 	ActionWikiBacklinks             = "wiki.backlinks"
 	ActionWikiRenamePrefix          = "wiki.rename:"
+	ActionSpaceAddPrefix            = "space.add:"
+	ActionSpaceSwitchPrefix         = "space.switch:"
+	ActionSpaceRemovePrefix         = "space.remove:"
+	ActionSpaceList                 = "space.list"
 	ActionRenderMetrics             = "render.metrics"
 	ActionQuit                      = "app.quit"
 )

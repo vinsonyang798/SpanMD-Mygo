@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -36,6 +35,94 @@ func BuildSidebar(m *WorkspaceModel, dispatch func(string)) {
 				style.BorderWidth(0, 1, 0, 0),
 				style.BorderColor(th.CardBorder),
 			).Children(func() {
+			ui.Show(func() bool {
+				if m.SpacesRevSig != nil {
+					_ = m.SpacesRevSig.Get()
+				}
+				return len(m.Spaces()) > 1 || m.ActiveSpaceID() == SpaceExternalID
+			}, func() {
+				ui.Row().
+					Key("sidebar.spaces").
+					Role(ui.RoleTabList).
+					Label("Spaces").
+					Style(
+						style.Width(style.Fill),
+						style.Shrink(0),
+						style.Overflow(style.ScrollX),
+						style.Padding(6, 8, 6, 8),
+						style.Gap(4),
+						style.Align(style.Center),
+						style.BorderWidth(0, 0, 1, 0),
+						style.BorderColor(th.CardBorder),
+					).Children(func() {
+					ui.Dynamic(func() {
+						if m.SpacesRevSig != nil {
+							_ = m.SpacesRevSig.Get()
+						}
+						for _, sp := range m.Spaces() {
+							item := sp
+							bg := th.CardBg
+							border := th.CardBorder
+							fg := th.MutedText
+							weight := style.Regular
+							if item.Active {
+								bg = th.PillBg
+								border = th.AccentBg
+								fg = th.PillText
+								weight = style.Semibold
+							}
+							ui.Row().
+								Key(fmt.Sprintf("sidebar.space.%s", item.ID)).
+								Role(ui.RoleTab).
+								Style(
+									style.Height(24),
+									style.Shrink(0),
+									style.Align(style.Center),
+									style.Background(bg),
+									style.BorderWidth(1),
+									style.BorderColor(border),
+									style.Radius(5),
+									style.Padding(0, 4, 0, 6),
+									style.Gap(2),
+								).Children(func() {
+								ui.Button(item.Name).
+									Role(ui.RoleButton).
+									Label(item.Name).
+									Style(
+										style.Background(style.Transparent),
+										style.BorderWidth(0),
+										style.TextColor(fg),
+										style.Font(th.Typography.ProseFont),
+										style.FontSize(11),
+										style.FontWeight(weight),
+										style.Padding(1, 3, 1, 3),
+										style.Cursor(style.CursorPointer),
+									).
+									OnClick(func() {
+										dispatch(ActionSpaceSwitchPrefix + item.ID)
+									})
+								if item.Kind == SpaceFolder {
+									ui.Button("×").
+										Role(ui.RoleButton).
+										Label("Remove space " + item.Name).
+										Style(
+											style.Background(style.Transparent),
+											style.BorderWidth(0),
+											style.TextColor(th.MutedText),
+											style.Font(th.Typography.MonoFont),
+											style.FontSize(11),
+											style.Padding(1, 3, 1, 3),
+											style.Cursor(style.CursorPointer),
+										).
+										OnClick(func() {
+											dispatch(ActionSpaceRemovePrefix + item.ID)
+										})
+								}
+							})
+						}
+					})
+				})
+			})
 			ui.Row().
 				Style(
 					style.Width(style.Fill),
@@ -46,15 +133,17 @@ func BuildSidebar(m *WorkspaceModel, dispatch func(string)) {
 					style.BorderColor(th.CardBorder),
 				).Children(func() {
 				ui.Text(func() string {
+					if m.SpacesRevSig != nil {
+						_ = m.SpacesRevSig.Get()
+					}
 					root := strings.TrimSpace(m.WorkspaceRootSig.Get())
+					if m.ActiveSpaceID() == SpaceExternalID {
+						return "External"
+					}
 					if root == "" {
 						return "Workspace"
 					}
-					base := filepath.Base(root)
-					if base == "" || base == "." || base == string(filepath.Separator) {
-						return root
-					}
-					return base
+					return m.ActiveSpaceDisplayName()
 				}).Style(
 					style.Font(th.Typography.ProseFont),
 					style.FontSize(12),

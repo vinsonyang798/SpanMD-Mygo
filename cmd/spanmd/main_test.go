@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,4 +105,28 @@ func TestRunVersionHelpAndFlags(t *testing.T) {
 			t.Fatalf("unexpected env fallback parse: code=%d got=%+v", code, got)
 		}
 	})
+}
+
+func TestResolveSpacesStorePath(t *testing.T) {
+	if got := resolveSpacesStorePath("/tmp/a.sock", nil); got != "" {
+		t.Fatalf("automated launch should disable spaces persistence by default, got %q", got)
+	}
+	if got := resolveSpacesStorePath("", func(string) string { return "off" }); got != "" {
+		t.Fatalf("SPANMD_SPACES_FILE=off should return empty, got %q", got)
+	}
+	if got := resolveSpacesStorePath("", func(string) string { return "NONE" }); got != "" {
+		t.Fatalf("SPANMD_SPACES_FILE=NONE should return empty, got %q", got)
+	}
+	if got := resolveSpacesStorePath("/tmp/a.sock", func(k string) string {
+		if k == "SPANMD_SPACES_FILE" {
+			return "/tmp/custom-spaces.json"
+		}
+		return ""
+	}); got != "/tmp/custom-spaces.json" {
+		t.Fatalf("explicit SPANMD_SPACES_FILE should override, got %q", got)
+	}
+	def := resolveSpacesStorePath("", nil)
+	if !strings.HasSuffix(def, filepath.Join("spanmd", "spaces.json")) {
+		t.Fatalf("default store path = %q, want suffix spanmd/spaces.json", def)
+	}
 }
