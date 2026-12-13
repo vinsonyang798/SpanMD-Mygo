@@ -46,8 +46,13 @@ func warmEditorFonts(ctx *ui.Context, th SpanMDTheme) {
 			style.Font(th.Typography.MonoFont),
 			style.FontSize(th.Typography.CodeFontSize),
 		)
+		m12 := style.Of(
+			style.Font(th.Typography.MonoFont),
+			style.FontSize(12),
+		)
 		faces = append(faces,
 			base,
+			m12,
 			style.Of(base, style.FontWeight(style.Bold)),
 			style.Of(base, style.Italic(true)),
 			style.Of(base, style.FontWeight(style.Bold), style.Italic(true)),
@@ -55,12 +60,15 @@ func warmEditorFonts(ctx *ui.Context, th SpanMDTheme) {
 	}
 	if th.Typography.ProseFont != "" {
 		p12 := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(12))
+		p13 := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(13))
 		pImg := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(th.Typography.BaseFontSize*0.875))
 		p14 := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(14))
 		pBase := style.Of(style.Font(th.Typography.ProseFont), style.FontSize(th.Typography.BaseFontSize))
 		faces = append(faces,
 			p12,
 			style.Of(p12, style.FontWeight(style.Semibold)),
+			p13,
+			style.Of(p13, style.FontWeight(style.Semibold)),
 			pImg,
 			p14,
 			style.Of(p14, style.FontWeight(style.Bold)),

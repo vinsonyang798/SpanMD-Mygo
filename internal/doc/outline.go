@@ -16,6 +16,43 @@ type HeadingItem struct {
 	Line       int
 	BlockIndex int
 	astRev     uint32
+	baseSlug   string
+	rawLen     int
+	rawHashLo  uint64
+	rawHashHi  uint64
+	hasBracket bool
+}
+
+func hashHeadingSpan(src string, start, end int) (length int, lo, hi uint64, hasBracket bool) {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(src) {
+		end = len(src)
+	}
+	if end < start {
+		end = start
+	}
+	sub := src[start:end]
+	const (
+		offset64a = 14695981039346656037
+		prime64a  = 1099511628211
+		offset64b = 0xcbf29ce484222325 ^ 0x9e3779b97f4a7c15
+		prime64b  = 0x100000001b3
+	)
+	lo = offset64a
+	hi = offset64b
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if c == '[' {
+			hasBracket = true
+		}
+		lo ^= uint64(c)
+		lo *= prime64a
+		hi ^= uint64(c) + uint64(i)*0x9e3779b9
+		hi *= prime64b
+	}
+	return len(sub), lo, hi, hasBracket
 }
 
 func extractHeadingPlainText(ast *parser.Document, blockIdx int) string {
@@ -46,7 +83,16 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 		return
 	}
 
-	canUpdateInPlace := !forceRebuild
+	canUpdateInPlace := !forceRebuild && len(s.Outline) > 0
+	if canUpdateInPlace {
+		for _, prev := range s.Outline {
+			if prev.hasBracket {
+				// Brackets in headings can resolve against reference definitions edited elsewhere in the document.
+				canUpdateInPlace = false
+				break
+			}
+		}
+	}
 	headingPos := 0
 	topBlockIdx := -1
 	curOff, curLine := 0, 0
@@ -60,14 +106,15 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 			if b.Kind != parser.Heading {
 				continue
 			}
-			// Ensure inline revision is populated on unchanged headings (zero alloc when cached/oldInl).
-			_ = s.AST.Inlines(i)
-			b = s.AST.Block(i)
-			rev := b.Revision()
-			if headingPos >= len(s.Outline) ||
-				rev == 0 ||
-				s.Outline[headingPos].astRev != rev ||
-				s.Outline[headingPos].Level != b.Level {
+			if headingPos >= len(s.Outline) || s.Outline[headingPos].Level != b.Level {
+				canUpdateInPlace = false
+				break
+			}
+			rawLen, hLo, hHi, hasBr := hashHeadingSpan(src, b.Start, b.End)
+			if hasBr ||
+				s.Outline[headingPos].rawLen != rawLen ||
+				s.Outline[headingPos].rawHashLo != hLo ||
+				s.Outline[headingPos].rawHashHi != hHi {
 				canUpdateInPlace = false
 				break
 			}
@@ -82,10 +129,23 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 		}
 	}
 
-	s.Outline = s.Outline[:0]
-	seen := make(map[string]int)
+	s.outlinePrev, s.Outline = s.Outline, s.outlinePrev[:0]
+	oldOutline := s.outlinePrev
+	var prevByHash map[uint64][]HeadingItem
+	if !forceRebuild && len(oldOutline) > 16 {
+		prevByHash = make(map[uint64][]HeadingItem, len(oldOutline))
+		for _, oh := range oldOutline {
+			if !oh.hasBracket {
+				prevByHash[oh.rawHashLo] = append(prevByHash[oh.rawHashLo], oh)
+			}
+		}
+	}
+
+	seenCap := len(oldOutline)
+	seen := make(map[string]int, seenCap)
 	topBlockIdx = -1
 	curOff, curLine = 0, 0
+	outIdx := 0
 	for i := 1; i < s.AST.Len(); i++ {
 		b := s.AST.Block(i)
 		if b.Parent == 0 {
@@ -94,9 +154,37 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 		if b.Kind != parser.Heading {
 			continue
 		}
-		title := extractHeadingPlainText(s.AST, i)
-		b = s.AST.Block(i)
-		base := markdown.Slug(title)
+		rawLen, hLo, hHi, hasBr := hashHeadingSpan(src, b.Start, b.End)
+		var title, base string
+		reused := false
+		if !forceRebuild && !hasBr {
+			for _, probe := range [3]int{outIdx, outIdx - 1, outIdx + 1} {
+				if probe >= 0 && probe < len(oldOutline) {
+					oh := oldOutline[probe]
+					if !oh.hasBracket && oh.Level == b.Level && oh.rawLen == rawLen && oh.rawHashLo == hLo && oh.rawHashHi == hHi {
+						title = oh.Title
+						base = oh.baseSlug
+						reused = true
+						break
+					}
+				}
+			}
+			if !reused && prevByHash != nil {
+				for _, oh := range prevByHash[hLo] {
+					if oh.Level == b.Level && oh.rawLen == rawLen && oh.rawHashHi == hHi {
+						title = oh.Title
+						base = oh.baseSlug
+						reused = true
+						break
+					}
+				}
+			}
+		}
+		if !reused {
+			title = extractHeadingPlainText(s.AST, i)
+			b = s.AST.Block(i)
+			base = markdown.Slug(title)
+		}
 		anchor := base
 		for _, taken := seen[anchor]; taken; _, taken = seen[anchor] {
 			seen[base]++
@@ -113,8 +201,15 @@ func (s *DocumentSession) syncOutlineInPlace(src string, forceRebuild bool) {
 			Line:       advanceLineCursor(src, &curOff, &curLine, b.Start),
 			BlockIndex: topBlockIdx,
 			astRev:     b.Revision(),
+			baseSlug:   base,
+			rawLen:     rawLen,
+			rawHashLo:  hLo,
+			rawHashHi:  hHi,
+			hasBracket: hasBr,
 		})
+		outIdx++
 	}
+	clear(s.outlinePrev)
 }
 
 func itoaDecimal(n int) string {

@@ -95,40 +95,29 @@ func FindMatches(snap editor.Snapshot, query string, caseSensitive bool) []Searc
 		return findMatchesAcrossText(snap, query, caseSensitive)
 	}
 
-	var queryRunes []rune
-	if !caseSensitive {
-		queryRunes = []rune(query)
+	if caseSensitive {
+		return findMatchesCaseSensitiveLines(snap, query)
+	}
+	if isASCIIString(query) {
+		return findMatchesASCIIFoldLines(snap, strings.ToLower(query))
 	}
 
+	queryRunes := []rune(query)
+	firstFold := collectFoldRunes(queryRunes[0])
 	var out []SearchMatch
-	lineCount := snap.LineCount()
-	for lineIdx := 0; lineIdx < lineCount; lineIdx++ {
-		line := snap.Line(lineIdx)
+	forEachSnapshotLine(snap, func(lineIdx, lineStart int, line string) {
 		if len(line) == 0 {
-			continue
+			return
 		}
-		lineStart := snap.LineStart(lineIdx)
-		if caseSensitive {
-			pos := 0
-			for {
-				idx := strings.Index(line[pos:], query)
-				if idx < 0 {
-					break
-				}
-				startCol := pos + idx
-				endCol := startCol + len(query)
-				out = append(out, SearchMatch{
-					Start: lineStart + startCol,
-					End:   lineStart + endCol,
-					Line:  lineIdx,
-					Col:   startCol,
-				})
-				pos = endCol
-			}
-			continue
-		}
-
 		for i := 0; i < len(line); {
+			r, w := utf8.DecodeRuneInString(line[i:])
+			if w <= 0 {
+				w = 1
+			}
+			if !runeInSlice(r, firstFold) {
+				i += w
+				continue
+			}
 			if end, ok := matchFoldRunesAt(line, i, queryRunes); ok {
 				out = append(out, SearchMatch{
 					Start: lineStart + i,
@@ -139,14 +128,184 @@ func FindMatches(snap editor.Snapshot, query string, caseSensitive bool) []Searc
 				i = end
 				continue
 			}
-			_, w := utf8.DecodeRuneInString(line[i:])
-			if w <= 0 {
-				w = 1
-			}
 			i += w
 		}
+	})
+	return out
+}
+
+func forEachSnapshotLine(snap editor.Snapshot, fn func(lineIdx, lineStart int, line string)) {
+	n := snap.Len()
+	if n == 0 {
+		return
+	}
+	var carry []byte
+	lineIdx := 0
+	lineStart := 0
+	snap.Chunks(0, n, func(chunk string) bool {
+		pos := 0
+		if len(carry) > 0 {
+			nl := strings.IndexByte(chunk, '\n')
+			if nl < 0 {
+				carry = append(carry, chunk...)
+				return true
+			}
+			carry = append(carry, chunk[:nl]...)
+			line := string(carry)
+			fn(lineIdx, lineStart, line)
+			lineStart += len(line) + 1
+			lineIdx++
+			carry = carry[:0]
+			pos = nl + 1
+		}
+		for pos < len(chunk) {
+			nl := strings.IndexByte(chunk[pos:], '\n')
+			if nl < 0 {
+				carry = append(carry, chunk[pos:]...)
+				break
+			}
+			line := chunk[pos : pos+nl]
+			fn(lineIdx, lineStart, line)
+			lineStart += len(line) + 1
+			lineIdx++
+			pos += nl + 1
+		}
+		return true
+	})
+	if len(carry) > 0 {
+		fn(lineIdx, lineStart, string(carry))
+	}
+}
+
+func findMatchesCaseSensitiveLines(snap editor.Snapshot, query string) []SearchMatch {
+	var out []SearchMatch
+	qLen := len(query)
+	forEachSnapshotLine(snap, func(lineIdx, lineStart int, line string) {
+		if len(line) < qLen {
+			return
+		}
+		pos := 0
+		for {
+			idx := strings.Index(line[pos:], query)
+			if idx < 0 {
+				break
+			}
+			startCol := pos + idx
+			endCol := startCol + qLen
+			out = append(out, SearchMatch{
+				Start: lineStart + startCol,
+				End:   lineStart + endCol,
+				Line:  lineIdx,
+				Col:   startCol,
+			})
+			pos = endCol
+		}
+	})
+	return out
+}
+
+func findMatchesASCIIFoldLines(snap editor.Snapshot, lowerQuery string) []SearchMatch {
+	var out []SearchMatch
+	qLen := len(lowerQuery)
+	if qLen == 0 {
+		return nil
+	}
+	firstLo := lowerQuery[0]
+	firstHi := firstLo
+	if firstLo >= 'a' && firstLo <= 'z' {
+		firstHi = firstLo - ('a' - 'A')
+	}
+	hasAlphaFirst := firstLo != firstHi
+
+	forEachSnapshotLine(snap, func(lineIdx, lineStart int, line string) {
+		lineLen := len(line)
+		if lineLen < qLen {
+			return
+		}
+		limit := lineLen - qLen
+		if !hasAlphaFirst {
+			for pos := 0; pos <= limit; {
+				idx := strings.IndexByte(line[pos:limit+1], firstLo)
+				if idx < 0 {
+					break
+				}
+				startCol := pos + idx
+				if qLen == 1 || asciiEqualLower(line[startCol+1:startCol+qLen], lowerQuery[1:]) {
+					endCol := startCol + qLen
+					out = append(out, SearchMatch{
+						Start: lineStart + startCol,
+						End:   lineStart + endCol,
+						Line:  lineIdx,
+						Col:   startCol,
+					})
+					pos = endCol
+					continue
+				}
+				pos = startCol + 1
+			}
+			return
+		}
+
+		for pos := 0; pos <= limit; {
+			b := line[pos]
+			if b != firstLo && b != firstHi {
+				pos++
+				continue
+			}
+			if qLen == 1 || asciiEqualLower(line[pos+1:pos+qLen], lowerQuery[1:]) {
+				endCol := pos + qLen
+				out = append(out, SearchMatch{
+					Start: lineStart + pos,
+					End:   lineStart + endCol,
+					Line:  lineIdx,
+					Col:   pos,
+				})
+				pos = endCol
+				continue
+			}
+			pos++
+		}
+	})
+	return out
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiEqualLower(s, lower string) bool {
+	for i := 0; i < len(lower); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func collectFoldRunes(r rune) []rune {
+	out := []rune{r}
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		out = append(out, f)
 	}
 	return out
+}
+
+func runeInSlice(r rune, set []rune) bool {
+	for _, x := range set {
+		if r == x {
+			return true
+		}
+	}
+	return false
 }
 
 func findMatchesAcrossText(snap editor.Snapshot, query string, caseSensitive bool) []SearchMatch {

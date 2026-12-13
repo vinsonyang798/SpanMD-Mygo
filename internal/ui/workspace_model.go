@@ -219,10 +219,32 @@ type WorkspaceModel struct {
 	cachedContentEndingRev uint64
 	cachedContentStr       string
 
-	cachedBlocksSess *doc.DocumentSession
-	cachedBlocksVer  uint64
-	cachedBlocksRaw  string
-	cachedBlocks     []previewBlockItem
+	cachedBlocksSess       *doc.DocumentSession
+	cachedBlocksVer        uint64
+	cachedBlocksRaw        string
+	cachedBlocks           []previewBlockItem
+	cachedBlocksRefDefs    string
+	cachedBlocksRefEntries map[refBlockKey]string
+
+	lastOutlineSess *doc.DocumentSession
+	lastOutlineSnap []doc.HeadingItem
+	hasOutlineSnap  bool
+
+	cachedTreeRows []SidebarRow
+	treeRev        uint64
+	appliedTreeRev atomic.Uint64
+}
+
+func outlineStructureEqual(a, b []doc.HeadingItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Level != b[i].Level || a[i].Title != b[i].Title || a[i].AnchorID != b[i].AnchorID {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *WorkspaceModel) clearSessionCachesLocked(sess *doc.DocumentSession) {
@@ -234,6 +256,13 @@ func (m *WorkspaceModel) clearSessionCachesLocked(sess *doc.DocumentSession) {
 		m.cachedBlocksVer = 0
 		m.cachedBlocksRaw = ""
 		m.cachedBlocks = nil
+		m.cachedBlocksRefDefs = ""
+		m.cachedBlocksRefEntries = nil
+	}
+	if m.lastOutlineSess == sess {
+		m.lastOutlineSess = nil
+		m.lastOutlineSnap = nil
+		m.hasOutlineSnap = false
 	}
 	if m.cachedContentSess == sess {
 		m.cachedContentSess = nil
@@ -257,15 +286,23 @@ func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent
 		m.mu.Unlock()
 		return items
 	}
+	var prevRefDefs string
+	var prevEntries map[refBlockKey]string
+	if m.cachedBlocksSess == sess {
+		prevRefDefs = m.cachedBlocksRefDefs
+		prevEntries = m.cachedBlocksRefEntries
+	}
 	m.mu.Unlock()
 
-	items := buildPreviewBlockItems(sess, rawContent)
+	items, refDefs, entries := buildPreviewBlockItemsCached(sess, rawContent, prevRefDefs, prevEntries)
 
 	m.mu.Lock()
 	m.cachedBlocksSess = sess
 	m.cachedBlocksVer = ver
 	m.cachedBlocksRaw = rawContent
 	m.cachedBlocks = items
+	m.cachedBlocksRefDefs = refDefs
+	m.cachedBlocksRefEntries = entries
 	m.mu.Unlock()
 	return items
 }
@@ -304,7 +341,7 @@ func NewWorkspaceModel(workspaceFS spanfs.WorkspaceFs, engine render.RenderEngin
 		OpenPathFocusTickSig: ui.NewSignal[uint64](0),
 		TableSourceToggleSig: ui.NewSignal[uint64](0),
 		TreeSig:              ui.NewSignalFunc[[]SidebarRow](nil, slices.Equal),
-		OutlineSig:           ui.NewSignalFunc[[]doc.HeadingItem](nil, slices.Equal),
+		OutlineSig:           ui.NewSignalFunc[[]doc.HeadingItem](nil, outlineStructureEqual),
 		ActiveHeadingIdxSig:  ui.NewSignal(-1),
 		TabsSig:              ui.NewSignalFunc[[]TabItem](nil, slices.Equal),
 		WorkspaceRootSig:     ui.NewSignal(""),
@@ -751,6 +788,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		if loaded.WorkspaceRoot != "" && m.chrome.workspaceRoot == "" {
 			m.chrome.workspaceRoot = loaded.WorkspaceRoot
 			m.chrome.tree = loaded.Tree
+			_, _ = m.rebuildTreeRowsLocked()
 		}
 		m.recomputeSearchLocked(existing)
 		m.syncModeBlocksOnSwitchLocked(existing, existing.Mode)
@@ -805,6 +843,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		m.chrome.workspaceRoot = loaded.WorkspaceRoot
 		m.chrome.tree = loaded.Tree
 		m.chrome.collapsedDirs = make(map[string]bool)
+		_, _ = m.rebuildTreeRowsLocked()
 	}
 	m.recomputeSearchLocked(sess)
 	m.syncModeBlocksOnSwitchLocked(sess, sess.Mode)
@@ -1258,6 +1297,12 @@ func (m *WorkspaceModel) ToggleOutline() bool {
 	return open
 }
 
+func (m *WorkspaceModel) rebuildTreeRowsLocked() ([]SidebarRow, uint64) {
+	m.cachedTreeRows = flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs)
+	m.treeRev++
+	return m.cachedTreeRows, m.treeRev
+}
+
 func (m *WorkspaceModel) ToggleDir(path string) {
 	if path == "" {
 		return
@@ -1271,29 +1316,31 @@ func (m *WorkspaceModel) ToggleDir(path string) {
 	} else {
 		m.chrome.collapsedDirs[path] = true
 	}
-	rows := flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs)
+	rows, rev := m.rebuildTreeRowsLocked()
 	m.mu.Unlock()
 
+	m.appliedTreeRev.Store(rev)
 	m.TreeSig.Set(rows)
 }
 
 func (m *WorkspaceModel) ApplyTree(root string, entries []spanfs.DirEntry) {
 	m.mu.Lock()
-	rows := m.applyTreeLocked(root, entries)
+	rows, rev := m.applyTreeLocked(root, entries)
 	m.mu.Unlock()
 
 	m.WorkspaceRootSig.Set(root)
+	m.appliedTreeRev.Store(rev)
 	m.TreeSig.Set(rows)
 	m.syncWatchTarget()
 }
 
-func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry) []SidebarRow {
+func (m *WorkspaceModel) applyTreeLocked(root string, entries []spanfs.DirEntry) ([]SidebarRow, uint64) {
 	if m.chrome.workspaceRoot != root {
 		m.chrome.collapsedDirs = make(map[string]bool)
 	}
 	m.chrome.workspaceRoot = root
 	m.chrome.tree = entries
-	return flattenTreeRows(entries, m.chrome.collapsedDirs)
+	return m.rebuildTreeRowsLocked()
 }
 
 func (m *WorkspaceModel) RefreshTree(ctx context.Context) error {
@@ -1713,7 +1760,103 @@ func (m *WorkspaceModel) reconcileWatchSlot(slot *watchSlot, target string, isFi
 	go m.runWatchLoop(watchCtx, slot, isFileSlot, gen, events)
 }
 
+const (
+	watchTreeDebounceDelay = 60 * time.Millisecond
+	watchTreeMaxDelay      = 200 * time.Millisecond
+)
+
+func stopTimerSafe(t *time.Timer) {
+	if t == nil {
+		return
+	}
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+}
+
+func (m *WorkspaceModel) runTreeRefreshLoop(watchCtx context.Context, slot *watchSlot, gen uint64, triggerCh <-chan string) {
+	var debounceTimer *time.Timer
+	var maxTimer *time.Timer
+	var debounceC <-chan time.Time
+	var maxC <-chan time.Time
+	pendingRoot := ""
+
+	stopBoth := func() {
+		stopTimerSafe(debounceTimer)
+		debounceC = nil
+		stopTimerSafe(maxTimer)
+		maxC = nil
+	}
+	defer stopBoth()
+
+	flush := func() {
+		wsRoot := pendingRoot
+		pendingRoot = ""
+		stopBoth()
+		if wsRoot == "" || m.fs == nil || watchCtx.Err() != nil {
+			return
+		}
+		entries, listErr := m.fs.ListDir(watchCtx, wsRoot, spanfs.DefaultListDirOptions())
+		if listErr != nil || watchCtx.Err() != nil {
+			return
+		}
+		m.runOnMain(func() {
+			m.mu.Lock()
+			if slot.gen != gen || m.chrome.workspaceRoot != wsRoot {
+				m.mu.Unlock()
+				return
+			}
+			rows, rev := m.applyTreeLocked(wsRoot, entries)
+			m.mu.Unlock()
+
+			m.WorkspaceRootSig.Set(wsRoot)
+			m.appliedTreeRev.Store(rev)
+			m.TreeSig.Set(rows)
+		})
+	}
+
+	for {
+		select {
+		case <-watchCtx.Done():
+			return
+		case wsRoot, ok := <-triggerCh:
+			if !ok {
+				return
+			}
+			pendingRoot = wsRoot
+			if debounceTimer == nil {
+				debounceTimer = time.NewTimer(watchTreeDebounceDelay)
+			} else {
+				stopTimerSafe(debounceTimer)
+				debounceTimer.Reset(watchTreeDebounceDelay)
+			}
+			debounceC = debounceTimer.C
+			if maxC == nil {
+				if maxTimer == nil {
+					maxTimer = time.NewTimer(watchTreeMaxDelay)
+				} else {
+					stopTimerSafe(maxTimer)
+					maxTimer.Reset(watchTreeMaxDelay)
+				}
+				maxC = maxTimer.C
+			}
+		case <-debounceC:
+			flush()
+		case <-maxC:
+			flush()
+		}
+	}
+}
+
 func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot, isFileSlot bool, gen uint64, events <-chan spanfs.WatchEvent) {
+	var treeRefreshCh chan string
+	if !isFileSlot {
+		treeRefreshCh = make(chan string, 1)
+		go m.runTreeRefreshLoop(watchCtx, slot, gen, treeRefreshCh)
+	}
 	for {
 		var ev spanfs.WatchEvent
 		var ok bool
@@ -1905,22 +2048,19 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 			})
 		}
 
-		if !isFileSlot && wsRoot != "" && isPathWithinDir(evPath, wsRoot) &&
+		if treeRefreshCh != nil && wsRoot != "" && isPathWithinDir(evPath, wsRoot) &&
 			(ev.Op == spanfs.WatchCreated || ev.Op == spanfs.WatchRemoved || filepath.Base(evPath) == ".gitignore") {
-			entries, listErr := m.fs.ListDir(watchCtx, wsRoot, spanfs.DefaultListDirOptions())
-			if listErr == nil && watchCtx.Err() == nil {
-				m.runOnMain(func() {
-					m.mu.Lock()
-					if slot.gen != gen || m.chrome.workspaceRoot != wsRoot {
-						m.mu.Unlock()
-						return
-					}
-					rows := m.applyTreeLocked(wsRoot, entries)
-					m.mu.Unlock()
-
-					m.WorkspaceRootSig.Set(wsRoot)
-					m.TreeSig.Set(rows)
-				})
+			select {
+			case treeRefreshCh <- wsRoot:
+			default:
+				select {
+				case <-treeRefreshCh:
+				default:
+				}
+				select {
+				case treeRefreshCh <- wsRoot:
+				default:
+				}
 			}
 		}
 	}
@@ -3059,6 +3199,7 @@ type signalSnapshot struct {
 	docPath          string
 	status           string
 	outline          []doc.HeadingItem
+	outlineChanged   bool
 	title            string
 	lastError        string
 	sidebarOpen      bool
@@ -3071,6 +3212,7 @@ type signalSnapshot struct {
 	activeHeadingIdx int
 	workspaceRoot    string
 	treeRows         []SidebarRow
+	treeRev          uint64
 	tabs             []TabItem
 	activeBlockIdx   int
 	previewSyncBlock int
@@ -3111,7 +3253,8 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 		openPathValue:    openPathVal,
 		activeHeadingIdx: m.chrome.activeHeadingIdx,
 		workspaceRoot:    m.chrome.workspaceRoot,
-		treeRows:         flattenTreeRows(m.chrome.tree, m.chrome.collapsedDirs),
+		treeRows:         m.cachedTreeRows,
+		treeRev:          m.treeRev,
 		tabs:             m.buildTabItemsLocked(),
 		activeBlockIdx:   activeBlock,
 		previewSyncBlock: previewSync,
@@ -3138,9 +3281,22 @@ func (m *WorkspaceModel) collectSignalsAndSnapshotLocked() (signalSnapshot, stri
 		out.status = fmt.Sprintf("%s · %s · Ln %d, Col %d · %d blocks",
 			sess.Mode.String(), sess.LineEnding,
 			snap.CursorLine+1, snap.CursorCol+1, snap.BlockCount)
-		out.outline = slices.Clone(sess.Outline)
+		if !m.hasOutlineSnap || m.lastOutlineSess != sess || !outlineStructureEqual(m.lastOutlineSnap, sess.Outline) {
+			cloned := slices.Clone(sess.Outline)
+			m.lastOutlineSnap = cloned
+			m.lastOutlineSess = sess
+			m.hasOutlineSnap = true
+			out.outline = cloned
+			out.outlineChanged = true
+		}
 		out.largeDoc = snap.BlockCount > splitPerBlockThreshold
 	} else {
+		if m.hasOutlineSnap && len(m.lastOutlineSnap) > 0 {
+			out.outlineChanged = true
+		}
+		m.lastOutlineSess = nil
+		m.lastOutlineSnap = nil
+		m.hasOutlineSnap = false
 		m.cachedContentSess = nil
 		m.cachedContentVer = 0
 		m.cachedContentEnding = ""
@@ -3158,7 +3314,7 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 		m.ModeSig.Set(s.mode)
 		m.DocPathSig.Set(s.docPath)
 		m.StatusSig.Set(s.status)
-		if !slices.Equal(m.OutlineSig.Peek(), s.outline) {
+		if s.outlineChanged {
 			m.OutlineSig.Set(s.outline)
 		}
 	} else {
@@ -3181,7 +3337,8 @@ func (m *WorkspaceModel) applySignals(s signalSnapshot) {
 	}
 	m.ActiveHeadingIdxSig.Set(s.activeHeadingIdx)
 	m.WorkspaceRootSig.Set(s.workspaceRoot)
-	if !slices.Equal(m.TreeSig.Peek(), s.treeRows) {
+	if m.appliedTreeRev.Load() != s.treeRev {
+		m.appliedTreeRev.Store(s.treeRev)
 		m.TreeSig.Set(s.treeRows)
 	}
 	if !slices.Equal(m.TabsSig.Peek(), s.tabs) {

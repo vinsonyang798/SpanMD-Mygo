@@ -32,15 +32,15 @@
 
 | 指标项 | Spike 实测基准 | **规格硬上限 / SLA** | 测量条件 |
 | :--- | :--- | :--- | :--- |
-| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`)；PR-A0 实测 **`18.02 MiB`** (`18,891,015 B`) | **`<= 30.00 MiB`**（`31,457,280 B`，2026-12-13 用户决策放宽上限，保留 Pitfall 23 瘦身纪律；`spmdctl` `3.31 MiB <= 30.00 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
-| **`windows/amd64` 体积** | `17.22 MiB` (`18,054,144 B`)；PR-A0 实测 **`18.84 MiB`** (`19,750,912 B`) | **`<= 31.50 MiB`**（`33,030,144 B`，2026-12-13 等比放宽） | 同上 |
-| **`darwin/arm64` 体积** | `15.41 MiB` (`16,153,922 B`)；PR-A0 实测 **`16.90 MiB`** (`17,724,962 B`) | **`<= 28.50 MiB`**（`29,884,416 B`，2026-12-13 等比放宽） | 同上 |
+| **`linux/amd64` 体积** | `16.44 MiB` (`17,236,231 B`)；PR-A0 **`18.02 MiB`**；PR-A1 **`18.08 MiB`** (`18,960,647 B`, `+68.0 KiB`) | **`<= 30.00 MiB`**（`31,457,280 B`，2026-12-13 用户决策放宽上限，保留 Pitfall 23 瘦身纪律；`spmdctl` `3.31 MiB <= 30.00 MiB`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` |
+| **`windows/amd64` 体积** | `17.22 MiB`；PR-A0 **`18.84 MiB`**；PR-A1 **`18.90 MiB`** (`19,816,960 B`, `+64.5 KiB`) | **`<= 31.50 MiB`**（`33,030,144 B`，2026-12-13 等比放宽） | 同上 |
+| **`darwin/arm64` 体积** | `15.41 MiB`；PR-A0 **`16.90 MiB`**；PR-A1 **`16.95 MiB`** (`17,775,842 B`, `+49.7 KiB`) | **`<= 28.50 MiB`**（`29,884,416 B`，2026-12-13 等比放宽） | 同上 |
 | **`Precheck` 纯 ASCII 开销** | `12.70–108.3 ns/op` (`0 allocs`) | **`<= 200 ns/op` 且严格 `0 B/op, 0 allocs/op`** | `go test -bench` |
 | **直出纯 ASCII 公式** | `73.28 µs` (`E=mc^2`) / `168.5 µs` (`\sum`) | **`<= 300 µs/op`** | 无缓存单次实测 |
 | **Tier 1 降级公式** | `71.81–564.14 µs` | **单行 `<= 500 µs/op`；多行 `aligned <= 1.5 ms/op`** | 无缓存单次实测 |
 | **缓存命中延迟** | `311.4 ns/op` (`1 alloc`) | **`<= 1 µs/op`** | LRU Hit |
-| **200 KB 文档解析与增量** | 冷 `3.515 ms`，AST 增量 `0.515 ms` (`5 allocs`)；PR-05 冷启 `4.006 ms`，增量 `0.618 ms`；**PR-15（234 KB）5 轮中位：冷启 `3.7940 ms`、AST 增量 `0.6008 ms`（`6 allocs`）、全编辑 `0.6145 ms`、`SyncASTViaBuffer` `0.8503 ms`、UI 增量 `0.1467 ms`** | **冷开 `<= 5 ms`；增量 `<= 1 ms`（AST+派生同步 `<= 10 allocs`）** | 200 KB+ 密集混排文档 |
-| **UI 稳态无 GC 帧耗时（方案 A / PR-15 长稳）** | `PR-12` L3 3 轮：M1 `0.60–0.75ms`、M2 `interactive_max=5.6–7.5ms`、M3 `3.1–3.4ms`；**PR-15 300s 实机（`steady_non_gc=1101`）：`p50=1.600ms`、`p95=5.200ms`、`GC STW p99=7.505ms`、`VmRSS +2.72%`** | **稳态无 GC `p50 <= 5.0 ms`，长稳 `p95 <= 8.3 ms`；L3 稳态交互 `<= 8.3 ms`（冷挂载 `<= 20.0 ms`）；`GC p99 <= 15 ms`；`VmRSS` 末 3 分钟 `<= +-10%`** | Hyprland `MYGO_FRAME_STATS=all` + `gctrace=1` |
+| **200 KB / 1.24 MB 文档热路径** | PR-A1 实测：200KB AST+Sync **`648.0 µs`** (`29 allocs`)；1M 大小写不敏感查找 **`1.31 ms`** (`971.79 MB/s`)；表 #490 **`86.6 µs`**；1M `SyncFromEditor` **`2.27 ms`** (`51 allocs`)；5000 行侧栏首帧 **`2.95 ms`** | **200KB 增量 `<= 1 ms`；1M 检索 `<= 2 ms`；Split `LE64`/`GT64` 块锚 `0.0 px`** | `internal/{doc,ui}` 压测基准 |
+| **UI 稳态无 GC 帧耗时（方案 A）** | **PR-A1 L3 全量**：M1 **`0.600ms`**、M2 3 轮 **`interactive_max=2.4–2.7ms`**（集成 suite `2.100ms`, 0 超标帧）、M3 **`interactive_max=1.700ms`**；**PR-15 300s 实机**：`p50=1.600ms`、`p95=5.200ms` | **稳态无 GC `p50 <= 5.0 ms`，长稳 `p95 <= 8.3 ms`；L3 稳态交互 `<= 8.3 ms`（冷挂载 `<= 20.0 ms`）；`GC p99 <= 15 ms`；`VmRSS` `<= +-10%`** | Hyprland `MYGO_FRAME_STATS=all` + `gctrace=1` |
 | **渲染核心 `VmRSS` / 冷启** | `degrade-bench` `12.42–12.47 MiB RSS`，冷 init `1.23–1.33 ms` | **`degrade-bench` `VmRSS <= 20 MiB`；冷 init `<= 5 ms`** | `/proc/self/status` |
 
 ## 4. 分阶段实施路线（Phases G1–G4）与待真机验证清单

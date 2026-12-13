@@ -2,6 +2,7 @@ package doc
 
 import (
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -128,6 +129,10 @@ type TableSnapshot struct {
 // ExtractTableSnapshot captures an immutable value copy of tableIdx from doc so
 // deferred editor.Block callbacks never read a mutated *parser.Document.
 func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float32) (TableSnapshot, bool) {
+	return extractTableSnapshotWithLines(doc, tableIdx, tableWidthPx, 0, 0, false)
+}
+
+func extractTableSnapshotWithLines(doc *parser.Document, tableIdx int, tableWidthPx float32, startLine, endLine int, haveLines bool) (TableSnapshot, bool) {
 	if doc == nil || tableIdx <= 0 || tableIdx >= doc.Len() {
 		return TableSnapshot{}, false
 	}
@@ -148,8 +153,10 @@ func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float
 	if tEnd > tStart {
 		endProbe = tEnd - 1
 	}
-	startLine := strings.Count(src[:tStart], "\n")
-	endLine := strings.Count(src[:endProbe], "\n")
+	if !haveLines {
+		startLine = strings.Count(src[:tStart], "\n")
+		endLine = strings.Count(src[:endProbe], "\n")
+	}
 
 	var allRows []TableRowSnapshot
 	for rowIdx := range doc.Children(tableIdx) {
@@ -184,8 +191,15 @@ func ExtractTableSnapshot(doc *parser.Document, tableIdx int, tableWidthPx float
 		return TableSnapshot{}, false
 	}
 	if lastLineEnd := allRows[len(allRows)-1].LineEnd; lastLineEnd > tEnd {
+		newEndProbe := max(tStart, lastLineEnd-1)
+		if haveLines {
+			if newEndProbe > endProbe {
+				endLine += strings.Count(src[endProbe:newEndProbe], "\n")
+			}
+		} else {
+			endLine = max(endLine, strings.Count(src[:newEndProbe], "\n"))
+		}
 		tEnd = lastLineEnd
-		endLine = max(endLine, strings.Count(src[:max(tStart, tEnd-1)], "\n"))
 	}
 
 	var headers []string
@@ -1023,21 +1037,31 @@ func TableLineRangeAt(sess *DocumentSession, line int) (startLine, endLineExcl i
 	if sess.AST == nil {
 		return 0, 0, false
 	}
-	src := sess.AST.Source()
+	spans := sess.BlockSpans()
+	if len(spans) == 0 {
+		return 0, 0, false
+	}
+	idx := sort.Search(len(spans), func(i int) bool {
+		return spans[i].StartLine > line
+	}) - 1
+	if idx < 0 {
+		return 0, 0, false
+	}
+	src := sess.NormalizedSource()
 	srcLen := len(src)
-	for i := range sess.AST.Children(0) {
-		b := sess.AST.Block(i)
-		if b.Kind != parser.Table {
+	for j := idx; j >= 0 && spans[j].EndLineExcl > line; j-- {
+		sp := spans[j]
+		if sp.Kind != parser.Table {
 			continue
 		}
-		tStart := max(0, min(b.Start, srcLen))
-		tEnd := tableEndInSource(src, tStart, b.End)
+		tStart := max(0, min(sp.Start, srcLen))
+		tEnd := tableEndInSource(src, tStart, sp.End)
 		endProbe := tStart
 		if tEnd > tStart {
 			endProbe = tEnd - 1
 		}
-		l0 := strings.Count(src[:tStart], "\n")
-		l1 := strings.Count(src[:endProbe], "\n")
+		l0 := sp.StartLine
+		l1 := l0 + strings.Count(src[tStart:endProbe], "\n")
 		if line >= l0 && line <= l1 {
 			return l0, l1 + 1, true
 		}
@@ -1062,17 +1086,21 @@ func findTableSnapshotAtLine(sess *DocumentSession, tableLine int) (TableSnapsho
 	if sess.AST == nil {
 		return TableSnapshot{}, "", false
 	}
-	src := sess.Buffer.String()
-	srcLen := len(src)
-	for i := range sess.AST.Children(0) {
-		b := sess.AST.Block(i)
-		if b.Kind != parser.Table {
+	spans := sess.BlockSpans()
+	if len(spans) == 0 {
+		return TableSnapshot{}, "", false
+	}
+	idx := sort.Search(len(spans), func(i int) bool {
+		return spans[i].StartLine >= tableLine
+	})
+	src := sess.NormalizedSource()
+	for j := idx; j < len(spans) && spans[j].StartLine == tableLine; j++ {
+		sp := spans[j]
+		if sp.Kind != parser.Table {
 			continue
 		}
-		if strings.Count(src[:min(b.Start, srcLen)], "\n") != tableLine {
-			continue
-		}
-		snap, ok := ExtractTableSnapshot(sess.AST, i, DefaultTableWidthPx)
+		endLine := max(sp.StartLine, sp.EndLineExcl-1)
+		snap, ok := extractTableSnapshotWithLines(sess.AST, sp.ASTBlock, DefaultTableWidthPx, sp.StartLine, endLine, true)
 		if !ok {
 			return TableSnapshot{}, "", false
 		}
