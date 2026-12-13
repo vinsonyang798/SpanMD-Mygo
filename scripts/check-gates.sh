@@ -80,75 +80,168 @@ if violations:
     sys.exit(1)
 PY
 
-echo "[gate 3/6] Checking static guardrails (I3, I6, Pitfall 3, Pitfall 4)..."
+echo "[gate 3/6] Checking static guardrails (I2, I3, I6, Pitfall 3, Pitfall 4, Pitfall 19/21, Pitfall 23, exceptions)..."
 python3 - "${ROOT_DIR}" <<'PY'
+import datetime
 import os
 import re
 import sys
 
 root = sys.argv[1]
+today_override = os.environ.get("SPANMD_GATE_TODAY", "").strip()
+today = datetime.date.fromisoformat(today_override) if today_override else datetime.date.today()
 
-def strip_go_comments(src):
-    out = []
+def scan_go_source(src):
+    stripped = []
+    comments_by_line = {}
+    lineno = 1
     i = 0
     n = len(src)
     while i < n:
         c = src[i]
         nxt = src[i + 1] if i + 1 < n else ""
         if c == "/" and nxt == "/":
-            i += 2
-            while i < n and src[i] != "\n":
-                i += 1
+            start = i + 2
+            j = start
+            while j < n and src[j] != "\n":
+                j += 1
+            comments_by_line.setdefault(lineno, []).append(src[start:j])
+            i = j
             continue
         if c == "/" and nxt == "*":
-            i += 2
-            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
-                if src[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i += 2
+            j = i + 2
+            cur_line = lineno
+            buf = []
+            while j + 1 < n and not (src[j] == "*" and src[j + 1] == "/"):
+                ch = src[j]
+                if ch == "\n":
+                    comments_by_line.setdefault(cur_line, []).append("".join(buf))
+                    buf = []
+                    stripped.append("\n")
+                    cur_line += 1
+                else:
+                    buf.append(ch)
+                j += 1
+            if buf:
+                comments_by_line.setdefault(cur_line, []).append("".join(buf))
+            i = j + 2 if j + 1 < n else n
+            lineno = cur_line
             continue
         if c == '"':
-            out.append(c)
+            stripped.append('""')
             i += 1
             while i < n:
                 ch = src[i]
-                out.append(ch)
-                if ch == "\\" and i + 1 < n:
-                    i += 1
-                    out.append(src[i])
-                elif ch == '"':
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
                     i += 1
                     break
+                if ch == "\n":
+                    stripped.append("\n")
+                    lineno += 1
                 i += 1
             continue
         if c == "'":
-            out.append(c)
+            stripped.append("''")
             i += 1
             while i < n:
                 ch = src[i]
-                out.append(ch)
-                if ch == "\\" and i + 1 < n:
-                    i += 1
-                    out.append(src[i])
-                elif ch == "'":
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "'":
                     i += 1
                     break
+                if ch == "\n":
+                    stripped.append("\n")
+                    lineno += 1
                 i += 1
             continue
         if c == "`":
-            out.append(c)
+            stripped.append("`")
             i += 1
             while i < n:
                 ch = src[i]
-                out.append(ch)
-                i += 1
+                if ch == "\n":
+                    stripped.append("\n")
+                    lineno += 1
                 if ch == "`":
+                    i += 1
                     break
+                i += 1
+            stripped.append("`")
             continue
-        out.append(c)
+        stripped.append(c)
+        if c == "\n":
+            lineno += 1
         i += 1
-    return "".join(out)
+    return "".join(stripped), comments_by_line
+
+def split_sh_comment(line):
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and not in_sq:
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "#" and not in_sq and not in_dq:
+            return line[:i], line[i + 1 :]
+        i += 1
+    return line, ""
+
+exc_re = re.compile(r"\bspanmd:([a-z0-9-]+)-exception\b(.*)")
+kv_re = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=("([^"]*)"|(\S+))')
+
+def extract_exceptions(rel, comments_by_line, errors):
+    valid_by_line = {}
+    for lineno in sorted(comments_by_line):
+        for ctext in comments_by_line[lineno]:
+            m = exc_re.search(ctext)
+            if not m:
+                continue
+            rule = m.group(1)
+            tail = m.group(2)
+            fields = {}
+            for km in kv_re.finditer(tail):
+                val = km.group(3) if km.group(3) is not None else km.group(4)
+                fields[km.group(1)] = val.strip()
+            reason = fields.get("reason", "")
+            expires = fields.get("expires", "")
+            approved = fields.get("approved", "")
+            if not reason or not approved or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expires):
+                errors.append(
+                    f"FAIL [exception]: {rel}:{lineno}: malformed spanmd:{rule}-exception; require reason=<why> expires=YYYY-MM-DD approved=<name>"
+                )
+                continue
+            try:
+                exp_date = datetime.date.fromisoformat(expires)
+            except ValueError:
+                errors.append(
+                    f"FAIL [exception]: {rel}:{lineno}: invalid expires date {expires!r} on spanmd:{rule}-exception"
+                )
+                continue
+            if exp_date < today:
+                errors.append(
+                    f"FAIL [exception]: {rel}:{lineno}: spanmd:{rule}-exception expired on {expires} (approved={approved})"
+                )
+                continue
+            valid_by_line.setdefault(lineno, set()).add(rule)
+    return valid_by_line
+
+def has_exception(valid_by_line, lineno, *rules):
+    present = valid_by_line.get(lineno)
+    if not present:
+        return False
+    return any(r in present for r in rules)
 
 def iter_go_files(include_tests=False):
     for base in ("cmd", "internal"):
@@ -166,8 +259,8 @@ def iter_go_files(include_tests=False):
                 yield rel, full
 
 i3_re = re.compile(
-    r"\b(?:os\.(?:ReadFile|WriteFile|Open|OpenFile|Create|ReadDir|Mkdir|MkdirAll|Remove|RemoveAll|Rename|Stat|Lstat|Chmod|Symlink|Link)"
-    r"|filepath\.(?:Walk|WalkDir|EvalSymlinks)"
+    r"\b(?:os\.(?:ReadFile|WriteFile|Open|OpenFile|Create|CreateTemp|ReadDir|Mkdir|MkdirAll|MkdirTemp|Remove|RemoveAll|Rename|Stat|Lstat|Chmod|Chown|Lchown|Chtimes|Truncate|Symlink|Link|Readlink|DirFS|OpenRoot|OpenInRoot|CopyFS)"
+    r"|filepath\.(?:Walk|WalkDir|EvalSymlinks|Glob)"
     r"|exec\.Command(?:Context)?)\s*\("
 )
 icon_re = re.compile(r"\b(?:ui|p)\.Icon\s*\(")
@@ -185,51 +278,55 @@ for rel, full in iter_go_files(include_tests=True):
     is_test = rel.endswith("_test.go")
     with open(full, "r", encoding="utf-8") as f:
         orig_text = f.read()
-    stripped_text = strip_go_comments(orig_text)
-    orig_lines = orig_text.splitlines()
+    stripped_text, comments_by_line = scan_go_source(orig_text)
+    valid_excs = extract_exceptions(rel, comments_by_line, errors)
     stripped_lines = stripped_text.splitlines()
 
     if not is_test and rel.startswith(("internal/ui/", "internal/doc/", "cmd/spanmd/")):
         for lineno, line in enumerate(stripped_lines, 1):
             if m := i3_re.search(line):
-                errors.append(f"FAIL [I3]: {rel}:{lineno}: direct FS/exec call {m.group(0).strip()} forbidden outside internal/fs")
+                if not has_exception(valid_excs, lineno, "i3"):
+                    errors.append(f"FAIL [I3]: {rel}:{lineno}: direct FS/exec call {m.group(0).strip()} forbidden outside internal/fs")
 
     for lineno, line in enumerate(stripped_lines, 1):
-        orig_line = orig_lines[lineno - 1] if lineno - 1 < len(orig_lines) else ""
+        line_comments = " ".join(comments_by_line.get(lineno, []))
         if icon_re.search(line):
             if rel.startswith("internal/render/") or rel.startswith("internal/ui/render_bridge"):
                 errors.append(f"FAIL [I6]: {rel}:{lineno}: Icon() forbidden in render/RenderBridge (deadlocks on <text> SVGs)")
-            elif "spanmd:allow-non-text-icon" not in orig_line:
-                errors.append(f"FAIL [I6]: {rel}:{lineno}: Icon() requires // spanmd:allow-non-text-icon guard")
+            elif "spanmd:allow-non-text-icon" not in line_comments and not has_exception(valid_excs, lineno, "i6"):
+                errors.append(f"FAIL [I6]: {rel}:{lineno}: Icon() requires // spanmd:allow-non-text-icon guard or valid spanmd:i6-exception")
 
     if not is_test and rel.startswith("internal/ui/") and rel != "internal/ui/editor_controller.go":
         for lineno, line in enumerate(stripped_lines, 1):
-            orig_line = orig_lines[lineno - 1] if lineno - 1 < len(orig_lines) else ""
-            if select_re.search(line) and "SelectAndRefresh" not in orig_line:
-                errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct .Select() forbidden; route via EditorController.SelectAndRefresh")
-            if insert_re.search(line):
-                errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct .Insert() forbidden; route via EditorController.InsertAtSelectionAndRefresh")
-            if editor_scroll_re.search(line):
-                errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct editor.State.ScrollTo() forbidden; route via EditorController.ScrollToLine")
+            line_comments = " ".join(comments_by_line.get(lineno, []))
+            if not has_exception(valid_excs, lineno, "pitfall-3"):
+                if select_re.search(line) and "SelectAndRefresh" not in line_comments:
+                    errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct .Select() forbidden; route via EditorController.SelectAndRefresh")
+                if insert_re.search(line):
+                    errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct .Insert() forbidden; route via EditorController.InsertAtSelectionAndRefresh")
+                if editor_scroll_re.search(line):
+                    errors.append(f"FAIL [Pitfall 3]: {rel}:{lineno}: direct editor.State.ScrollTo() forbidden; route via EditorController.ScrollToLine")
 
     if not is_test and rel != "cmd/spanmd/native_dialog.go":
         for lineno, line in enumerate(stripped_lines, 1):
-            if dialog_re.search(line):
+            if dialog_re.search(line) and not has_exception(valid_excs, lineno, "pitfall-19", "pitfall-21"):
                 errors.append(f"FAIL [Pitfall 19/21]: {rel}:{lineno}: direct mygo.Dialog.* forbidden; route via openNativeFileDialog in cmd/spanmd/native_dialog.go")
 
     if not is_test and not rel.startswith("internal/doc/"):
         for lineno, line in enumerate(stripped_lines, 1):
-            if buf_string_re.search(line):
+            if buf_string_re.search(line) and not has_exception(valid_excs, lineno, "i2"):
                 errors.append(f"FAIL [I2]: {rel}:{lineno}: direct Buffer.String() strips CRLF/MIXED; use sess.SerializedString() for disk bytes or sess.NormalizedSource() for LF text")
 
     if not is_test:
         for lineno, line in enumerate(stripped_lines, 1):
-            if sortfunc_re.search(line):
+            if sortfunc_re.search(line) and not has_exception(valid_excs, lineno, "pitfall-23"):
                 errors.append(f"FAIL [Pitfall 23]: {rel}:{lineno}: slices.SortFunc causes generic monomorphization bloat; use sort.Slice instead")
 
     if not is_test and rel == "internal/doc/table_block.go":
         if width0_re.search(stripped_text) and grow1_re.search(stripped_text):
-            errors.append(f"FAIL [Pitfall 4]: {rel}: Width(0) combined with Grow(1) forbidden inside table_block.go")
+            for lineno, line in enumerate(stripped_lines, 1):
+                if width0_re.search(line) and not has_exception(valid_excs, lineno, "pitfall-4"):
+                    errors.append(f"FAIL [Pitfall 4]: {rel}:{lineno}: Width(0) combined with Grow(1) forbidden inside table_block.go")
 
 scripts_dir = os.path.join(root, "scripts")
 if os.path.isdir(scripts_dir):
@@ -237,11 +334,18 @@ if os.path.isdir(scripts_dir):
         if not fname.endswith(".sh") or fname == "check-gates.sh":
             continue
         rel = f"scripts/{fname}"
+        sh_comments = {}
+        sh_lines = []
         with open(os.path.join(scripts_dir, fname), "r", encoding="utf-8") as f:
-            for lineno, line in enumerate(f, 1):
-                code_part = line.split("#", 1)[0]
-                if "mygo_noinspector" in code_part:
-                    errors.append(f"FAIL [Pitfall 23]: {rel}:{lineno}: -tags mygo_noinspector disables MYGO_AUTOMATION required by L3 verification")
+            for lineno, raw_line in enumerate(f, 1):
+                code_part, comment_part = split_sh_comment(raw_line.rstrip("\n"))
+                sh_lines.append((lineno, code_part))
+                if comment_part:
+                    sh_comments[lineno] = [comment_part]
+        sh_excs = extract_exceptions(rel, sh_comments, errors)
+        for lineno, code_part in sh_lines:
+            if "mygo_noinspector" in code_part and not has_exception(sh_excs, lineno, "pitfall-23"):
+                errors.append(f"FAIL [Pitfall 23]: {rel}:{lineno}: -tags mygo_noinspector disables MYGO_AUTOMATION required by L3 verification")
 
 if errors:
     for err in errors:

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var forbiddenLockedStateMethods = map[string]bool{
@@ -99,6 +100,7 @@ func stmtTerminates(stmt ast.Stmt) bool {
 type lockOrderAnalyzer struct {
 	fset       *token.FileSet
 	stateVars  map[string]bool
+	exceptions map[fileLineKey]map[string]bool
 	violations []string
 }
 
@@ -133,6 +135,7 @@ func (a *lockOrderAnalyzer) inspectExpr(expr ast.Expr, locked bool) {
 			sub := &lockOrderAnalyzer{
 				fset:       a.fset,
 				stateVars:  make(map[string]bool),
+				exceptions: a.exceptions,
 				violations: a.violations,
 			}
 			for _, p := range node.Type.Params.List {
@@ -159,6 +162,9 @@ func (a *lockOrderAnalyzer) inspectExpr(expr ast.Expr, locked bool) {
 
 func (a *lockOrderAnalyzer) checkCallUnderLock(call *ast.CallExpr) {
 	pos := a.fset.Position(call.Pos())
+	if hasASTLineException(a.exceptions, pos, "pitfall-10") {
+		return
+	}
 	switch fn := call.Fun.(type) {
 	case *ast.SelectorExpr:
 		if fn.Sel.Name == "Set" || fn.Sel.Name == "Update" {
@@ -387,16 +393,19 @@ func (a *lockOrderAnalyzer) analyzeBlock(block *ast.BlockStmt, locked bool) bool
 	return locked
 }
 
-func findEditorStateCallsUnderMutex(fset *token.FileSet, file *ast.File) []string {
+func findEditorStateCallsUnderMutex(fset *token.FileSet, file *ast.File, now time.Time) []string {
+	excs, excErrs := parseASTLineExceptions(fset, file, now)
 	var all []string
+	all = append(all, excErrs...)
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil {
 			continue
 		}
 		an := &lockOrderAnalyzer{
-			fset:      fset,
-			stateVars: make(map[string]bool),
+			fset:       fset,
+			stateVars:  make(map[string]bool),
+			exceptions: excs,
 		}
 		if fd.Type != nil && fd.Type.Params != nil {
 			for _, p := range fd.Type.Params.List {
@@ -422,6 +431,7 @@ func TestInternalUINoReentrantCallsUnderMutex(t *testing.T) {
 		t.Fatalf("Glob: %v", err)
 	}
 	fset := token.NewFileSet()
+	today := gateReferenceDate()
 	var violations []string
 	scanned := 0
 	for _, path := range paths {
@@ -429,11 +439,11 @@ func TestInternalUINoReentrantCallsUnderMutex(t *testing.T) {
 			continue
 		}
 		scanned++
-		file, perr := parser.ParseFile(fset, path, nil, 0)
+		file, perr := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if perr != nil {
 			t.Fatalf("ParseFile(%s): %v", path, perr)
 		}
-		violations = append(violations, findEditorStateCallsUnderMutex(fset, file)...)
+		violations = append(violations, findEditorStateCallsUnderMutex(fset, file, today)...)
 	}
 	if scanned == 0 {
 		t.Fatalf("expected non-test *.go files in internal/ui")
@@ -488,11 +498,11 @@ func (m *WorkspaceModel) goodEarlyReturnAndCallback() {
 }
 `
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "synthetic_test.go", src, 0)
+	file, err := parser.ParseFile(fset, "synthetic_test.go", src, parser.ParseComments)
 	if err != nil {
 		t.Fatalf("ParseFile(synthetic): %v", err)
 	}
-	violations := findEditorStateCallsUnderMutex(fset, file)
+	violations := findEditorStateCallsUnderMutex(fset, file, time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
 	if len(violations) != 5 {
 		t.Fatalf("expected 5 detected violations, got %d:\n%s", len(violations), strings.Join(violations, "\n"))
 	}
