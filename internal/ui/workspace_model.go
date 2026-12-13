@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -4321,6 +4323,36 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 			},
 		}, nil
 
+	case cmd == ActionDocRead:
+		res := m.ReadDocSnapshot(ctx, "")
+		res["dispatched"] = cmd
+		return res, nil
+
+	case strings.HasPrefix(cmd, ActionDocReadPrefix):
+		targetPath := strings.TrimSpace(strings.TrimPrefix(cmd, ActionDocReadPrefix))
+		res := m.ReadDocSnapshot(ctx, targetPath)
+		res["dispatched"] = cmd
+		return res, nil
+
+	case cmd == ActionDocOutline:
+		res := m.DocOutlineSnapshot()
+		res["dispatched"] = cmd
+		return res, nil
+
+	case cmd == ActionWorkspaceInfo:
+		res := m.WorkspaceInfoSnapshot()
+		res["dispatched"] = cmd
+		return res, nil
+
+	case strings.HasPrefix(cmd, ActionDocApplyEditPrefix):
+		rawJSON := strings.TrimSpace(strings.TrimPrefix(cmd, ActionDocApplyEditPrefix))
+		res, err := m.ApplyDocEdit(ctx, rawJSON)
+		if err != nil {
+			return nil, err
+		}
+		res["dispatched"] = cmd
+		return res, nil
+
 	case cmd == ActionQuit:
 		m.mu.Lock()
 		quitCb := m.quitFn
@@ -4333,4 +4365,313 @@ func (m *WorkspaceModel) Dispatch(ctx context.Context, action string) (any, erro
 	default:
 		return nil, fmt.Errorf("unknown action: %s", cmd)
 	}
+}
+
+type DocEditRequest struct {
+	Path           string `json:"path,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	StartLine      int    `json:"start_line,omitempty"`
+	EndLine        int    `json:"end_line,omitempty"`
+	OldText        string `json:"old_text,omitempty"`
+	NewText        string `json:"new_text"`
+	ReplaceAll     bool   `json:"replace_all,omitempty"`
+}
+
+func countLFLines(src string) int {
+	if src == "" {
+		return 1
+	}
+	return strings.Count(src, "\n") + 1
+}
+
+func lfLineStartByte(src string, zeroLine int) int {
+	if zeroLine <= 0 {
+		return 0
+	}
+	line := 0
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\n' {
+			line++
+			if line == zeroLine {
+				return i + 1
+			}
+		}
+	}
+	return len(src)
+}
+
+func lfLineEndByte(src string, zeroLine int) int {
+	start := lfLineStartByte(src, zeroLine)
+	for i := start; i < len(src); i++ {
+		if src[i] == '\n' {
+			return i
+		}
+	}
+	return len(src)
+}
+
+func lfLineReplaceSpan(src string, startLine, endLine int, newText string) (startByte, endByte int, repl string, err error) {
+	normNew := strings.ReplaceAll(newText, "\r\n", "\n")
+	lc := countLFLines(src)
+	if endLine == 0 {
+		endLine = startLine
+	}
+	if startLine < 1 || startLine > lc+1 || endLine < startLine-1 || endLine > lc || (startLine == lc+1 && endLine != lc) {
+		return 0, 0, "", fmt.Errorf("line range %d..%d out of bounds (total lines %d)", startLine, endLine, lc)
+	}
+	if startLine == lc+1 {
+		repl = normNew
+		if src != "" && !strings.HasSuffix(src, "\n") && repl != "" && !strings.HasPrefix(repl, "\n") {
+			repl = "\n" + repl
+		}
+		return len(src), len(src), repl, nil
+	}
+	if endLine == startLine-1 {
+		off := lfLineStartByte(src, startLine-1)
+		repl = normNew
+		if repl != "" && !strings.HasSuffix(repl, "\n") {
+			repl += "\n"
+		}
+		return off, off, repl, nil
+	}
+	return lfLineStartByte(src, startLine-1), lfLineEndByte(src, endLine-1), normNew, nil
+}
+
+func buildDocOutlinePayload(items []doc.HeadingItem) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for i, it := range items {
+		out = append(out, map[string]any{
+			"index":     i,
+			"level":     it.Level,
+			"title":     it.Title,
+			"anchor_id": it.AnchorID,
+			"line":      it.Line + 1,
+		})
+	}
+	return out
+}
+
+func (m *WorkspaceModel) normalizeDocLookupPath(ctx context.Context, path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return ""
+	}
+	if m.fs != nil {
+		if norm := m.fs.NormalizePath(ctx, trimmed); norm != "" {
+			return norm
+		}
+	}
+	return trimmed
+}
+
+func (m *WorkspaceModel) lookupSessionByPathLocked(rawPath, normPath string) (*doc.DocumentSession, string) {
+	if rawPath == "" {
+		sess := m.activeSessionLocked()
+		if sess != nil {
+			return sess, sess.FilePath
+		}
+		return nil, ""
+	}
+	if sess, ok := m.tabs.sessions[normPath]; ok && sess != nil {
+		return sess, sess.FilePath
+	}
+	if sess, ok := m.tabs.sessions[rawPath]; ok && sess != nil {
+		return sess, sess.FilePath
+	}
+	if !filepath.IsAbs(rawPath) && m.chrome.workspaceRoot != "" {
+		joined := filepath.Clean(filepath.Join(m.chrome.workspaceRoot, rawPath))
+		if sess, ok := m.tabs.sessions[joined]; ok && sess != nil {
+			return sess, sess.FilePath
+		}
+		return nil, joined
+	}
+	return nil, normPath
+}
+
+func (m *WorkspaceModel) ReadDocSnapshot(ctx context.Context, path string) map[string]any {
+	trimmed := strings.TrimSpace(path)
+	norm := m.normalizeDocLookupPath(ctx, trimmed)
+
+	m.mu.Lock()
+	sess, resolved := m.lookupSessionByPathLocked(trimmed, norm)
+	wsRoot := m.chrome.workspaceRoot
+	if sess == nil || sess.Buffer == nil {
+		m.mu.Unlock()
+		return map[string]any{
+			"path":           resolved,
+			"workspace_root": wsRoot,
+			"is_open":        false,
+		}
+	}
+	sess.SyncASTIfNeeded()
+	src := sess.NormalizedSource()
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(src)))
+	res := map[string]any{
+		"path":            sess.FilePath,
+		"workspace_root":  wsRoot,
+		"is_open":         true,
+		"dirty":           sess.Dirty,
+		"missing_on_disk": sess.MissingOnDisk,
+		"line_ending":     string(sess.LineEnding),
+		"content":         src,
+		"sha256":          sum,
+		"line_count":      countLFLines(src),
+		"outline":         buildDocOutlinePayload(sess.Outline),
+	}
+	m.mu.Unlock()
+	return res
+}
+
+func (m *WorkspaceModel) DocOutlineSnapshot() map[string]any {
+	m.mu.Lock()
+	sess := m.activeSessionLocked()
+	if sess == nil {
+		m.mu.Unlock()
+		return map[string]any{
+			"path":    "",
+			"outline": []map[string]any{},
+		}
+	}
+	sess.SyncASTIfNeeded()
+	res := map[string]any{
+		"path":    sess.FilePath,
+		"outline": buildDocOutlinePayload(sess.Outline),
+	}
+	m.mu.Unlock()
+	return res
+}
+
+func (m *WorkspaceModel) WorkspaceInfoSnapshot() map[string]any {
+	m.mu.Lock()
+	openTabs := append([]string(nil), m.tabs.order...)
+	openDocs := make([]map[string]any, 0, len(m.tabs.order))
+	for _, p := range m.tabs.order {
+		s := m.tabs.sessions[p]
+		if s == nil || s.Buffer == nil {
+			continue
+		}
+		src := s.NormalizedSource()
+		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(src)))
+		openDocs = append(openDocs, map[string]any{
+			"path":            p,
+			"dirty":           s.Dirty,
+			"missing_on_disk": s.MissingOnDisk,
+			"line_ending":     string(s.LineEnding),
+			"sha256":          sum,
+			"line_count":      countLFLines(src),
+		})
+	}
+	modeStr := doc.ModeRead.ID()
+	if active := m.activeSessionLocked(); active != nil {
+		modeStr = active.Mode.ID()
+	}
+	res := map[string]any{
+		"workspace_root": m.chrome.workspaceRoot,
+		"active_file":    m.tabs.active,
+		"editor_mode":    modeStr,
+		"open_tabs":      openTabs,
+		"open_docs":      openDocs,
+	}
+	m.mu.Unlock()
+	return res
+}
+
+func (m *WorkspaceModel) ApplyDocEdit(ctx context.Context, rawJSON string) (map[string]any, error) {
+	if strings.TrimSpace(rawJSON) == "" {
+		return nil, errors.New("doc.apply_edit requires JSON payload")
+	}
+	var req DocEditRequest
+	if err := json.Unmarshal([]byte(rawJSON), &req); err != nil {
+		return nil, fmt.Errorf("invalid doc.apply_edit JSON: %w", err)
+	}
+	if req.StartLine > 0 && req.OldText != "" {
+		return nil, errors.New("doc.apply_edit: specify either start_line/end_line or old_text, not both")
+	}
+	if req.StartLine <= 0 && req.OldText == "" {
+		return nil, errors.New("doc.apply_edit: require either start_line >= 1 or non-empty old_text")
+	}
+	trimmedPath := strings.TrimSpace(req.Path)
+	normPath := m.normalizeDocLookupPath(ctx, trimmedPath)
+
+	m.mu.Lock()
+	sess, resolved := m.lookupSessionByPathLocked(trimmedPath, normPath)
+	if sess == nil || sess.Buffer == nil {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("document %q is not open in GUI", resolved)
+	}
+	if !sess.Mode.IsEditable() {
+		m.mu.Unlock()
+		return nil, errors.New("cannot mutate document in Read mode; switch to Source, Split, or LivePreview")
+	}
+	src := sess.NormalizedSource()
+	prevSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(src)))
+	if exp := strings.TrimSpace(req.ExpectedSHA256); exp != "" && !strings.EqualFold(exp, prevSHA) {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("expected_sha256 mismatch: expected %s, actual %s", exp, prevSHA)
+	}
+
+	replacements := 0
+	if req.StartLine >= 1 {
+		startByte, endByte, repl, spanErr := lfLineReplaceSpan(src, req.StartLine, req.EndLine, req.NewText)
+		if spanErr != nil {
+			m.mu.Unlock()
+			return nil, spanErr
+		}
+		if sess.ApplyEdit(startByte, endByte, repl) {
+			replacements = 1
+		}
+	} else {
+		oldLF := strings.ReplaceAll(req.OldText, "\r\n", "\n")
+		newLF := strings.ReplaceAll(req.NewText, "\r\n", "\n")
+		var offsets []int
+		searchFrom := 0
+		for searchFrom <= len(src) {
+			idx := strings.Index(src[searchFrom:], oldLF)
+			if idx < 0 {
+				break
+			}
+			abs := searchFrom + idx
+			offsets = append(offsets, abs)
+			searchFrom = abs + len(oldLF)
+		}
+		if len(offsets) == 0 {
+			m.mu.Unlock()
+			return nil, errors.New("old_text not found in open document")
+		}
+		if !req.ReplaceAll && len(offsets) > 1 {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("old_text matched %d times; set replace_all=true or provide larger context", len(offsets))
+		}
+		sess.Buffer.Transact(func() {
+			for i := len(offsets) - 1; i >= 0; i-- {
+				off := offsets[i]
+				if sess.ApplyEdit(off, off+len(oldLF), newLF) {
+					replacements++
+				}
+			}
+		})
+	}
+
+	afterSrc := sess.NormalizedSource()
+	afterSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(afterSrc)))
+	isActive := sess == m.activeSessionLocked()
+	res := map[string]any{
+		"path":         sess.FilePath,
+		"prev_sha256":  prevSHA,
+		"sha256":       afterSHA,
+		"line_count":   countLFLines(afterSrc),
+		"replacements": replacements,
+		"dirty":        sess.Dirty,
+		"line_ending":  string(sess.LineEnding),
+		"can_undo":     sess.CanUndo(),
+	}
+	m.mu.Unlock()
+
+	if isActive {
+		m.Controller.Refresh()
+		m.SyncFromEditor()
+	} else {
+		m.syncSignalsOnly()
+	}
+	return res, nil
 }

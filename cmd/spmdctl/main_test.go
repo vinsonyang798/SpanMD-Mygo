@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,6 +226,84 @@ func TestSpmdctlEndToEnd(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), `"width": 20`) || !strings.Contains(out.String(), `"height": 12`) {
 			t.Fatalf("unexpected capture summary JSON: %s", out.String())
+		}
+	}
+}
+
+func TestSpmdctlMCPAskToolsSearchRead(t *testing.T) {
+	tmp := t.TempDir()
+	docPath := filepath.Join(tmp, "roadmap.md")
+	if err := os.WriteFile(docPath, []byte("# Roadmap\nLine two.\nLine three with CJK 架构说明.\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// tools --read-only
+	{
+		var out, errOut bytes.Buffer
+		if code := runWithIO([]string{"tools", "--read-only"}, nil, nil, &out, &errOut); code != 0 {
+			t.Fatalf("tools --read-only code=%d err=%s", code, errOut.String())
+		}
+		if strings.Contains(out.String(), `"replace_text"`) || !strings.Contains(out.String(), `"search_workspace"`) {
+			t.Fatalf("unexpected tools --read-only output: %s", out.String())
+		}
+	}
+
+	// search & read
+	{
+		var out, errOut bytes.Buffer
+		if code := runWithIO([]string{"search", "--root", tmp, "--limit", "5", "架构说明"}, nil, nil, &out, &errOut); code != 0 {
+			t.Fatalf("search code=%d err=%s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "roadmap.md") {
+			t.Fatalf("search output missing roadmap.md: %s", out.String())
+		}
+
+		out.Reset()
+		errOut.Reset()
+		if code := runWithIO([]string{"read", "--root", tmp, "--start", "2", "--end", "3", "roadmap.md"}, nil, nil, &out, &errOut); code != 0 {
+			t.Fatalf("read code=%d err=%s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "Line two.") || !strings.Contains(out.String(), `"source": "disk"`) {
+			t.Fatalf("unexpected read output: %s", out.String())
+		}
+	}
+
+	// mcp stdio round-trip
+	{
+		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}` + "\n" +
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_section","arguments":{"path":"roadmap.md","heading":"Roadmap"}}}` + "\n")
+		var out, errOut bytes.Buffer
+		if code := runWithIO([]string{"mcp", "--root", tmp, "--read-only"}, nil, in, &out, &errOut); code != 0 {
+			t.Fatalf("mcp code=%d err=%s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), `"spmdctl"`) || !strings.Contains(out.String(), "架构说明") {
+			t.Fatalf("unexpected mcp output: %s", out.String())
+		}
+	}
+
+	// ask --dry-run and ask with mock OpenAI HTTP server & stdin "-" question
+	{
+		var out, errOut bytes.Buffer
+		if code := runWithIO([]string{"ask", "--root", tmp, "--dry-run", "--json", "Roadmap"}, nil, nil, &out, &errOut); code != 0 {
+			t.Fatalf("ask --dry-run code=%d err=%s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), `"dry_run": true`) || !strings.Contains(out.String(), "roadmap.md") {
+			t.Fatalf("unexpected dry-run output: %s", out.String())
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Mocked answer about roadmap.md."}}]}`))
+		}))
+		defer srv.Close()
+
+		out.Reset()
+		errOut.Reset()
+		if code := runWithIO([]string{"ask", "--root", tmp, "--provider", "openai", "--base-url", srv.URL, "--api-key", "k", "-"}, nil, strings.NewReader("Summarize"), &out, &errOut); code != 0 {
+			t.Fatalf("ask stdin code=%d err=%s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "Mocked answer") {
+			t.Fatalf("unexpected ask output: %q", out.String())
 		}
 	}
 }

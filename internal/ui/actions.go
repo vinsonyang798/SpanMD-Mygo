@@ -59,6 +59,11 @@ const (
 	ActionEditorIMEPreeditPrefix    = "editor.ime_preedit:"
 	ActionEditorIMECommitPrefix     = "editor.ime_commit:"
 	ActionEditorPasteImageB64Prefix = "editor.paste_image_b64:"
+	ActionDocRead                   = "doc.read"
+	ActionDocReadPrefix             = "doc.read:"
+	ActionDocOutline                = "doc.outline"
+	ActionWorkspaceInfo             = "workspace.info"
+	ActionDocApplyEditPrefix        = "doc.apply_edit:"
 	ActionRenderMetrics             = "render.metrics"
 	ActionQuit                      = "app.quit"
 )
@@ -82,6 +87,7 @@ func RequiresEditableMode(action string) bool {
 		ActionEditorIMEPreeditPrefix,
 		ActionEditorIMECommitPrefix,
 		ActionEditorPasteImageB64Prefix,
+		ActionDocApplyEditPrefix,
 	} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return true

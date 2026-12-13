@@ -840,3 +840,39 @@ func TestRegistrySetStateMonotonicFrameSeqAndNonNilListBounds(t *testing.T) {
 		t.Fatalf("SetState(FrameSeq=10) = %d, want 10", got)
 	}
 }
+
+func TestSendRequestDistinguishesDialErrorFromPostDialError(t *testing.T) {
+	tmp := t.TempDir()
+	missingSock := filepath.Join(tmp, "missing-spanmd.sock")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if _, err := SendRequest(ctx, missingSock, Request{Cmd: CmdPing}); err == nil || !IsDialError(err) {
+		t.Fatalf("missing socket must return DialError, got err=%v (IsDialError=%v)", err, IsDialError(err))
+	}
+
+	dropSock := filepath.Join(tmp, "drop-after-accept.sock")
+	ln, _, _, err := listenEndpoint(dropSock)
+	if err != nil {
+		t.Fatalf("listenEndpoint: %v", err)
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(dropSock)
+	}()
+
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	_, err = SendRequest(ctx, dropSock, Request{Cmd: CmdPing})
+	if err == nil {
+		t.Fatal("expected error when server closes accepted connection without response")
+	}
+	if IsDialError(err) {
+		t.Fatalf("accepted connection closing mid-RPC must NOT classify as DialError, got %v", err)
+	}
+}

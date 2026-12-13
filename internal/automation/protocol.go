@@ -306,13 +306,39 @@ func readNDJSONLine(r *bufio.Reader, maxBytes int64) ([]byte, error) {
 	}
 }
 
+// DialError wraps endpoint connection establishment failures before a request is transmitted.
+type DialError struct {
+	Endpoint string
+	Err      error
+}
+
+func (e *DialError) Error() string {
+	if e == nil {
+		return "dial automation endpoint"
+	}
+	return fmt.Sprintf("dial automation endpoint %q: %v", e.Endpoint, e.Err)
+}
+
+func (e *DialError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// IsDialError reports whether err failed while establishing the IPC connection (never post-dial).
+func IsDialError(err error) bool {
+	var de *DialError
+	return errors.As(err, &de)
+}
+
 func SendRequest(ctx context.Context, endpoint string, req Request) (Response, error) {
 	if strings.TrimSpace(req.Cmd) == "" {
 		return Response{}, errors.New("empty automation request command")
 	}
 	conn, err := dialEndpoint(ctx, endpoint)
 	if err != nil {
-		return Response{}, err
+		return Response{}, &DialError{Endpoint: endpoint, Err: err}
 	}
 	defer func() { _ = conn.Close() }()
 
