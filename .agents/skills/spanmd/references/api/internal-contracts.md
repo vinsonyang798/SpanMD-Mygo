@@ -64,10 +64,10 @@ type WorkspaceFs interface {
 }
 ```
 
-- **已落地实现（`PR-02`，`PR-11` 并发加固）**：
-  - 源码目录：`internal/fs/{types,line_ending,path,gitignore,local,wsl,poll_watcher}.go`，测试 `fs_test.go`、`bench_test.go`。
-  - 哨兵错误：`ErrNotFound`、`ErrInvalidPath`、`ErrInvalidUTF8`、`ErrWatch`（经 `FsError.Unwrap()` 支持 `errors.Is`）。
-  - 构造与 WSL 助手：`NewDefaultFs()`、`NewLocalFs()`、`NewWinUncWslFs(pollInterval)`、`WatchByPoll(ctx, path, interval)`、`ResolveWslRootRelativeAsset(docPath, relFromRoot)`、`ListWslDistros(ctx)`、`DecodeWslOutput(raw)`、`DefaultListDirOptions()`、`SingleFileParentListDirOptions()`；`SavePastedImage` 经 `writeSyncedTempFile` + 原子 `os.Link`（失败回落 `pasteNameMu` + `os.Lstat`/`os.Rename`）保证并发双贴 `paste-<ts>-<hash>[-<suffix>].png` 唯一命名且落盘完整。
+- **已落地实现（`PR-02`，`PR-11` 与 `PR-A0` 并发/边界加固）**：
+  - 源码目录：`internal/fs/{types,line_ending,path,gitignore,local,wsl,poll_watcher,crashlog}.go` + `read_{unix,other}.go` + `hardlink_{unix,windows,other}.go`，测试 `fs_test.go`、`bench_test.go`、`crashlog_test.go`、`hardening_p0_unix_test.go`。
+  - 哨兵错误与上限：`ErrNotFound`、`ErrInvalidPath`、`ErrInvalidUTF8`、`ErrWatch`、`ErrNonRegularFile`、`ErrFileTooLarge`（经 `FsError.Unwrap()` 支持 `errors.Is`），以及 `DefaultMaxDocumentBytes` (`32 << 20`)、`DefaultMaxBinaryBytes` (`64 << 20`)。
+  - 构造、崩损日志与 WSL 助手：`NewDefaultFs()`、`NewLocalFs()`、`NewWinUncWslFs(pollInterval)`、`WatchByPoll(ctx, path, interval)`、`ResolveWslRootRelativeAsset(docPath, relFromRoot)`、`ListWslDistros(ctx)`、`DecodeWslOutput(raw)`、`DefaultListDirOptions()`、`SingleFileParentListDirOptions()`、`CrashLogDir(appName)`、`OpenCrashLog(appName, now)`（返回 `*CrashLogHandle`，保留最多 10 份非空、正常退出删空）；`SavePastedImage` 经 `writeSyncedTempFile` + 原子 `os.Link` 保证唯一落盘；`readRegularFileBounded` 在 Unix 使用 `O_NONBLOCK` + `fstat` + `LimitReader` 拒绝 FIFO 与超限文件；`atomicWriteBytes` 在 `fileLinkCount > 1` 时改走 `writeInPlaceSynced` 保留硬链接 inode；`LocalFs.Watch` 对 `mygo.FileRename` 上报 `OldPath` 移除事件（`WatchRemoved`），目录巡检跳过 `os.ModeIrregular`。
 
 ## 2. `internal/doc`：`DocumentSession` & `LivePreviewProjector`（不变量 `I2`）
 
@@ -97,10 +97,11 @@ const (
 )
 
 type DocumentSession struct {
-	FilePath   string
-	LineEnding LineEnding
-	Dirty      bool
-	Mode       EditorMode
+	FilePath      string
+	LineEnding    LineEnding
+	Dirty         bool
+	MissingOnDisk bool
+	Mode          EditorMode
 
 	Buffer  *editor.Buffer
 	State   *editor.State
@@ -116,6 +117,7 @@ type LivePreviewProjector interface {
 ```
 
 - **不可打破的编辑契约**：
+  - `DocumentSession.MarkMissingOnDisk(missing bool)` 在文件外部删除/改名时设 `MissingOnDisk = true` 并使 `SyncASTIfNeeded`/`ApplyEdit` 保持 `Dirty = true`，在 `MarkSaved()` 与 `ApplyExternalReload(..., true)` 中自动清零；
   - 外部磁盘热重载必须经 `Buffer.EditRemote(...)` 提交，不可清空/污染本地 Undo 栈；
   - **盘面序列化唯一通道**：`SerializedBytes()` / `SerializedString()`（内部走 `Buffer.WriteTo`）才能写回真实 `LF`/`CRLF`/`MIXED`；`Buffer.String()` 返回内部 `\n` 规范串，严禁用于存盘；
   - `LivePreview` 内表格 `editor.Block` 必须定宽列布局（见 [mygo-pitfalls.md](../mygo-pitfalls.md#L25-L29)）。
@@ -224,19 +226,19 @@ func WithExplicitColor(svgBytes []byte, fgHex string) []byte
 
 ## 4. `internal/ui` 与 `cmd/spanmd` 安全边界组件（Phase G2 已全部合入 `master`：`PR-08`..`PR-11`，`$interrogate` Batch 5–6 加固）
 
-- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,actions,clipboard,workspace_model,read_pane,source_pane,split_pane,live_preview_pane,sidebar,outline_panel,tabs_bar,search_bar,shell}.go` + `{lock_order,mygo_guardrails,ui_m1,clipboard,sidebar,outline_panel,tabs_bar,search_bar,source_pane,split_pane,live_preview_pane,ui_m2,ui_m3,interrogate_batch1,interrogate_batch5,interrogate_batch6}_test.go`，以及 `cmd/spanmd/{main,native_dialog,portal_linux,portal_other,main_test}.go`。
+- **源码落地**：`internal/ui/{typography,theme,editor_controller,render_bridge,image_decode,actions,clipboard,workspace_model,read_pane,source_pane,split_pane,live_preview_pane,sidebar,outline_panel,tabs_bar,search_bar,shell}.go` + `{lock_order,mygo_guardrails,ui_m1,clipboard,sidebar,outline_panel,tabs_bar,search_bar,source_pane,split_pane,live_preview_pane,ui_m2,ui_m3,interrogate_batch1,interrogate_batch5,interrogate_batch6,hardening_p0}_test.go`，以及 `cmd/spanmd/{main,native_dialog,portal_linux,portal_other,main_test,crashlog_test}.go`。
 - **静态红线（Gate 2/3 & AST 单测）**：`internal/ui` 严禁直接导入 `gomathgo`/`go-mermaid`、`os.(ReadFile|WriteFile|Open|OpenFile|Create|CreateTemp|ReadDir|Mkdir|MkdirAll|Remove|RemoveAll|Rename|Stat|Lstat|Chmod|Chown|Lchown|Chtimes|Truncate|Symlink|Link|Readlink|DirFS|OpenRoot|OpenInRoot|CopyFS)`、`filepath.(Walk|WalkDir|EvalSymlinks|Glob)`、`slices.SortFunc`、非 `internal/doc/` 内 `.Buffer.String()`、或生产/测试中的 `ui.Icon`/`p.Icon`；除 `editor_controller.go` 外严禁裸调 `.Select(`、`.Insert(` 或 `editor.State.ScrollTo(`；除 `cmd/spanmd/native_dialog.go` 外严禁直调 `mygo.Dialog.*`；`check-gates.sh` Gate 3 扫描前先剥离 Go 注释与字面量（常规/字符/原始字符串）以避免报错串误报，并对 `i2`/`i3`/`i6`/`pitfall-3`/`pitfall-4`/`pitfall-19`/`pitfall-21`/`pitfall-23` 严格校验行内 `spanmd:<rule>-exception`（`reason`、`approved` 与未过期 `expires=YYYY-MM-DD` 缺一/过期即失败）；`lock_order_test.go` 与 `mygo_guardrails_test.go` 分别经 `go/ast`（含 `pitfall-10`/`pitfall-20`/`pitfall-23` 例外解析）拦截 `m.mu` 持锁重入、`DrawOver` 内同步布局调用及 Pitfall 23 泛型单态化膨胀（硬编码限定 `ui.List[previewBlockItem]` / `ui.Watch[uint64]` / `ui.DynamicOn[string]`、禁用 `ui.WatchFunc`）。**已知启发式边界**：`.Select`/`.Insert` 暂不做接收者感知直到引入下拉框控件；正则别名/AST 跨函数及 `DrawOver` 包装辅助函数属于防无心之失的启发式护栏而非形式化证明；`scripts/*.sh`（`check-gates.sh` 除外）的操作注释保持保留。
 - **关键符号与边界**：
   - **`ThemeTypography` (`typography.go`, `I5`)**：`TypographyForOS(goos)`、`DefaultTypography()` 分别映射 Linux (`Noto Sans CJK SC`/`JetBrains Mono`)、Windows (`Microsoft YaHei UI`/`Cascadia Mono`)、macOS (`PingFang SC`/`SF Mono`)；
   - **`SpanMDTheme` (`theme.go`)**：`NewSpanMDTheme(dark, typo)`、`MarkdownTheme()`、`EditorTheme()` 提供统一明暗色板、公式前景 `ForegroundHex` 与 H1–H6 排版；
   - **`EditorController` (`editor_controller.go`, Pitfall 3)**：`SelectAndRefresh(start, end)`（经 `clampUTF8Offset` 严格对齐 UTF-8 rune 边界）、`MoveCaretAndRefresh(offset)` 与 `InsertAtSelectionAndRefresh(text string) bool`（强绑定 `st.Select`/`st.Insert` + `st.Refresh()`），`CaretRect()` 同样对齐 UTF-8 边界；
-  - **`RenderBridge` (`render_bridge.go`, `I6`)**：维护 256 上限 GPU `*ui.SVG` LRU（键 `(sha256, display, fgHex)`，`clearHandleCache()` 包内私有）及 64 上限 `DefaultImageCacheCapacity` 图像源缓存（键 `(docPath, rawLink, assetRev)`，`ClearImageCache()` 递增 `imageEpoch` 并清空缓存），提供返回不透明 `ExplicitSVG`（仅暴露 `Valid`/`Size`/`Draw`/`Image`）的 `ResolveExplicitSVG`、`RenderInlineMath`、`BuildDisplayMathBlock`（4 态含对称 3 列 `RowTags`、`DegradeNotes`、`TierSourcePill`、`TierErrorCard`）、`BuildMermaidBlock`、`LoadMarkdownImage` / `LoadMarkdownImageForDoc`（全走 `WorkspaceFs.ResolveAsset` / `ReadBytes` 与大小写无关 `data:` URI 解码，零 `Icon` 调用）、`BuildImageBlock`（启动异步加载前锁定 `(docPath, imageEpoch)` 防跨页签污染与失效回填）及 `MarkdownOptions(ctx)`（含 `sync.Map` 不得按值拷贝，挂载 `AnchorBlock: resolveSpanMDAnchorBlock`）；
+  - **`RenderBridge` & `image_decode` (`render_bridge.go`, `image_decode.go`, `I6`)**：维护 256 上限 GPU `*ui.SVG` LRU（键 `(sha256, display, fgHex)`，`clearHandleCache()` 包内私有）及 64 上限 `DefaultImageCacheCapacity` 图像源缓存（键 `(docPath, rawLink, assetRev)`，`ClearImageCache()` 递增 `imageEpoch` 并清空缓存），提供返回不透明 `ExplicitSVG`（仅暴露 `Valid`/`Size`/`Draw`/`Image`）的 `ResolveExplicitSVG`、`RenderInlineMath`、`BuildDisplayMathBlock`（4 态含对称 3 列 `RowTags`、`DegradeNotes`、`TierSourcePill`、`TierErrorCard`）、`BuildMermaidBlock`、`LoadMarkdownImage` / `LoadMarkdownImageForDoc`（全走 `WorkspaceFs.ResolveAsset` / `ReadBytes`、严格上限 `MaxImageFileBytes` (`64 MiB`)、`decodeBoundedBitmap` 预检 <= `16384` px 边长 / `40M` 像素、支持静态 WebP 与动画 `VP8X+ANMF` 首帧合成及大小写无关 `data:` URI 解码，零 `Icon` 调用）、`BuildImageBlock`（启动异步加载前锁定 `(docPath, imageEpoch)` 防跨页签污染与失效回填）及 `MarkdownOptions(ctx)`（含 `sync.Map` 不得按值拷贝，挂载 `AnchorBlock: resolveSpanMDAnchorBlock`）；
   - **`Clipboard` 剪切与粘贴管道（`clipboard.go`, `PR-11` + Batch 5–6）**：`ClipboardProvider` 接口与可选 `ClipboardWriter`（`WriteText(string) error`）及其三种实现（`NewMyGoClipboardProvider()`、`NewContextClipboardProvider(ctx)`、`MemoryClipboardProvider`）、`ValidatePNGPayload`、`DecodeBase64PNG`、`ReadClipboardPayload`（严格 `transfer.PNG` 优先于 `transfer.Text`，空/损坏 PNG 返回 `ErrEmptyPNGPayload`/`ErrInvalidPNGPayload`）、`PasteImageTarget`（在 `PreparePasteImage` 锁外记录调用时选区 `Selection` 与 `ExpectedVersion` 并由 `CompletePasteImage` 按原选区落笔）、`FormatPastedImageMarkdown`（按 `mygo/ui/markdown` `imagesOnly` 规则隔离独立图像段落，包括光标位于普通段落前一空行时补 `\n`）及 `PasteDispatchPayload`；
   - **M3 编辑面板与虚拟化（`PR-10` + `PR-11` + Batch 5–6）**：
     - `BuildSourcePane` (`editor.source_pane`)：切换时清空 LivePreview 行内装饰并同步 `editor.View(st)` 变更，顶部显示 IME preedit 横幅；各可编辑窗格（Source/Split/LivePreview）均挂载 `SetFocusEditorCallback`/`ClearFocusEditorCallback`（经 `ui.OnCleanup` 回收），使 `CloseSearch` 在可编辑模式把焦点还给 `editor.View`；
     - `BuildSplitPane`：左 `editor.source_pane` + 右 `editor.preview_pane` 等分全高（`Align(Stretch)` + `Height(Fill)`）；`extractLinkRefDefsBlock` / `appendLinkRefDefsIfNeeded` 为分块（`<=64`）与 `ui.List` 虚拟化（`>64`）注入整文链接定义；`LargeDocSig` 驱动 `ReadPane`/`SplitPane` 跨 `64` 块动态切换虚拟化；`splitScrollSync` 实现 Source<->Preview 双向比例滚动与 `<=64` `ScrollIntoView` 块同步（零回环振荡）；
     - `BuildLivePreviewPane` (`editor.active_block`)：通过 `ui.Watch` 驱动 `DefaultLivePreviewProjector`，经 `publishLivePreviewBounds` 与指纹去重 `DrawOver->ctx.Post`（Pitfall 20）发布基于 `[StartLine, EndLine)` `LineTop`、相对容器原点、视口裁剪且剔除离屏块的 `editor.preview.block.<n>` 边界，并在 `AssetRevSig` 变更与 `BuildImageBlock` 异步解码完成时经 `ctx.Post(st.Refresh)` 重排占位块高度；
-  - **`Actions` & `WorkspaceModel` & `Shell`（含 M2 + M3 + PR-11 + Batch 5–6 扩展）**：`BuildAppMenu`（含 File 菜单 `Open File...` `CmdOrCtrl+O`，禁止绑定 `CmdOrCtrl+C/V/X/Z/Shift+Z/Y/A` 文本编辑快捷键）+ 单一作用域 `RegisterRootShortcuts(dispatch, isEditable, isEditorFocused)`（在 `Shell.Build` 按 `canvasEl.Valid() && canvasEl.FocusWithin()` 作用域绑定可编辑格式化/撤销/剪切/粘贴快捷键，保护 `SearchBar` 与 Chrome 控件）挂载全局快捷键；`WorkspaceModel` 内含唯一安全重载入口 `ApplyReloadChecked`（已删除吞错包装 `ApplyReload`）、`tabBook`（`CloseTabIndex` 仅在 `activeChanged` 时重置 `ReadScroll` 与 watcher）、`chromeState`、`lastSavedDisk`（消除 `SaveCurrent` + 紧接着键入造成的自写延迟冲突误报）、成对幂等存盘令牌 `PrepareSave() (*SaveTx, bool)` / `(*SaveTx).Complete(writeErr)`、双槽 `WatchCoordinator`（`rootWatch` + `fileWatch`）、可注入 `OpenFileDialogFunc`/`DefaultOpenDir`/`OpenFromDialog`、`CutSelection`、`scrollReadPreviewToMatch`、锁外同步规范；`cmd/spanmd` 在 UI 线程读取 `mygo.Clipboard` 后异步保存并在完成时通过 `w.Update` / `mygo.RunOnMain` 回填，并通过 [`cmd/spanmd/native_dialog.go`](../../../../cmd/spanmd/native_dialog.go) `openNativeFileDialog` 在后台协程/IPC 线程调用 `mygo.Dialog.Open`（Pitfall 19/21）。
+  - **`Actions` & `WorkspaceModel` & `Shell`（含 M2 + M3 + PR-11 + Batch 5–6 + PR-A0 扩展）**：`NewShell(nil, nil)` / `Shell.Build()` 带 nil-model 护栏；`BuildAppMenu`（含 File 菜单 `Open File...` `CmdOrCtrl+O`，禁止绑定 `CmdOrCtrl+C/V/X/Z/Shift+Z/Y/A` 文本编辑快捷键）+ 单一作用域 `RegisterRootShortcuts(dispatch, isEditable, isEditorFocused)`（在 `Shell.Build` 按 `canvasEl.Valid() && canvasEl.FocusWithin()` 作用域绑定可编辑格式化/撤销/剪切/粘贴快捷键，保护 `SearchBar` 与 Chrome 控件）挂载全局快捷键；`WorkspaceModel` 内含唯一安全重载入口 `ApplyReloadChecked`（已删除吞错包装 `ApplyReload`）、`tabBook`（`CloseTabIndex` 与 `Welcome` eviction 调 `clearSessionCachesLocked` 清空 `cachedBlocksSess`/`cachedContentSess` 防百万字标签关页滞留内存，且仅在 `activeChanged` 时重置 `ReadScroll` 与 watcher）、`chromeState`、`lastSavedDisk`（消除 `SaveCurrent` + 紧接着键入造成的自写延迟冲突误报）、成对幂等存盘令牌 `PrepareSave() (*SaveTx, bool)` / `(*SaveTx).Complete(writeErr)`、双槽 `WatchCoordinator`（`rootWatch` + `fileWatch`，捕获 `WatchRemoved` 含子目录移动并置位 `MissingOnDisk`，且收紧 `isWatchedAssetExt` 仅监控 `.png/.jpg/.jpeg/.gif/.webp/.svg`）、可注入 `OpenFileDialogFunc`/`DefaultOpenDir`/`OpenFromDialog`、`CutSelection`、`scrollReadPreviewToMatch`、锁外同步规范；`cmd/spanmd` 启动时经 `installCrashLog` 安装崩溃日志（`debug.SetCrashOutput`），并在 UI 线程读取 `mygo.Clipboard` 后异步保存并在完成时通过 `w.Update` / `mygo.RunOnMain` 回填，同时通过 [`cmd/spanmd/native_dialog.go`](../../../../cmd/spanmd/native_dialog.go) `openNativeFileDialog` 在后台协程/IPC 线程调用 `mygo.Dialog.Open`（Pitfall 19/21）。
 
 ## 5. `internal/automation` & `cmd/spmdctl` 自省契约（已落地：`PR-07`，`PR-08` 与 Batch 7 加固）
 

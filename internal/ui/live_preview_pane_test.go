@@ -53,6 +53,7 @@ func TestLivePreviewPaneInteractiveFlow(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	if err := model.OpenPath(context.Background(), docPath); err != nil {
 		t.Fatalf("OpenPath: %v", err)
 	}

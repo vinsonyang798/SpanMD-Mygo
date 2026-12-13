@@ -56,6 +56,9 @@ func walkPollDir(dir string, depth, maxDepth, maxEntries int, out map[string]sta
 		if len(out) >= maxEntries {
 			break
 		}
+		if entry.Type()&os.ModeIrregular != 0 {
+			continue
+		}
 		name := entry.Name()
 		isSym := entry.Type()&os.ModeSymlink != 0
 		isDir := !isSym && entry.IsDir()

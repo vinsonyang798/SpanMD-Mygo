@@ -63,7 +63,7 @@ func (l *LocalFs) ReadDocument(ctx context.Context, p string) (string, LineEndin
 		return "", "", "", err
 	}
 	norm := NormalizePathSync(p)
-	raw, err := os.ReadFile(norm)
+	raw, err := readRegularFileBounded(norm, DefaultMaxDocumentBytes)
 	if err != nil {
 		return "", "", "", classifyIOErr("ReadDocument", norm, err)
 	}
@@ -88,7 +88,7 @@ func (l *LocalFs) ReadBytes(ctx context.Context, p string) ([]byte, error) {
 		return nil, err
 	}
 	norm := NormalizePathSync(p)
-	data, err := os.ReadFile(norm)
+	data, err := readRegularFileBounded(norm, DefaultMaxBinaryBytes)
 	if err != nil {
 		return nil, classifyIOErr("ReadBytes", norm, err)
 	}
@@ -217,6 +217,22 @@ func writeSyncedTempFile(parent string, mode iofs.FileMode, data []byte) (string
 	return tmpPath, nil
 }
 
+func writeInPlaceSynced(target string, mode iofs.FileMode, data []byte) error {
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func atomicWriteBytes(p string, data []byte) (string, error) {
 	target := NormalizePathSync(p)
 	if target == "" {
@@ -231,10 +247,22 @@ func atomicWriteBytes(p string, data []byte) (string, error) {
 	}
 
 	hasExisting := false
+	isHardLinked := false
 	mode := iofs.FileMode(0o644)
 	if info, err := os.Stat(target); err == nil {
+		if !info.Mode().IsRegular() {
+			return "", &FsError{Op: "atomicWriteBytes", Path: target, Err: ErrNonRegularFile}
+		}
 		mode = info.Mode().Perm()
 		hasExisting = true
+		isHardLinked = fileLinkCount(info, target) > 1
+	}
+
+	if hasExisting && isHardLinked {
+		if err := writeInPlaceSynced(target, mode, data); err != nil {
+			return "", classifyIOErr("atomicWriteBytes", target, err)
+		}
+		return target, nil
 	}
 
 	tmpPath, err := writeSyncedTempFile(parent, mode, data)
@@ -313,6 +341,9 @@ func (l *LocalFs) walkDir(
 	}
 	var children []rawChild
 	for _, de := range dirEntries {
+		if de.Type()&os.ModeIrregular != 0 {
+			continue
+		}
 		name := de.Name()
 		isDir := de.IsDir()
 		relSlash := name
@@ -549,32 +580,54 @@ func (l *LocalFs) Watch(ctx context.Context, p string) (<-chan WatchEvent, func(
 		defer close(events)
 		defer func() { _ = watcher.Close() }()
 
+		sendEvent := func(we WatchEvent) bool {
+			select {
+			case events <- we:
+				return true
+			case <-watchCtx.Done():
+				return false
+			}
+		}
+
 		for {
 			batch, err := watcher.Next(watchCtx)
 			if err != nil {
 				return
 			}
 			for _, ev := range batch {
-				var op WatchOp
-				switch ev.Op {
-				case mygo.FileCreate:
-					op = WatchCreated
-				case mygo.FileRemove:
-					op = WatchRemoved
-				case mygo.FileWrite, mygo.FileRename:
-					op = WatchModified
-				default:
-					continue
-				}
-
 				evPath := target
 				if isDir && ev.Path != "" && ev.Path != "." {
 					evPath = filepath.Join(target, filepath.FromSlash(ev.Path))
 				}
-				select {
-				case events <- WatchEvent{Path: evPath, Op: op}:
-				case <-watchCtx.Done():
-					return
+				switch ev.Op {
+				case mygo.FileCreate:
+					if !sendEvent(WatchEvent{Path: evPath, Op: WatchCreated}) {
+						return
+					}
+				case mygo.FileRemove:
+					if !sendEvent(WatchEvent{Path: evPath, Op: WatchRemoved}) {
+						return
+					}
+				case mygo.FileWrite:
+					if !sendEvent(WatchEvent{Path: evPath, Op: WatchModified}) {
+						return
+					}
+				case mygo.FileRename:
+					if isDir && ev.OldPath != "" && ev.OldPath != "." {
+						oldPath := filepath.Join(target, filepath.FromSlash(ev.OldPath))
+						if oldPath != evPath && !sendEvent(WatchEvent{Path: oldPath, Op: WatchRemoved}) {
+							return
+						}
+					}
+					op := WatchCreated
+					if _, statErr := os.Stat(evPath); statErr != nil && (errors.Is(statErr, os.ErrNotExist) || os.IsNotExist(statErr)) {
+						op = WatchRemoved
+					}
+					if !sendEvent(WatchEvent{Path: evPath, Op: op}) {
+						return
+					}
+				default:
+					continue
 				}
 			}
 		}

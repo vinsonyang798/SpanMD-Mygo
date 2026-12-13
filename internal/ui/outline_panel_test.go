@@ -50,6 +50,7 @@ func TestOutlinePanelExtractionJumpWrapAndToggle(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 
 	markdownDoc := strings.Join([]string{
 		"# Top Overview",

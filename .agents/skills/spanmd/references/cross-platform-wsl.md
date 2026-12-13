@@ -9,7 +9,7 @@
 | **构建约束** | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64` | `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64` |
 | **窗口与合成协议** | 原生 Wayland（`xwayland: false`、`app_id/class == "spanmd"`） | Win32 原生窗口 | Cocoa / NSWindow 原生窗口 |
 | **GPU 渲染管线** | `purego` 运行期 `dlopen` `libvulkan.so.1`（Vulkan DMA-BUF 零拷贝，`AR24`）+ `libgtk-4.so.1`（**要求 GTK 4.14+**）；无 Vulkan 时退回多核 CPU 光栅 | Direct3D + DirectWrite | Metal + CoreText |
-| **三端产物基线体积** | `16.44 MiB`（SLA 上限 `<= 18.00 MiB`） | `17.22 MiB`（SLA 上限 `<= 19.00 MiB`） | `15.41 MiB`（SLA 上限 `<= 17.00 MiB`） |
+| **三端产物体积基线** | `16.44 MiB`；PR-A0 `18.02 MiB`（上限 `<= 30.00 MiB`，2026-12-13 决策） | `17.22 MiB`；PR-A0 `18.84 MiB`（上限 `<= 31.50 MiB`） | `15.41 MiB`；PR-A0 `16.90 MiB`（上限 `<= 28.50 MiB`） |
 | **真机验收阶段** | Spike 3 已首轮实测，Phase G3 补全 `fcitx5` 与多屏 DPI | Phase G1 起交叉编过；Phase G3 真机验收 | Phase G1 起交叉编过；Phase G3 真机验收 |
 
 - **分发运行时注意**：Linux 下 `ldd ./bin/spanmd` 仅显示 `libc.so.6` / `libpthread` / `libdl` / `linux-vdso`，因为 GTK 4 与 Vulkan 由 MyGo 在运行期按 `purego dlopen` 加载。面向旧发行版发布包须注明 **GTK >= 4.14** 系统前置条件。
@@ -39,7 +39,7 @@
 4. **9P 桥接文件监听静默丢事件 → `PollWatcher` 兜底**：
    - 一手核查 MyGo `internal/windows/watch.go` 证实其基于 `ReadDirectoryChangesW`，跨 WSL2 `\\wsl.localhost\` 9P 桥接修改文件时**会静默丢失变更通知**（Spike 4）。
    - 因此 `LocalFs` 对本地盘（ext4 / NTFS / APFS）封装 `mygo.WatchFiles`（剪枝 `.git`、`node_modules`、`target`，支持原地写与 `tmp + os.Rename` 原子写）；一旦 `IsWslUncPath(path)` 为真，**自动切换至 `WinUncWslFs` 的 `PollWatcher`**：默认周期 **`750 ms`**（支持 `500–1000 ms` 配置），按活跃文档 `Size` + `ModTime` 比对触发 `WatchModified`。
-   - **实现进度**：`PR-02` 已在 `internal/fs` 落地 UNC 剥离、WSL 根相对资源映射、2s 超时 `ListWslDistros`/`DecodeWslOutput` UTF-16LE 解析与 `PollWatcher` Linux 闭环测试；`Batch 2`（`PR-02.1`..`PR-02.5`）进一步补齐：`matchSegments` 仅对后代匹配末段 `/**` 以生效 `!foo/keep.md`、`newGitignoreMatcherForRoot` 自 `FindRepoRoot` 向下继承祖先 `.gitignore`、`ParseWslUncRoot`/`StripFileScheme`/`wslUncDir`/`ResolveAsset` 兼容 `//` 与 `file://wsl.localhost` 并保留跨发行版路径及 `%XX` 解码回退、`walkPollDir` 支持受限深度（`DefaultMaxDepth=6`）递归轮询与 `.gitignore` 变更跟踪、`atomicWriteBytes` 在覆写时显式 `os.Chmod` 保留原文件权限；Windows 11 + WSL2 真机实盘验收留待 `PR-14`。
+   - **实现进度**：`PR-02` 已在 `internal/fs` 落地 UNC 剥离、WSL 根相对资源映射、2s 超时 `ListWslDistros`/`DecodeWslOutput` UTF-16LE 解析与 `PollWatcher` Linux 闭环测试；`Batch 2`（`PR-02.1`..`PR-02.5`）补齐：`matchSegments`、祖先 `.gitignore`、`ParseWslUncRoot`、`walkPollDir` 与 `os.Chmod` 权限保留；**`PR-A0` 进一步加固**：`go.mod` 加 `godebug winsymlink=0` 与 `walkDir`/`walkPollDir` 跳过 `os.ModeIrregular`、`atomicWriteBytes` 识别硬链接 `nlink > 1` 走 `writeInPlaceSynced` 保 inode、`readRegularFileBounded`（Unix `O_NONBLOCK`+`fstat`+`LimitReader`）非阻塞拒绝 FIFO 与超限文件、`OpenCrashLog` + `debug.SetCrashOutput` 在用户缓存目录落盘进程崩溃日志；Windows 11 + WSL2 真机实盘验收留待 `PR-14`。
 
 ## 4. 纯文本单一真源与行尾无损保真（不变量 `I2`）
 

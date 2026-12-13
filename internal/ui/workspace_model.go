@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -26,6 +27,8 @@ import (
 )
 
 const WelcomeFileName = "Welcome.md"
+
+const missingOnDiskErrorMsg = "file removed or renamed on disk; buffer preserved in memory"
 
 const WelcomeMarkdown = `# Welcome to SpanMD
 
@@ -220,6 +223,25 @@ type WorkspaceModel struct {
 	cachedBlocksVer  uint64
 	cachedBlocksRaw  string
 	cachedBlocks     []previewBlockItem
+}
+
+func (m *WorkspaceModel) clearSessionCachesLocked(sess *doc.DocumentSession) {
+	if sess == nil {
+		return
+	}
+	if m.cachedBlocksSess == sess {
+		m.cachedBlocksSess = nil
+		m.cachedBlocksVer = 0
+		m.cachedBlocksRaw = ""
+		m.cachedBlocks = nil
+	}
+	if m.cachedContentSess == sess {
+		m.cachedContentSess = nil
+		m.cachedContentVer = 0
+		m.cachedContentEnding = ""
+		m.cachedContentEndingRev = 0
+		m.cachedContentStr = ""
+	}
 }
 
 func (m *WorkspaceModel) PreviewBlockItems(sess *doc.DocumentSession, rawContent string) []previewBlockItem {
@@ -716,7 +738,11 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 		m.Controller.Bind(existing.State)
 		m.resetCursorCacheLocked(existing)
 		m.Bridge.SetDocPath(path)
-		m.lastError = ""
+		if existing.MissingOnDisk {
+			m.lastError = missingOnDiskErrorMsg
+		} else {
+			m.lastError = ""
+		}
 		m.imeMarkedText = nil
 		m.chrome.openPathOpen = false
 		m.jumpPinnedBlock = -1
@@ -751,6 +777,7 @@ func (m *WorkspaceModel) ApplyLoadedDocument(loaded LoadedDocument) {
 	if len(m.tabs.order) == 1 && m.tabs.order[0] == WelcomeFileName {
 		if ws := m.tabs.sessions[WelcomeFileName]; ws != nil && !ws.Dirty && path != WelcomeFileName {
 			delete(m.tabs.sessions, WelcomeFileName)
+			m.clearSessionCachesLocked(ws)
 			m.tabs.order = nil
 		}
 	}
@@ -832,7 +859,11 @@ func (m *WorkspaceModel) activateExistingTabLocked(path string, sess *doc.Docume
 	m.Controller.Bind(sess.State)
 	m.resetCursorCacheLocked(sess)
 	m.Bridge.SetDocPath(path)
-	m.lastError = ""
+	if sess.MissingOnDisk {
+		m.lastError = missingOnDiskErrorMsg
+	} else {
+		m.lastError = ""
+	}
 	m.imeMarkedText = nil
 	m.chrome.openPathOpen = false
 	m.jumpPinnedBlock = -1
@@ -1023,9 +1054,11 @@ func (m *WorkspaceModel) CloseTabIndex(idx int) bool {
 	}
 	prevActive := m.tabs.active
 	removed := m.tabs.order[idx]
+	removedSess := m.tabs.sessions[removed]
 	m.tabs.order = append(m.tabs.order[:idx], m.tabs.order[idx+1:]...)
 	delete(m.tabs.sessions, removed)
 	delete(m.lastSavedDisk, removed)
+	m.clearSessionCachesLocked(removedSess)
 
 	activeChanged := false
 	if len(m.tabs.order) == 0 {
@@ -1707,12 +1740,65 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 		}
 		sess, isOpenTab := m.tabs.sessions[evPath]
 		isDirty := isOpenTab && sess != nil && sess.Dirty
+		bufModified := isOpenTab && sess != nil && sess.Buffer != nil && sess.Buffer.Modified()
+		isMissing := isOpenTab && sess != nil && sess.MissingOnDisk
 		isActive := evPath == m.tabs.active
 		wsRoot := m.chrome.workspaceRoot
+		var removedTabPaths []string
+		if ev.Op == spanfs.WatchRemoved {
+			if isOpenTab {
+				removedTabPaths = append(removedTabPaths, evPath)
+			}
+			for tabPath := range m.tabs.sessions {
+				if tabPath != evPath && tabPath != WelcomeFileName && isPathWithinDir(tabPath, evPath) {
+					removedTabPaths = append(removedTabPaths, tabPath)
+				}
+			}
+		}
 		m.mu.Unlock()
 
+		if ev.Op == spanfs.WatchRemoved && watchCtx.Err() == nil {
+			for _, tabPath := range removedTabPaths {
+				if watchCtx.Err() != nil || m.isSavingPath(tabPath) {
+					continue
+				}
+				_, _, metaErr := m.fs.Metadata(watchCtx, tabPath)
+				if metaErr == nil && tabPath == evPath && watchCtx.Err() == nil {
+					ev.Op = spanfs.WatchModified
+					continue
+				}
+				if errors.Is(metaErr, spanfs.ErrNotFound) && watchCtx.Err() == nil {
+					removedPath := tabPath
+					m.runOnMain(func() {
+						m.mu.Lock()
+						if slot.gen != gen || m.isSavingPathLocked(removedPath) {
+							m.mu.Unlock()
+							return
+						}
+						curSess := m.tabs.sessions[removedPath]
+						if curSess == nil {
+							m.mu.Unlock()
+							return
+						}
+						delete(m.lastSavedDisk, removedPath)
+						curSess.MarkMissingOnDisk(true)
+						if removedPath == m.tabs.active {
+							m.lastError = missingOnDiskErrorMsg
+						}
+						sigSnap, title, titleCb := m.collectSignalsAndSnapshotLocked()
+						m.mu.Unlock()
+
+						m.applySignals(sigSnap)
+						if titleCb != nil {
+							titleCb(title)
+						}
+					})
+				}
+			}
+		}
+
 		if isOpenTab && ev.Op != spanfs.WatchRemoved {
-			if !isDirty {
+			if !isDirty || (isMissing && !bufModified) {
 				raw, ending, _, readErr := m.fs.ReadDocument(watchCtx, evPath)
 				if readErr == nil && watchCtx.Err() == nil {
 					m.runOnMain(func() {
@@ -1722,7 +1808,13 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 							return
 						}
 						curSess := m.tabs.sessions[evPath]
-						if curSess == nil || curSess.Dirty {
+						if curSess == nil {
+							m.mu.Unlock()
+							return
+						}
+						curBufModified := curSess.Buffer != nil && curSess.Buffer.Modified()
+						wasMissing := curSess.MissingOnDisk
+						if curSess.Dirty && !(wasMissing && !curBufModified) {
 							m.mu.Unlock()
 							return
 						}
@@ -1735,7 +1827,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 						}
 						m.lastSavedDisk[evPath] = savedDiskRecord{content: raw, savedAt: time.Now()}
 						var repaintCb func()
-						syncActive := changed && evPath == m.tabs.active
+						syncActive := (changed || wasMissing) && evPath == m.tabs.active
 						if syncActive {
 							m.lastError = ""
 							m.recomputeSearchLocked(curSess)
@@ -1766,6 +1858,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 							return
 						}
 						if curSess := m.tabs.sessions[evPath]; curSess != nil && curSess.Dirty && evPath == m.tabs.active {
+							curSess.MarkMissingOnDisk(false)
 							if raw == curSess.SerializedString() {
 								m.mu.Unlock()
 								return
@@ -1835,7 +1928,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 
 func isWatchedAssetExt(ext string) bool {
 	switch ext {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico":
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg":
 		return true
 	default:
 		return false
@@ -2316,6 +2409,7 @@ func (m *WorkspaceModel) completeSave(path string, writeErr error) {
 			sess.MarkSaved()
 			m.lastError = ""
 		} else {
+			sess.MarkMissingOnDisk(false)
 			sess.Dirty = true
 		}
 		if hasSnap && path != "" && path != WelcomeFileName {

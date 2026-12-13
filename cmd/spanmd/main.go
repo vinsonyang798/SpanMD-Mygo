@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -187,7 +188,23 @@ func ipcOpenDialog(ctx context.Context, model *uiapp.WorkspaceModel, action stri
 	}, nil
 }
 
+func installCrashLog() (*spanfs.CrashLogHandle, error) {
+	h, err := spanfs.OpenCrashLog("spanmd", time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if err := debug.SetCrashOutput(h.File(), debug.CrashOptions{}); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
 func launchGUI(opts cliOptions) error {
+	if crashLog, crashErr := installCrashLog(); crashErr == nil && crashLog != nil {
+		defer func() { _ = crashLog.Close() }()
+	}
+
 	mygoSock, err := automation.BootstrapMyGoEnv(os.Args)
 	if err != nil {
 		return fmt.Errorf("bootstrap automation env: %w", err)

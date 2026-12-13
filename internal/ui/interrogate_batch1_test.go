@@ -90,6 +90,7 @@ func TestBatch1_PR08_2_ManualReloadDoesNotOverwriteConcurrentEdit(t *testing.T) 
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		t.Fatalf("OpenPath: %v", err)
@@ -141,6 +142,7 @@ func TestBatch1_PR10_1_AsyncSaveKeepsDirtyOnConcurrentEdit(t *testing.T) {
 	fsys := spanfs.NewDefaultFs()
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(fsys, svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		t.Fatalf("OpenPath: %v", err)
@@ -468,6 +470,7 @@ func TestBatch1_PR15_2_LivePreviewWindowTracksWheelScrollTallViewportAndForceRep
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		t.Fatal(err)
@@ -599,6 +602,7 @@ func TestBatch1_PR15_3_ReadModeLargeDocOutlineJumpScrollsList(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		t.Fatal(err)

@@ -20,10 +20,11 @@ const (
 )
 
 type DocumentSession struct {
-	FilePath   string
-	LineEnding LineEnding
-	Dirty      bool
-	Mode       EditorMode
+	FilePath      string
+	LineEnding    LineEnding
+	Dirty         bool
+	MissingOnDisk bool
+	Mode          EditorMode
 
 	Buffer  *editor.Buffer
 	State   *editor.State
@@ -140,13 +141,29 @@ func clampByteInSnap(snap editor.Snapshot, off int) int {
 	return start + pos
 }
 
+func (s *DocumentSession) isDirty() bool {
+	if s == nil {
+		return false
+	}
+	return s.MissingOnDisk || (s.Buffer != nil && s.Buffer.Modified())
+}
+
+// MarkMissingOnDisk records whether the open file is currently absent on disk and recomputes Dirty.
+func (s *DocumentSession) MarkMissingOnDisk(missing bool) {
+	if s == nil {
+		return
+	}
+	s.MissingOnDisk = missing
+	s.Dirty = s.isDirty()
+}
+
 func (s *DocumentSession) SyncASTIfNeeded() bool {
 	if s.Buffer == nil {
 		return false
 	}
 	ver := s.Buffer.Version()
 	if s.AST != nil && ver == s.LastVer {
-		s.Dirty = s.Buffer.Modified()
+		s.Dirty = s.isDirty()
 		s.LineEnding = BufferLineEnding(s.Buffer)
 		return false
 	}
@@ -155,7 +172,7 @@ func (s *DocumentSession) SyncASTIfNeeded() bool {
 	}
 	s.AST.Set(s.Buffer.String())
 	s.LastVer = ver
-	s.Dirty = s.Buffer.Modified()
+	s.Dirty = s.isDirty()
 	s.LineEnding = BufferLineEnding(s.Buffer)
 	s.refreshDerived(false)
 	return true
@@ -190,7 +207,7 @@ func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {
 		s.AST.Edit(start, end, astText)
 	}
 	s.LastVer = afterVer
-	s.Dirty = s.Buffer.Modified()
+	s.Dirty = s.isDirty()
 	s.LineEnding = BufferLineEnding(s.Buffer)
 	s.refreshDerived(false)
 	return true
@@ -224,6 +241,7 @@ func (s *DocumentSession) MarkSaved() {
 	if s.Buffer == nil {
 		return
 	}
+	s.MissingOnDisk = false
 	s.Buffer.MarkSaved()
 	s.Dirty = false
 }
@@ -235,11 +253,14 @@ func (s *DocumentSession) ApplyExternalReload(rawDiskContent string, markSaved b
 		return false
 	}
 	if s.SerializedString() == rawDiskContent {
-		if markSaved && s.Buffer.Modified() {
-			s.Buffer.MarkSaved()
+		if markSaved {
+			s.MissingOnDisk = false
+			if s.Buffer.Modified() {
+				s.Buffer.MarkSaved()
+			}
 		}
 		s.SyncASTIfNeeded()
-		s.Dirty = s.Buffer.Modified()
+		s.Dirty = s.isDirty()
 		s.LineEnding = BufferLineEnding(s.Buffer)
 		return false
 	}
@@ -269,10 +290,11 @@ func (s *DocumentSession) ApplyExternalReload(rawDiskContent string, markSaved b
 	s.endingRev++
 
 	if markSaved {
+		s.MissingOnDisk = false
 		s.Buffer.MarkSaved()
 	}
 	s.SyncASTIfNeeded()
-	s.Dirty = s.Buffer.Modified()
+	s.Dirty = s.isDirty()
 	s.LineEnding = BufferLineEnding(s.Buffer)
 	return true
 }

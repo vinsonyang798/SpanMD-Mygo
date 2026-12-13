@@ -8,10 +8,17 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("path not found")
-	ErrInvalidPath = errors.New("invalid path")
-	ErrInvalidUTF8 = errors.New("invalid UTF-8 content")
-	ErrWatch       = errors.New("watch error")
+	ErrNotFound       = errors.New("path not found")
+	ErrInvalidPath    = errors.New("invalid path")
+	ErrInvalidUTF8    = errors.New("invalid UTF-8 content")
+	ErrWatch          = errors.New("watch error")
+	ErrNonRegularFile = errors.New("non-regular file")
+	ErrFileTooLarge   = errors.New("file exceeds maximum allowed size")
+)
+
+const (
+	DefaultMaxDocumentBytes int64 = 32 << 20
+	DefaultMaxBinaryBytes   int64 = 64 << 20
 )
 
 type FsError struct {

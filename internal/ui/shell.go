@@ -22,7 +22,9 @@ type Shell struct {
 func NewShell(model *WorkspaceModel, dispatch func(action string)) *Shell {
 	if dispatch == nil {
 		dispatch = func(action string) {
-			_, _ = model.Dispatch(context.Background(), action)
+			if model != nil {
+				_, _ = model.Dispatch(context.Background(), action)
+			}
 		}
 	}
 	return &Shell{
@@ -92,6 +94,10 @@ func buildToolbarButton(label, semanticKey string, th SpanMDTheme, onClick func(
 
 func (s *Shell) Build() {
 	ctx := ui.Current()
+	if s == nil || s.Model == nil {
+		ui.Text("SpanMD workspace unavailable")
+		return
+	}
 	m := s.Model
 	th := m.Theme
 	ctx.SetTheme(th.UI)

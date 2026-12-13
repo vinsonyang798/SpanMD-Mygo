@@ -664,7 +664,7 @@ func (b *RenderBridge) LoadMarkdownImageForDoc(docPath, rawLink string) (ui.Imag
 		if strings.EqualFold(filepath.Ext(resolved.LocalPath), ".svg") {
 			return ui.ParseSVG(render.WithExplicitColor(data, b.Theme().ForegroundHex))
 		}
-		return ui.DecodeBitmap(data)
+		return decodeBoundedBitmap(data)
 	case spanfs.AssetExternal:
 		return nil, fmt.Errorf("external image fetch disabled offline: %s", resolved.RawURI)
 	default:
@@ -674,6 +674,10 @@ func (b *RenderBridge) LoadMarkdownImageForDoc(docPath, rawLink string) (ui.Imag
 
 func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
 	const scheme = "data:"
+	maxURILen := int(MaxImageFileBytes)*4/3 + 1024
+	if len(rawURI) > maxURILen {
+		return nil, fmt.Errorf("data URI exceeds max image size")
+	}
 	if len(rawURI) < len(scheme) || !strings.EqualFold(rawURI[:len(scheme)], scheme) {
 		return nil, errors.New("not a data URI")
 	}
@@ -711,10 +715,13 @@ func decodeDataURIImage(rawURI, fgHex string) (ui.ImageSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	if int64(len(data)) > MaxImageFileBytes {
+		return nil, fmt.Errorf("image payload (%d bytes) exceeds max %d bytes", len(data), MaxImageFileBytes)
+	}
 	if isSVG {
 		return ui.ParseSVG(render.WithExplicitColor(data, fgHex))
 	}
-	return ui.DecodeBitmap(data)
+	return decodeBoundedBitmap(data)
 }
 
 func (b *RenderBridge) BuildImageBlock(ctx *ui.Context, dest, alt string, onLoaded func()) {

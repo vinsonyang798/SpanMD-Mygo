@@ -60,6 +60,7 @@ func TestSplitPaneBidirectionalSyncTypingAndIME(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 
 	rawDoc := strings.Join([]string{
 		"# Block Zero Heading",
@@ -230,6 +231,7 @@ func TestSplitPaneLargeDocFallbackAndCRLF(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 
 	var sb strings.Builder
 	for i := range 70 {
@@ -274,6 +276,7 @@ func TestReadPaneLargeDocVirtualization(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 
 	var sb strings.Builder
 	for i := range 70 {

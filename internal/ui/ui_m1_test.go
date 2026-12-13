@@ -146,6 +146,7 @@ func TestRenderBridgeHandleLRUEvictionAndDarkPixels(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(workspaceFS, svc, reg)
+	defer model.StopWatching()
 	if err := model.OpenPath(context.Background(), docPath); err != nil {
 		t.Fatalf("OpenPath: %v", err)
 	}
@@ -252,6 +253,7 @@ func TestReadModeMutationGuardAndTitleFormat(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	if model.WindowTitle() != "Welcome.md [Read] - SpanMD" {
 		t.Fatalf("initial WindowTitle = %q", model.WindowTitle())
 	}
@@ -452,6 +454,7 @@ func TestRecordErrorDoesNotFlipDirty(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	if err := model.OpenPath(context.Background(), docPath); err != nil {
 		t.Fatalf("OpenPath: %v", err)
 	}

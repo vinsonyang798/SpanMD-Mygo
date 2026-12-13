@@ -161,6 +161,7 @@ func TestWorkspaceModel_RenderMetricsActionAndDense200KB(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		t.Fatalf("OpenPath(soak-200kb.md): %v", err)
@@ -289,6 +290,7 @@ func BenchmarkDense200KB_UIFrameProfile(b *testing.B) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		b.Fatal(err)
@@ -337,6 +339,7 @@ func TestDense200KB_StepTimingBreakdown(t *testing.T) {
 
 	reg := automation.NewRegistry()
 	model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, reg)
+	defer model.StopWatching()
 	ctx := context.Background()
 	if err := model.OpenPath(ctx, docPath); err != nil {
 		t.Fatal(err)

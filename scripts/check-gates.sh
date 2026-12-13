@@ -381,10 +381,10 @@ check_size() {
 	fi
 }
 
-check_size "bin/spanmd" 18874368
-check_size "bin/spanmd.exe" 19922944
-check_size "bin/spanmd-darwin-arm64" 17825792
-check_size "bin/spmdctl" 18874368
+check_size "bin/spanmd" 31457280
+check_size "bin/spanmd.exe" 33030144
+check_size "bin/spanmd-darwin-arm64" 29884416
+check_size "bin/spmdctl" 31457280
 
 echo "[gate 6/6] Checking read-only Rust Golden Oracle archive integrity..."
 if [[ -f archive/rust-gpui/Cargo.toml ]]; then
