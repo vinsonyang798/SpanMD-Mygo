@@ -66,78 +66,118 @@ func BuildSidebar(m *WorkspaceModel, dispatch func(string)) {
 				)
 			})
 
+			activeRowAttr := style.Of(
+				style.Background(th.AccentBg),
+				style.Hover(style.Background(th.AccentBg)),
+			)
+			inactiveRowAttr := style.Of(
+				style.Background(style.Transparent),
+				style.Hover(style.Background(th.CardBg)),
+			)
+			activeTextAttr := style.Of(style.TextColor(th.AccentText))
+			inactiveTextAttr := style.Of(style.TextColor(th.TextColor))
+
 			ui.Column().
 				Style(
 					style.Grow(1),
 					style.MinHeight(0),
 					style.Width(style.Fill),
-					style.Overflow(style.Scroll),
+					style.Height(style.Fill),
+					style.Overflow(style.Clip),
 					style.Padding(4, 4, 4, 4),
-					style.Gap(1),
 				).Children(func() {
-				ui.Dynamic(func() {
-					rows := m.TreeSig.Get()
-					activeDoc := m.DocPathSig.Get()
-					if len(rows) == 0 {
-						ui.Text("No files").Style(
-							style.Font(th.Typography.ProseFont),
-							style.FontSize(12),
-							style.TextColor(th.MutedText),
-							style.Padding(6, 10, 6, 10),
-						)
-						return
-					}
-
-					for i, row := range rows {
-						row := row
-						leftPad := float32(10 + row.Depth*14)
-						label := row.Name
-						bg := style.Transparent
-						hoverBg := th.CardBg
-						fg := th.TextColor
-						action := ActionFileOpenPrefix + row.Path
-
-						if row.IsDir {
-							prefix := "▸ "
-							if row.Expanded {
-								prefix = "▾ "
+				ui.Show(func() bool {
+					return len(m.TreeSig.Get()) == 0
+				}, func() {
+					ui.Text("No files").Style(
+						style.Font(th.Typography.ProseFont),
+						style.FontSize(12),
+						style.TextColor(th.MutedText),
+						style.Padding(6, 10, 6, 10),
+					)
+				})
+				ui.Show(func() bool {
+					return len(m.TreeSig.Get()) > 0
+				}, func() {
+					ui.List(func() []previewBlockItem {
+						rows := m.TreeSig.Get()
+						items := make([]previewBlockItem, 0, len(rows))
+						for i, row := range rows {
+							label := row.Name
+							if row.IsDir {
+								prefix := "▸ "
+								if row.Expanded {
+									prefix = "▾ "
+								}
+								label = prefix + row.Name
 							}
-							label = prefix + row.Name
-							action = ActionSidebarToggleDirPrefix + row.Path
-						} else if row.Path == activeDoc {
-							bg = th.AccentBg
-							hoverBg = th.AccentBg
-							fg = th.AccentText
+							items = append(items, previewBlockItem{
+								Index: i,
+								Level: row.Depth,
+								Text:  label,
+								Path:  row.Path,
+								IsDir: row.IsDir,
+							})
+						}
+						return items
+					}, func(it previewBlockItem) int {
+						return it.Index
+					}, func(it previewBlockItem, _ ui.ListRow) {
+						leftPad := float32(10 + it.Level*14)
+						action := ActionFileOpenPrefix + it.Path
+						if it.IsDir {
+							action = ActionSidebarToggleDirPrefix + it.Path
 						}
 
 						ui.ButtonBase().
-							Key(fmt.Sprintf("workspace.sidebar.item.%d", i)).
+							Key(fmt.Sprintf("workspace.sidebar.item.%d", it.Index)).
 							Role(ui.RoleButton).
-							Label(label).
+							Label(it.Text).
 							Style(
 								style.Width(style.Fill),
+								style.Height(26),
 								style.Justify(style.Start),
 								style.Align(style.Center),
 								style.Padding(4, 8, 4, leftPad),
 								style.Radius(4),
-								style.Background(bg),
-								style.Hover(style.Background(hoverBg)),
 								style.Cursor(style.CursorPointer),
+								style.Dynamic(func() style.Attr {
+									if !it.IsDir && m.DocPathSig.Get() == it.Path {
+										return activeRowAttr
+									}
+									return inactiveRowAttr
+								}),
 							).
 							OnClick(func() {
 								dispatch(action)
 							}).
 							Children(func() {
-								ui.Text(label).Style(
+								ui.Text(it.Text).Style(
+									style.Grow(1),
+									style.MinWidth(0),
 									style.Font(th.Typography.ProseFont),
 									style.FontSize(12),
-									style.TextColor(fg),
 									style.NoWrap(true),
 									style.MaxLines(1),
 									style.Ellipsis("…"),
+									style.Dynamic(func() style.Attr {
+										if !it.IsDir && m.DocPathSig.Get() == it.Path {
+											return activeTextAttr
+										}
+										return inactiveTextAttr
+									}),
 								)
 							})
-					}
+					}).
+						RowHeight(26).
+						Overscan(8).
+						RowStyle(style.Of(style.Padding(0), style.Background(style.Transparent))).
+						Style(
+							style.Grow(1),
+							style.MinHeight(0),
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+						)
 				})
 			})
 		})

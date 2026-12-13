@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -344,11 +345,54 @@ func (s ExplicitSVG) Size() (float32, float32) {
 	return s.doc.Size()
 }
 
+// snapFittedSVGRect snaps the fitted SVG origin and size to whole device pixels so
+// Painter.Image(*SVG) produces an identical integer pictureKey{doc, w, h} across
+// fractional scroll positions instead of thrashing MyGo's e.pictures SVG cache.
+func snapFittedSVGRect(r ui.Rect, sw, sh, scale float32, fit ui.Fit) ui.Rect {
+	if r.W <= 0 || r.H <= 0 || sw <= 0 || sh <= 0 {
+		return r
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	dstW, dstH := r.W, r.H
+	if fit != ui.FillBox {
+		k := min(r.W/sw, r.H/sh)
+		dstW = sw * k
+		dstH = sh * k
+	}
+	if dstW <= 0 || dstH <= 0 {
+		return r
+	}
+	pixW := float32(math.Max(1, math.Round(float64(dstW*scale))))
+	pixH := float32(math.Max(1, math.Round(float64(dstH*scale))))
+	snappedW := pixW / scale
+	snappedH := pixH / scale
+	snappedX := float32(math.Floor(float64((r.X+(r.W-snappedW)*0.5)*scale)+0.5)) / scale
+	snappedY := float32(math.Floor(float64((r.Y+(r.H-snappedH)*0.5)*scale)+0.5)) / scale
+	return ui.Rect{X: snappedX, Y: snappedY, W: snappedW, H: snappedH}
+}
+
 func (s ExplicitSVG) Draw(p *ui.Painter, r ui.Rect, fit ui.Fit) {
 	if s.doc == nil || p == nil {
 		return
 	}
-	p.Image(s.doc, r, fit)
+	sw, sh := s.doc.Size()
+	if sw <= 0 || sh <= 0 {
+		p.Image(s.doc, r, fit)
+		return
+	}
+	snapped := snapFittedSVGRect(r, sw, sh, p.Scale(), fit)
+	p.Image(s.doc, snapped, ui.FillBox)
+}
+
+func (s ExplicitSVG) Element(fit ui.Fit, attrs ...style.Attr) ui.Element {
+	return ui.Box().
+		Role(ui.RoleImage).
+		Style(attrs...).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			s.Draw(p, r, fit)
+		})
 }
 
 func (s ExplicitSVG) Image() *ui.ImageElement {
@@ -484,7 +528,7 @@ func (b *RenderBridge) BuildDisplayMathBlock(ctx *ui.Context, tex string) {
 	).Children(func() {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Basis(0))
-			svgDoc.Image().Fit(ui.Contain).Style(
+			svgDoc.Element(ui.Contain,
 				style.Width(w),
 				style.Height(h),
 				style.MaxWidth(style.Percent(100)),
@@ -617,7 +661,7 @@ func (b *RenderBridge) BuildMermaidBlock(src string) {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.SpaceBetween)).Children(func() {
 			ui.Text("Mermaid Diagram").Style(style.TextColor(th.MutedText), style.FontSize(11), style.FontWeight(style.Semibold))
 		})
-		svgDoc.Image().Fit(ui.Contain).Style(
+		svgDoc.Element(ui.Contain,
 			style.Width(drawW),
 			style.Height(drawH),
 			style.MaxWidth(style.Percent(100)),
@@ -848,15 +892,25 @@ func renderImageCard(src ui.ImageSource, alt string, th SpanMDTheme) {
 		style.Width(style.Percent(100)),
 		style.Align(style.Start),
 	).Children(func() {
-		ui.Image(func() ui.ImageSource { return src }).
-			Fit(ui.Contain).
-			Label(label).
-			Style(
+		if svgDoc, ok := src.(*ui.SVG); ok && svgDoc != nil {
+			ExplicitSVG{doc: svgDoc}.Element(ui.Contain,
 				style.Width(drawW),
 				style.Height(drawH),
 				style.MaxWidth(style.Percent(100)),
 				style.Radius(4),
-			)
+				style.Overflow(style.Clip),
+			).Label(label)
+		} else {
+			ui.Image(func() ui.ImageSource { return src }).
+				Fit(ui.Contain).
+				Label(label).
+				Style(
+					style.Width(drawW),
+					style.Height(drawH),
+					style.MaxWidth(style.Percent(100)),
+					style.Radius(4),
+				)
+		}
 		if alt != "" {
 			ui.Text(alt).Style(style.TextColor(th.MutedText), style.FontSize(11))
 		}

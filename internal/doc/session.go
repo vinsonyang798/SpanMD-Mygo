@@ -32,8 +32,9 @@ type DocumentSession struct {
 	LastVer uint64
 	Outline []HeadingItem
 
-	topBlocks []BlockSpan
-	endingRev uint64
+	topBlocks   []BlockSpan
+	outlinePrev []HeadingItem
+	endingRev   uint64
 }
 
 // EndingRev increments whenever ApplyExternalReload alters buffer line endings
@@ -106,6 +107,18 @@ func (s *DocumentSession) SerializedBytes() ([]byte, error) {
 
 // SerializedString returns the serialized disk representation with preserved line endings.
 func (s *DocumentSession) SerializedString() string {
+	if s == nil || s.Buffer == nil {
+		return ""
+	}
+	if s.AST != nil &&
+		s.LastVer == s.Buffer.Version() &&
+		!s.Buffer.MixedLineEndings() &&
+		s.Buffer.LineEnding() == "\n" {
+		src := s.AST.Source()
+		if len(src) == s.Buffer.Len() {
+			return src
+		}
+	}
 	b, _ := s.SerializedBytes()
 	return string(b)
 }
@@ -169,13 +182,130 @@ func (s *DocumentSession) SyncASTIfNeeded() bool {
 	}
 	if s.AST == nil {
 		s.AST = parser.New(DefaultMarkdownExtensions)
+		s.AST.Set(s.Buffer.String())
+	} else {
+		oldSrc := s.AST.Source()
+		snap := s.Buffer.Snapshot()
+		start, oldEnd, newEnd, changed := diffSnapshotAgainstString(oldSrc, snap)
+		if !changed {
+			s.LastVer = ver
+			s.Dirty = s.isDirty()
+			s.LineEnding = BufferLineEnding(s.Buffer)
+			return false
+		}
+		astSpanLimit := max(len(oldSrc)/2, 65536)
+		if (oldEnd-start)+(newEnd-start) > astSpanLimit {
+			s.AST.Set(snap.String())
+		} else {
+			inserted := snap.Slice(start, newEnd)
+			if strings.IndexByte(inserted, '\r') >= 0 {
+				s.AST.Set(snap.String())
+			} else {
+				s.AST.Edit(start, oldEnd, inserted)
+			}
+		}
 	}
-	s.AST.Set(s.Buffer.String())
 	s.LastVer = ver
 	s.Dirty = s.isDirty()
 	s.LineEnding = BufferLineEnding(s.Buffer)
 	s.refreshDerived(false)
 	return true
+}
+
+func diffSnapshotAgainstString(oldSrc string, snap editor.Snapshot) (start, oldEnd, newEnd int, changed bool) {
+	oldLen := len(oldSrc)
+	newLen := snap.Len()
+	commonLimit := min(oldLen, newLen)
+
+	prefix := 0
+	if commonLimit > 0 {
+		off := 0
+		snap.Chunks(0, commonLimit, func(chunk string) bool {
+			if chunk == "" {
+				return true
+			}
+			oldChunk := oldSrc[off : off+len(chunk)]
+			if chunk == oldChunk {
+				prefix += len(chunk)
+				off += len(chunk)
+				return true
+			}
+			for i := 0; i < len(chunk); i++ {
+				if chunk[i] != oldChunk[i] {
+					prefix += i
+					return false
+				}
+			}
+			prefix += len(chunk)
+			off += len(chunk)
+			return true
+		})
+	}
+	if prefix == oldLen && prefix == newLen {
+		return 0, 0, 0, false
+	}
+
+	maxSuffix := min(oldLen-prefix, newLen-prefix)
+	suffix := 0
+	winSize := 4096
+	for suffix < maxSuffix {
+		rem := maxSuffix - suffix
+		step := min(winSize, rem)
+		newEndW := newLen - suffix
+		newStartW := newEndW - step
+		oldEndW := oldLen - suffix
+		oldStartW := oldEndW - step
+
+		matchedAll := true
+		off := oldStartW
+		snap.Chunks(newStartW, newEndW, func(chunk string) bool {
+			if chunk != oldSrc[off:off+len(chunk)] {
+				matchedAll = false
+				return false
+			}
+			off += len(chunk)
+			return true
+		})
+		if matchedAll {
+			suffix += step
+			if winSize < 65536 {
+				winSize *= 2
+			}
+			continue
+		}
+
+		var stackBuf [16]string
+		chunks := stackBuf[:0]
+		snap.Chunks(newStartW, newEndW, func(chunk string) bool {
+			if chunk != "" {
+				chunks = append(chunks, chunk)
+			}
+			return true
+		})
+		oldPos := oldEndW
+		done := false
+		for ci := len(chunks) - 1; ci >= 0 && !done; ci-- {
+			ch := chunks[ci]
+			for bi := len(ch) - 1; bi >= 0; bi-- {
+				oldPos--
+				if ch[bi] != oldSrc[oldPos] {
+					done = true
+					break
+				}
+				suffix++
+			}
+		}
+		break
+	}
+
+	for prefix > 0 && prefix < oldLen && !utf8.RuneStart(oldSrc[prefix]) {
+		prefix--
+	}
+	for suffix > 0 && (oldLen-suffix < prefix || newLen-suffix < prefix || !utf8.RuneStart(oldSrc[oldLen-suffix])) {
+		suffix--
+	}
+
+	return prefix, oldLen - suffix, newLen - suffix, true
 }
 
 func (s *DocumentSession) ApplyEdit(start, end int, text string) bool {

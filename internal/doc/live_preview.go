@@ -281,7 +281,7 @@ func (p *DefaultLivePreviewProjector) Project(s *DocumentSession, sels []editor.
 			}
 			if !showRawSource {
 				if repStart, repEnd, ok := blockHideRange(src, b.Start, b.End); ok {
-					tableSnap, snapOK := ExtractTableSnapshot(s.AST, i, tableWidth)
+					tableSnap, snapOK := extractTableSnapshotWithLines(s.AST, i, tableWidth, l0, l1, true)
 					if !snapOK {
 						return
 					}

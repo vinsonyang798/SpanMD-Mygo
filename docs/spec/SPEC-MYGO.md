@@ -44,7 +44,7 @@
 | Go 工具链 | `go` | **`>= 1.27.4`**（`CGO_ENABLED=0`） | 纯静态单机三端交叉编译 |
 | Native UI 框架 | `github.com/egoist/mygo` | **`v1.0.0-beta.10`**（随正式版升级） | Vulkan/D3D/Metal 引擎、`ui/editor`、`ui/markdown`、`ui/syntax`、`plugins/automation`、`WatchFiles`、`Clipboard` |
 | 主数学引擎 | `github.com/polestorm/gomathgo` | **`v0.0.0-20261202113617-650a163ea8d8`** | `formula` + `mathsvg` + `fonts/stixtwo`（OpenType MATH SVG；**v1 唯一构建内数学引擎**） |
-| 图表引擎 | `github.com/zkrebbekx/go-mermaid` | **`v0.1.6`** | 8 类 Mermaid 暗色矢量 SVG 离线直出 |
+| 图表引擎 | `github.com/zkrebbekx/go-mermaid` | **`v0.1.6`** | Mermaid 离线矢量 SVG 直出（含 `flowchart`/`sequence`/`class`/`state`/`er`/`gantt`/`pie`/`mindmap` 等 `go-mermaid` 全族） |
 | **禁用依赖（CI 拦截）** | `grafana/sobek`、`tetratelabs/wazero`、`fastschema/qjs` | **禁止打入 v1 默认构建** | 仅允许在 `math_sobek_planb.go` 通过 `//go:build math_sobek_planb` 隔离预留 |
 | **禁用依赖（已弃用）** | `odvcencio/gotreesitter` | **永久移出主路径** | 默认 `+9.42 MiB`、冷解析比 `ui/markdown/parser` 慢 12–14× |
 
