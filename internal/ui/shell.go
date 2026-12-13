@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -114,6 +115,22 @@ func (s *Shell) Build() {
 		warmEditorFonts(ctx, th)
 	}
 	m.SetFallbackClipboardProvider(NewContextClipboardProvider(ctx))
+	var shellAlive atomic.Bool
+	shellAlive.Store(true)
+	mainRunTok := m.SetFallbackMainThreadRunner(func(fn func()) {
+		if !shellAlive.Load() {
+			return
+		}
+		ctx.Post(func() {
+			if shellAlive.Load() {
+				fn()
+			}
+		})
+	})
+	ui.OnCleanup(func() {
+		shellAlive.Store(false)
+		m.ClearFallbackMainThreadRunner(mainRunTok)
+	})
 
 	var canvasEl ui.Element
 	RegisterRootShortcuts(

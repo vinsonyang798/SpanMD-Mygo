@@ -206,9 +206,11 @@ type WorkspaceModel struct {
 	quitFn           func()
 	focusRootFn      func()
 	focusEditorFn    func() bool
-	focusEditorToken uint64
-	runOnMainFn      func(func())
-	markdownView     atomic.Pointer[markdown.ViewElement]
+	focusEditorToken       uint64
+	runOnMainFn            func(func())
+	fallbackRunOnMainFn    func(func())
+	fallbackRunOnMainToken uint64
+	markdownView           atomic.Pointer[markdown.ViewElement]
 
 	rootWatch watchSlot
 	fileWatch watchSlot
@@ -604,6 +606,23 @@ func (m *WorkspaceModel) OpenFromDialog(ctx context.Context) (activeFile string,
 func (m *WorkspaceModel) SetMainThreadRunner(fn func(func())) {
 	m.mu.Lock()
 	m.runOnMainFn = fn
+	m.mu.Unlock()
+}
+
+func (m *WorkspaceModel) SetFallbackMainThreadRunner(fn func(func())) uint64 {
+	m.mu.Lock()
+	m.fallbackRunOnMainToken++
+	tok := m.fallbackRunOnMainToken
+	m.fallbackRunOnMainFn = fn
+	m.mu.Unlock()
+	return tok
+}
+
+func (m *WorkspaceModel) ClearFallbackMainThreadRunner(token uint64) {
+	m.mu.Lock()
+	if m.fallbackRunOnMainToken == token {
+		m.fallbackRunOnMainFn = nil
+	}
 	m.mu.Unlock()
 }
 
@@ -1685,12 +1704,13 @@ func (m *WorkspaceModel) runOnMain(fn func()) {
 	}
 	m.mu.Lock()
 	runner := m.runOnMainFn
+	if runner == nil {
+		runner = m.fallbackRunOnMainFn
+	}
 	m.mu.Unlock()
 	if runner != nil {
 		runner(fn)
-		return
 	}
-	fn()
 }
 
 func (m *WorkspaceModel) syncWatchTarget() {
@@ -1855,6 +1875,7 @@ func (m *WorkspaceModel) runWatchLoop(watchCtx context.Context, slot *watchSlot,
 	var treeRefreshCh chan string
 	if !isFileSlot {
 		treeRefreshCh = make(chan string, 1)
+		defer close(treeRefreshCh)
 		go m.runTreeRefreshLoop(watchCtx, slot, gen, treeRefreshCh)
 	}
 	for {

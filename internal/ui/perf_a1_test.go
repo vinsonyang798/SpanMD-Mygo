@@ -605,3 +605,70 @@ func BenchmarkSyncFromEditor1M(b *testing.B) {
 		toggle = !toggle
 	}
 }
+
+func TestWatchRunOnMainNeverRacesWithoutExplicitRunner(t *testing.T) {
+	t.Run("TesterWithoutExplicitMainRunnerAndCloseOrder", func(t *testing.T) {
+		svc, err := render.NewEngineService()
+		if err != nil {
+			t.Fatalf("NewEngineService: %v", err)
+		}
+		defer func() { _ = svc.Close() }()
+
+		dir := t.TempDir()
+		docPath := filepath.Join(dir, "doc.md")
+		if err := os.WriteFile(docPath, []byte("# Title\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, automation.NewRegistry())
+		defer model.StopWatching()
+
+		if err := model.OpenPath(context.Background(), docPath); err != nil {
+			t.Fatalf("OpenPath: %v", err)
+		}
+		model.SetMode(doc.ModeSource)
+
+		shell := NewShell(model, nil)
+		tt := ui.NewTesterWith(shell.Build, 960, 640, ui.TesterOptions{Dark: true})
+		defer tt.Close()
+		tt.Frame()
+
+		if err := os.WriteFile(filepath.Join(dir, "extra.md"), []byte("# Extra\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(85 * time.Millisecond)
+		tt.Frame()
+	})
+
+	t.Run("HeadlessConcurrentDiskWriteAndInsertText", func(t *testing.T) {
+		svc, err := render.NewEngineService()
+		if err != nil {
+			t.Fatalf("NewEngineService: %v", err)
+		}
+		defer func() { _ = svc.Close() }()
+
+		dir := t.TempDir()
+		docPath := filepath.Join(dir, "reload.md")
+		if err := os.WriteFile(docPath, []byte("original\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		model := NewWorkspaceModel(spanfs.NewDefaultFs(), svc, automation.NewRegistry())
+		defer model.StopWatching()
+		if err := model.OpenPath(context.Background(), docPath); err != nil {
+			t.Fatalf("OpenPath: %v", err)
+		}
+		model.SetMode(doc.ModeSource)
+
+		if err := os.WriteFile(docPath, []byte("external disk update\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !model.InsertText("UNSAVED ") {
+			t.Fatal("InsertText failed")
+		}
+		time.Sleep(40 * time.Millisecond)
+		if got := model.ActiveSession().SerializedString(); got != "UNSAVED original\n" {
+			t.Fatalf("unexpected buffer content %q", got)
+		}
+	})
+}
