@@ -191,8 +191,10 @@ type livePreviewWatchKey struct {
 	winEnd          int
 	cursorLine      int
 	tableAct        doc.TableCellRef
+	tableRange      doc.TableCellRange
 	tableSourceTick uint64
 	modelToggleSeq  uint64
+	tableActionSeq  uint64
 }
 
 func equalLivePreviewWatchKey(a, b livePreviewWatchKey) bool {
@@ -202,8 +204,10 @@ func equalLivePreviewWatchKey(a, b livePreviewWatchKey) bool {
 		a.winStart == b.winStart &&
 		a.winEnd == b.winEnd &&
 		a.tableAct == b.tableAct &&
+		a.tableRange == b.tableRange &&
 		a.tableSourceTick == b.tableSourceTick &&
 		a.modelToggleSeq == b.modelToggleSeq &&
+		a.tableActionSeq == b.tableActionSeq &&
 		slices.Equal(a.sels, b.sels)
 }
 
@@ -337,13 +341,18 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			tableSourceLine       = -1
 			tableSourceTickSig    = ui.NewSignal[uint64](0)
 			lastModelToggleSeq    uint64
+			lastTableActionSeq    uint64
 			handledUndoVer        uint64
 		)
 		if m.TableSourceToggleSig != nil {
 			lastModelToggleSeq = m.TableSourceToggleSig.Peek()
 		}
+		if m.TableActionSig != nil {
+			lastTableActionSeq = m.TableActionSig.Peek()
+		}
 		var alive atomic.Bool
 		alive.Store(true)
+		liveTableToken := m.SetLiveTableMounted()
 		outlineSync := newEditorOutlineScrollSync(m)
 
 		var tableCtrl *doc.TableEditController
@@ -355,7 +364,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			}
 			tableSourceActive = true
 			tableSourceLine = tableLine
-			tableCtrl.ClearActiveCell()
+			tableCtrl.ClearAllEngagement()
 			tStart, tEndExcl, ok := doc.TableLineRangeAt(sess, tableLine)
 			if curCursorLine < 0 || !ok || curCursorLine < tStart || curCursorLine >= tEndExcl {
 				off := doc.SessionLineStartByte(sess, tableLine)
@@ -373,7 +382,13 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 
 		tableCtrl = doc.NewTableEditController(doc.TableEditCallbacks{
 			ApplyCellEdit:            m.ApplyTableCellEdit,
+			ClearCellRangeAt:         m.ClearTableCellRangeAt,
+			CopyText:                 m.CopyTextToClipboard,
 			AppendRowAt:              m.AppendTableRowAt,
+			InsertRowAt:              m.InsertTableRowAt,
+			DeleteRowAt:              m.DeleteTableRowAt,
+			InsertColAt:              m.InsertTableColumnAt,
+			DeleteColAt:              m.DeleteTableColumnAt,
 			DeleteTrailingEmptyRowAt: m.DeleteTrailingEmptyTableRowAt,
 			ExitBelowTable:           m.ExitBelowTableAt,
 			MoveRowAt:                m.MoveTableRowAt,
@@ -391,6 +406,11 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 						edEl.Focus()
 					}
 				})
+			},
+			RefreshView: func() {
+				if alive.Load() {
+					st.Refresh()
+				}
 			},
 			ToggleSourceAt: func(tableLine int) {
 				toggleTableSource(tableLine, -1)
@@ -419,6 +439,10 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if m.TableSourceToggleSig != nil {
 				modelToggleSeq = m.TableSourceToggleSig.Get()
 			}
+			var tableActionSeq uint64
+			if m.TableActionSig != nil {
+				tableActionSeq = m.TableActionSig.Get()
+			}
 			vp := unpackLivePreviewViewport(viewportSig.Get())
 			winOn, winStart, winEnd, cursorLine := livePreviewProjectionWindow(st, sess.BlockCount(), vp, lastCursorLine, hasPrevDecor)
 			cur := livePreviewWatchKey{
@@ -430,8 +454,10 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				winEnd:          winEnd,
 				cursorLine:      cursorLine,
 				tableAct:        tableCtrl.ActiveSig.Get(),
+				tableRange:      tableCtrl.RangeSig.Get(),
 				tableSourceTick: tableSourceTickSig.Get(),
 				modelToggleSeq:  modelToggleSeq,
+				tableActionSeq:  tableActionSeq,
 			}
 			if !hasWatchKey || !equalLivePreviewWatchKey(cur, curWatchKey) {
 				prevWatchKey = curWatchKey
@@ -449,7 +475,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			if v.modelToggleSeq != lastModelToggleSeq {
 				lastModelToggleSeq = v.modelToggleSeq
 				toggledThisPass = true
-				targetLine := tableCtrl.ActiveTableLine()
+				targetLine := tableCtrl.EngagedTableLine()
 				if targetLine < 0 {
 					if tStart, _, ok := doc.TableLineRangeAt(sess, v.cursorLine); ok {
 						targetLine = tStart
@@ -457,6 +483,23 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				}
 				if targetLine >= 0 {
 					toggleTableSource(targetLine, v.cursorLine)
+				}
+			}
+			if v.tableActionSeq != lastTableActionSeq {
+				lastTableActionSeq = v.tableActionSeq
+				if op := m.ConsumePendingTableAction(); op != "" {
+					targetLine := tableCtrl.EngagedTableLine()
+					if targetLine < 0 {
+						if tStart, _, ok := doc.TableLineRangeAt(sess, v.cursorLine); ok {
+							targetLine = tStart
+						}
+					}
+					if targetLine < 0 && op == "reset_col_widths" {
+						targetLine = tableCtrl.LastResizedTableLine()
+					}
+					if targetLine >= 0 {
+						tableCtrl.PerformStructureOp(ctx, targetLine, op)
+					}
 				}
 			}
 			if tableSourceActive && tableSourceLine >= 0 {
@@ -477,13 +520,13 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 			hooks.TableEditor = tableCtrl
 			hooks.TableSourceActive = tableSourceActive
 			hooks.TableSourceLine = tableSourceLine
-			wasTableActive := tableCtrl.ActiveTableLine() >= 0
+			wasTableEngaged := tableCtrl.EngagedTableLine() >= 0
 			res := proj.Project(sess, st.Selections(), hooks)
 			if sess.LastUndoVer == 0 {
 				handledUndoVer = 0
 			} else if v.ver == sess.LastUndoVer && v.ver != handledUndoVer {
 				handledUndoVer = v.ver
-				if !wasTableActive && tableCtrl.ActiveTableLine() < 0 && !tableSourceActive && !toggledThisPass {
+				if !wasTableEngaged && tableCtrl.EngagedTableLine() < 0 && !tableSourceActive && !toggledThisPass {
 					if tStart, _, ok := doc.TableLineRangeAt(sess, v.cursorLine); ok {
 						tableCtrl.ActivateRowAtLine(tStart, v.cursorLine)
 					}
@@ -498,8 +541,8 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				st.SetReplacements(res.Replacements)
 				prevRepls = res.Replacements
 			}
-			keepMountedTable := wasTableActive &&
-				tableCtrl.ActiveTableLine() >= 0 &&
+			keepMountedTable := wasTableEngaged &&
+				tableCtrl.EngagedTableLine() >= 0 &&
 				!tableSourceActive &&
 				hasPrevDecor &&
 				v.assetRev == prev.assetRev &&
@@ -509,7 +552,7 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 				st.SetBlocks(res.Blocks)
 				prevBlocks = res.Blocks
 			}
-			if wasTableActive && tableCtrl.ActiveTableLine() < 0 {
+			if wasTableEngaged && tableCtrl.EngagedTableLine() < 0 {
 				ctx.Post(func() {
 					if alive.Load() && edEl.Valid() {
 						edEl.Focus()
@@ -536,7 +579,8 @@ func BuildLivePreviewPane(ctx *ui.Context, m *WorkspaceModel, dispatch func(stri
 
 		ui.OnCleanup(func() {
 			alive.Store(false)
-			tableCtrl.ClearActiveCell()
+			m.ClearLiveTableMounted(liveTableToken)
+			tableCtrl.ClearAllEngagement()
 			outlineSync.Stop()
 			m.ClearPreviewBlockBounds()
 		})

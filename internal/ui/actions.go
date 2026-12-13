@@ -45,6 +45,11 @@ const (
 	ActionEditorUndo                = "editor.undo"
 	ActionEditorRedo                = "editor.redo"
 	ActionToggleTableSource         = "editor.toggle_table_source"
+	ActionTableInsertRowBelow       = "editor.table.insert_row_below"
+	ActionTableDeleteRow            = "editor.table.delete_row"
+	ActionTableInsertColRight       = "editor.table.insert_col_right"
+	ActionTableDeleteCol            = "editor.table.delete_col"
+	ActionTableResetColWidths       = "editor.table.reset_col_widths"
 	ActionEditorBold                = "editor.bold"
 	ActionEditorItalic              = "editor.italic"
 	ActionEditorCode                = "editor.inline_code"
@@ -73,6 +78,10 @@ func RequiresEditableMode(action string) bool {
 	switch trimmed {
 	case ActionEditorUndo,
 		ActionEditorRedo,
+		ActionTableInsertRowBelow,
+		ActionTableDeleteRow,
+		ActionTableInsertColRight,
+		ActionTableDeleteCol,
 		ActionEditorBold,
 		ActionEditorItalic,
 		ActionEditorCode,
